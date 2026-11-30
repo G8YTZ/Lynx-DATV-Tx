@@ -14,7 +14,7 @@ LYNX-MIB DEFINITIONS ::= BEGIN
 IMPORTS
     MODULE-IDENTITY, OBJECT-TYPE, Integer32, Gauge32, Counter32
         FROM SNMPv2-SMI
-    DisplayString, TruthValue
+    DisplayString, TruthValue, TEXTUAL-CONVENTION
         FROM SNMPv2-TC
     MODULE-COMPLIANCE, OBJECT-GROUP
         FROM SNMPv2-CONF
@@ -22,10 +22,13 @@ IMPORTS
         FROM NET-SNMP-MIB;
 
 lynx MODULE-IDENTITY
-    LAST-UPDATED "202611251300Z"
+    LAST-UPDATED "202611302330Z"
     ORGANIZATION "Lynx DATV"
     CONTACT-INFO "Justin Cockett, G8YTZ"
-    DESCRIPTION  "Status of the Lynx DATV transmitter, media player and receiver."
+    DESCRIPTION  "Status of the Lynx DATV transmitter, media player, edge box and receiver."
+    REVISION     "202611302330Z"
+    DESCRIPTION  "Lynx-Edge, the stream fan-out box (lynxEdge): input, totals
+                  and a table of outputs."
     REVISION     "202611251300Z"
     DESCRIPTION  "PA control and Automatic Drive Control: PA relays, forward
                   power, drive state, drive, power lock, PA fault (19 to 24)."
@@ -42,6 +45,7 @@ lynx MODULE-IDENTITY
 lynxTx      OBJECT IDENTIFIER ::= { lynx 1 }
 lynxRx      OBJECT IDENTIFIER ::= { lynx 2 }     -- reserved for Lynx-Rx
 lynxDeck    OBJECT IDENTIFIER ::= { lynx 3 }
+lynxEdge    OBJECT IDENTIFIER ::= { lynx 4 }
 lynxConformance OBJECT IDENTIFIER ::= { lynx 9 }
 
 lynxTxState OBJECT-TYPE
@@ -433,6 +437,203 @@ lynxDeckClockOffset OBJECT-TYPE
         air (the Clock ahead by setting)."
     ::= { lynxDeck 20 }
 
+-- Lynx-Edge: the stream fan-out box. Its agent is built into Lynx-Edge
+-- itself (lynx_edge_snmp.py), on UDP 161 by default.
+
+LynxEdgeState ::= TEXTUAL-CONVENTION
+    STATUS      current
+    DESCRIPTION
+        "live: data flowing. waiting: running, no data yet (no input, or a
+        listener with nobody connected). retrying: stopped by itself and
+        about to try again. stopped: switched off."
+    SYNTAX      INTEGER { live(1), waiting(2), retrying(3), stopped(4) }
+
+lynxEdgeInputState OBJECT-TYPE
+    SYNTAX      LynxEdgeState
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The SRT input from Lynx-Tx."
+    ::= { lynxEdge 1 }
+
+lynxEdgeInputRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The input's measured bit rate."
+    ::= { lynxEdge 2 }
+
+lynxEdgeInputRestarts OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Times the input has stopped by itself and restarted."
+    ::= { lynxEdge 3 }
+
+lynxEdgeInputUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Seconds since the input last started."
+    ::= { lynxEdge 4 }
+
+lynxEdgeOutputs OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Outputs configured, enabled or not."
+    ::= { lynxEdge 5 }
+
+lynxEdgeOutputsLive OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Outputs with data flowing."
+    ::= { lynxEdge 6 }
+
+lynxEdgeOutputRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Total bit rate sent by all live outputs."
+    ::= { lynxEdge 7 }
+
+lynxEdgeUplinkBudget OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The uplink budget set in Config, 0 when off."
+    ::= { lynxEdge 8 }
+
+lynxEdgeVersion OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Lynx-Edge's software version."
+    ::= { lynxEdge 9 }
+
+lynxEdgeUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Seconds since Lynx-Edge started."
+    ::= { lynxEdge 10 }
+
+lynxEdgeDiskFreeMB OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "megabytes"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Free space on the drive Lynx-Edge is installed on."
+    ::= { lynxEdge 11 }
+
+lynxEdgeOutputsDown OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Enabled outputs that are not live: the one to alarm on (0 is
+        healthy). A listener output nobody is watching counts here too."
+    ::= { lynxEdge 12 }
+
+lynxEdgeOutputTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF LynxEdgeOutputEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION
+        "One row per output, in the order Config lists them (so the index
+        changes if outputs are added, removed or reordered)."
+    ::= { lynxEdge 20 }
+
+lynxEdgeOutputEntry OBJECT-TYPE
+    SYNTAX      LynxEdgeOutputEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "An output."
+    INDEX       { lynxEdgeOutIndex }
+    ::= { lynxEdgeOutputTable 1 }
+
+LynxEdgeOutputEntry ::= SEQUENCE {
+    lynxEdgeOutIndex     Integer32,
+    lynxEdgeOutName      DisplayString,
+    lynxEdgeOutId        DisplayString,
+    lynxEdgeOutType      DisplayString,
+    lynxEdgeOutState     LynxEdgeState,
+    lynxEdgeOutRate      Gauge32,
+    lynxEdgeOutRestarts  Counter32,
+    lynxEdgeOutUptime    Gauge32,
+    lynxEdgeOutEnabled   TruthValue
+}
+
+lynxEdgeOutIndex OBJECT-TYPE
+    SYNTAX      Integer32 (1..255)
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's position in Config, from 1."
+    ::= { lynxEdgeOutputEntry 1 }
+
+lynxEdgeOutName OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's name, as on the dashboard."
+    ::= { lynxEdgeOutputEntry 2 }
+
+lynxEdgeOutId OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's id (as in the API, for Companion)."
+    ::= { lynxEdgeOutputEntry 3 }
+
+lynxEdgeOutType OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "rtmp or srt."
+    ::= { lynxEdgeOutputEntry 4 }
+
+lynxEdgeOutState OBJECT-TYPE
+    SYNTAX      LynxEdgeState
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's state."
+    ::= { lynxEdgeOutputEntry 5 }
+
+lynxEdgeOutRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's bit rate while live, else 0."
+    ::= { lynxEdgeOutputEntry 6 }
+
+lynxEdgeOutRestarts OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Times the output has stopped by itself and restarted."
+    ::= { lynxEdgeOutputEntry 7 }
+
+lynxEdgeOutUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Seconds since the output last started."
+    ::= { lynxEdgeOutputEntry 8 }
+
+lynxEdgeOutEnabled OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Whether the output is switched on in Config."
+    ::= { lynxEdgeOutputEntry 9 }
+
 lynxTxGroup OBJECT-GROUP
     OBJECTS { lynxTxState, lynxSdrReachable, lynxRefState, lynxMixerRunning,
               lynxHdmiSignal, lynxTxFrequency, lynxTxPower, lynxMode,
@@ -456,6 +657,18 @@ lynxDeckGroup OBJECT-GROUP
     DESCRIPTION "Lynx Deck status."
     ::= { lynxConformance 3 }
 
+lynxEdgeGroup OBJECT-GROUP
+    OBJECTS { lynxEdgeInputState, lynxEdgeInputRate, lynxEdgeInputRestarts,
+              lynxEdgeInputUptime, lynxEdgeOutputs, lynxEdgeOutputsLive,
+              lynxEdgeOutputRate, lynxEdgeUplinkBudget, lynxEdgeVersion,
+              lynxEdgeUptime, lynxEdgeDiskFreeMB, lynxEdgeOutputsDown,
+              lynxEdgeOutIndex, lynxEdgeOutName, lynxEdgeOutId, lynxEdgeOutType,
+              lynxEdgeOutState, lynxEdgeOutRate, lynxEdgeOutRestarts,
+              lynxEdgeOutUptime, lynxEdgeOutEnabled }
+    STATUS      current
+    DESCRIPTION "Lynx-Edge status."
+    ::= { lynxConformance 5 }
+
 lynxCompliance MODULE-COMPLIANCE
     STATUS      current
     DESCRIPTION "A Lynx-Tx."
@@ -469,5 +682,12 @@ lynxDeckCompliance MODULE-COMPLIANCE
     MODULE
         MANDATORY-GROUPS { lynxDeckGroup }
     ::= { lynxConformance 4 }
+
+lynxEdgeCompliance MODULE-COMPLIANCE
+    STATUS      current
+    DESCRIPTION "A Lynx-Edge."
+    MODULE
+        MANDATORY-GROUPS { lynxEdgeGroup }
+    ::= { lynxConformance 6 }
 
 END
