@@ -2658,11 +2658,26 @@ def snmp_agent_state() -> str:
     return "current" if same else "stale"
 
 
+def memory_state() -> str:
+    """RGA, the 2D engine (scaling, the carousel), cannot reach memory above
+    4 GB, and its failure path corrupts the kernel: segfaults, an Oops, then a
+    frozen ROCK (12 GB dev ROCK, 30 Nov 2026). "high" when the board shows
+    more than 4.5 GB and the kernel was not started with mem=, else "ok"."""
+    try:
+        kb = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemTotal:"))
+        cmdline = open("/proc/cmdline").read().split()
+    except (OSError, StopIteration, ValueError):
+        return "ok"
+    if kb > 4718592 and not any(a.startswith("mem=") for a in cmdline):
+        return "high"
+    return "ok"
+
+
 @app.get("/api/update/status")
 def api_update_status():
     if update_state["version"] is None:
         update_version()
-    return {**update_state, "snmp_agent": snmp_agent_state()}
+    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state()}
 
 
 @app.post("/api/update/check")
@@ -2679,7 +2694,7 @@ def api_update_check():
     ok, log = git("log", "--oneline", "--max-count=20", f"HEAD..origin/{b}")
     update_state.update(error=None, behind=behind,
                         commits=log.splitlines() if ok and log else [])
-    return {**update_state, "snmp_agent": snmp_agent_state()}
+    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state()}
 
 
 @app.post("/api/update/apply")
@@ -3460,6 +3475,8 @@ PAGE = """<!DOCTYPE html>
             style="background:#3a4a63;color:#fff;cursor:default">version ?</span>
       <span class="btn btn-sm" id="snmp-badge" style="background:#b45309;color:#fff;cursor:help;display:none"
             title="">SNMP agent out of date</span>
+      <span class="btn btn-sm" id="mem-badge" style="background:#b91c1c;color:#fff;cursor:help;display:none"
+            title="">Memory above 4 GB</span>
       <button class="btn btn-sm btn-outline-light" id="update-check-btn" onclick="checkUpdates()">Check updates</button>
       <button class="btn btn-sm btn-warning" id="update-apply-btn" onclick="applyUpdate()" style="display:none">&#x2B06;&#xFE0F; Update</button>
     </span>
@@ -4724,6 +4741,17 @@ function renderUpdate(u) {
       + 'sudo install -D -m 755 tools/lynx-snmp-agent.py /usr/local/lib/lynx-tx/lynx-snmp-agent.py\\n'
       + 'sudo install -D -m 644 mibs/LYNX-MIB.txt /usr/share/snmp/mibs/LYNX-MIB.txt\\n'
       + 'sudo systemctl restart snmpd\\n\\n'
+      + 'or run the installer again.';
+  }
+  const mb = $('mem-badge');
+  if (mb) {
+    mb.style.display = u.memory === 'high' ? '' : 'none';
+    mb.title = 'This board has more than 4 GB. The 2D engine (RGA) cannot reach memory above 4 GB, '
+      + 'and when it is handed some the ROCK can crash or freeze. Limit the kernel to 4 GB '
+      + '(Lynx-Tx needs under 1 GB). On the ROCK:\\n\\n'
+      + "sudo sed -i '1s/$/ mem=4G/' /etc/kernel/cmdline\\n"
+      + 'sudo u-boot-update\\n'
+      + 'sudo reboot\\n\\n'
       + 'or run the installer again.';
   }
   if (u.error) {

@@ -159,6 +159,30 @@ if [ -f /boot/extlinux/extlinux.conf ] && grep -qE '^[[:space:]]*append ' /boot/
   sudo sed -i '/^[[:space:]]*append /{/cma=/!s/$/ cma=1024M/}' /boot/extlinux/extlinux.conf
   CMA_REBOOT=1
 fi
+# Memory above 4 GB: RGA (the 2D engine used for scaling and the carousel)
+# cannot reach it ("RGA_MMU unsupported memory larger than 4G"), and its
+# failure path corrupts the kernel: segfaults, an Oops, then a frozen ROCK
+# (12 GB dev ROCK, 30 Nov 2026). mem=4G keeps everything where RGA can see
+# it; Lynx-Tx uses well under 1 GB. Boards of 4 GB or less are untouched.
+MEM_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+if [ "${MEM_KB:-0}" -gt 4718592 ] || grep -qs 'mem=4G' /etc/kernel/cmdline; then
+  if [ -f /etc/kernel/cmdline ] && ! grep -qE '(^| )mem=' /etc/kernel/cmdline; then
+    sudo sed -i '1s/$/ mem=4G/' /etc/kernel/cmdline; CMA_REBOOT=1
+  fi
+  if [ -f /boot/extlinux/extlinux.conf ] &&
+     grep -E '^[[:space:]]*append ' /boot/extlinux/extlinux.conf | grep -qvE '(^| )mem='; then
+    sudo cp -n /boot/extlinux/extlinux.conf /boot/extlinux/extlinux.conf.lynx-bak
+    sudo sed -i -E '/^[[:space:]]*append /{/(^| )mem=/!s/$/ mem=4G/}' /boot/extlinux/extlinux.conf
+    CMA_REBOOT=1
+  fi
+  if grep -qE '(^| )mem=' /proc/cmdline; then
+    :
+  elif grep -qsE '(^| )mem=' /boot/extlinux/extlinux.conf; then
+    CMA_REBOOT=1; note "Memory limited to 4 GB for the 2D engine (RGA): takes effect after a restart"
+  else
+    warn "Could not set mem=4G: on a board over 4 GB the 2D engine (RGA) can crash the ROCK."
+  fi
+fi
 # HDMI in gets a fixed block of its own (no-map, below 4 GB), never lent to
 # the page cache: tools/lynx-hdmirx-mem.dts. Radxa's u-boot-update lists
 # every .dtbo in /boot/dtbo as an fdtoverlay.
@@ -410,7 +434,7 @@ fi
 if [ "$CMA_REBOOT" = 1 ]; then
   echo
   echo "************************************************************"
-  echo "  RESTART NEEDED: the 4K memory setting only takes effect"
+  echo "  RESTART NEEDED: the memory settings only take effect"
   echo "  after a restart. Transmitting before it can freeze the ROCK."
   echo "************************************************************"
   # stdin is this script when run through curl | bash, so ask on the terminal.
