@@ -2,9 +2,10 @@
 """Lynx-Tx RF watch: catch short gaps in the IQ to the SDR, and what caused them.
 
 A half-second gap in the RF means the IQ stopped reaching the SDR for half a
-second. This watches the IQ link's byte counter every 50 ms; when the rate
-over 200 ms falls below 60% of its normal level, it logs an event with:
-  - how long it lasted and how far it fell
+second. The IQ crosses in blocks, a few a second; this watches the link's
+byte counter every 20 ms and logs an event when a block arrives later than
+usual (by 100 ms or more), with:
+  - how late it was
   - the transmit buffer's slack over the 5 s before it (tsbuffer.py)
   - per-core CPU over the second before it
   - the busiest processes at that moment
@@ -29,7 +30,8 @@ from pathlib import Path
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", default="", help="network port to the SDR (default: from the config)")
 ap.add_argument("--log", default="/tmp/rf-watch.log")
-ap.add_argument("--drop", type=float, default=0.6, help="event when the rate falls below this share of normal")
+ap.add_argument("--late", type=float, default=0.1, help="event when a block is this many seconds later than usual")
+ap.add_argument("--burst", type=int, default=200000, help="bytes in 20 ms that count as a block moving")
 a = ap.parse_args()
 
 
@@ -118,64 +120,64 @@ def journal(since: float, until: float):
         return [f"journalctl failed: {e}"]
 
 
-log(f"RF watch started on {PORT}; events below {int(a.drop * 100)}% of normal IQ rate. Log: {a.log}")
-STEP, WIN = 0.05, 4                                   # 50 ms samples, 200 ms window
-samples = collections.deque(maxlen=WIN + 1)           # (time, bytes)
-rates = collections.deque(maxlen=600)                 # 200 ms rates over the last 2 min
-slacks = collections.deque(maxlen=100)                # (time, slack), 5 s at 50 ms
-cpu_hist = collections.deque(maxlen=21)               # (time, cpu times), 1 s
-in_event = None
-events, last_minute, minute_min = 0, time.time(), None
-pending = []                                          # journal lookups due later
+log(f"RF watch started on {PORT}. Log: {a.log}")
+# The IQ crosses to the SDR in blocks (iio_writedev -b: a million samples,
+# about 4 MB, five a second at GB3OO's rate), each in a burst of ~30 ms with
+# silence between. So rate over a short window means nothing; what matters
+# is whether each block arrives ON TIME. A block later than the usual
+# spacing by more than --late seconds is an event: the SDR may have run dry.
+STEP = 0.02
+last_b, burst_on, last_start = None, False, None
+gaps = collections.deque(maxlen=200)                  # recent block spacings
+slacks = collections.deque(maxlen=250)                # (time, slack), 5 s
+cpu_hist = collections.deque(maxlen=51)               # (time, cpu times), 1 s
+events, last_minute, worst = 0, time.time(), 0.0
+pending = []
 try:
     while True:
         t = time.time()
         try:
-            samples.append((t, int(TXB.read_text())))
+            b = int(TXB.read_text())
         except OSError:
             time.sleep(STEP)
             continue
-        if int(t / STEP) % 4 == 0:
+        if int(t / STEP) % 5 == 0:
             slacks.append((t, slack()))
             cpu_hist.append((t, cpu_times()))
-        if len(samples) == samples.maxlen:
-            (t0, b0), (t1, b1) = samples[0], samples[-1]
-            rate = (b1 - b0) / max(t1 - t0, 1e-3)
-            normal = sorted(rates)[len(rates) // 2] if len(rates) > 50 else None
-            if normal and rate < a.drop * normal:
-                if in_event is None:
-                    in_event = {"start": t1, "min": rate, "normal": normal,
-                                "slacks": [round(s, 3) if isinstance(s, float) else s for _, s in list(slacks)[::4]],
-                                "cpu": cpu_busy(cpu_hist[0][1], cpu_hist[-1][1]) if len(cpu_hist) > 1 else {},
-                                "procs": top_procs(), "outs": outputs_running()}
-                in_event["min"] = min(in_event["min"], rate)
-            else:
-                if in_event is not None:
-                    e = in_event
-                    events += 1
-                    dur = t1 - e["start"] + 0.2
-                    log(f"EVENT {events}: IQ fell to {100 * e['min'] / e['normal']:.0f}% of normal "
-                        f"for about {dur * 1000:.0f} ms (normal {e['normal'] * 8 / 1e6:.1f} Mb/s)")
-                    log(f"  slack over the 5 s before (s): {e['slacks']}")
-                    log(f"  CPU % per core, the second before: {e['cpu']}")
-                    log(f"  stream outputs running: {e['outs']}")
-                    for p in e["procs"]:
-                        log(f"  top: {p}")
-                    pending.append((t + 5, e["start"] - 5, t + 5))
-                    in_event = None
-                rates.append(rate)
-                minute_min = rate if minute_min is None else min(minute_min, rate)
+        if last_b is not None:
+            moving = (b - last_b) > a.burst
+            if moving and not burst_on:               # a block starts
+                if last_start is not None:
+                    gap = t - last_start
+                    usual = sorted(gaps)[len(gaps) // 2] if len(gaps) >= 20 else None
+                    if usual and gap > usual + a.late:
+                        events += 1
+                        sl = [round(x, 2) for _, x in list(slacks)[::25] if isinstance(x, float)]
+                        cpu = cpu_busy(cpu_hist[0][1], cpu_hist[-1][1]) if len(cpu_hist) > 1 else {}
+                        log(f"EVENT {events}: IQ block {1000 * (gap - usual):.0f} ms late "
+                            f"(gap {1000 * gap:.0f} ms, usual {1000 * usual:.0f} ms); "
+                            f"slack {sl}; busiest core {max(cpu.values()) if cpu else '?'}%; "
+                            f"outputs: {outputs_running()}")
+                        for p_ in top_procs():
+                            if not p_.split()[2:3] == ["ps"]:
+                                log(f"    {p_}")
+                        pending.append((t + 5, last_start - 5, t + 5))
+                        worst = max(worst, gap - usual)
+                    else:
+                        gaps.append(gap)
+                last_start = t
+            burst_on = moving
+        last_b = b
         for item in list(pending):
             if t >= item[0]:
                 for l in journal(item[1], item[2]):
-                    log(f"  log: {l[:200]}")
+                    log(f"    log: {l[:200]}")
                 pending.remove(item)
         if t - last_minute >= 60:
-            normal = sorted(rates)[len(rates) // 2] if rates else 0
-            log(f"minute: IQ {normal * 8 / 1e6:.1f} Mb/s normal, lowest 200 ms "
-                f"{(minute_min or 0) * 8 / 1e6:.1f} Mb/s, slack {slack()}, events so far {events}, "
-                f"outputs: {outputs_running()}")
-            last_minute, minute_min = t, None
+            usual = sorted(gaps)[len(gaps) // 2] if gaps else 0
+            log(f"minute: blocks every {1000 * usual:.0f} ms, worst lateness {1000 * worst:.0f} ms, "
+                f"slack {slack()}, events so far {events}, outputs: {outputs_running()}")
+            last_minute, worst = t, 0.0
         time.sleep(max(0.0, STEP - (time.time() - t)))
 except KeyboardInterrupt:
     log(f"RF watch stopped: {events} events")
