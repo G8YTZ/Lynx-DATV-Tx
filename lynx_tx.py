@@ -2936,19 +2936,34 @@ def snmp_agent_state() -> str:
     return "current" if same else "stale"
 
 
+# RAM below 4 GB on the RK3588 ends at 0xefffffff: 3838 MB at most.
+RAM_BELOW_4G_KB = 3838 * 1024
+
+
 def memory_state() -> str:
     """RGA, the 2D engine (scaling, the carousel), cannot reach memory above
     4 GB, and its failure path corrupts the kernel: segfaults, an Oops, then a
-    frozen ROCK (12 GB dev ROCK, 30 Nov 2026). "high" when the board shows
-    more than 4.5 GB and the kernel was not started with mem=, else "ok"."""
+    frozen ROCK (12 GB dev ROCK, 30 Nov and 1 Dec 2026). mem=4G was not
+    enough: the RAM below 4 GB stops at 0xefffffff, so it still put 258 MB
+    above the line. "high" when any RAM sits above 4 GB, else "ok"."""
+    try:
+        for line in open("/proc/iomem"):
+            if line.strip().endswith("System RAM"):
+                start = int(line.split("-")[0], 16)
+                if start >= 0x100000000:
+                    return "high"
+                if start:                       # real addresses (as root)
+                    continue
+                break                           # zeros: not root, use the total
+        else:
+            return "ok"
+    except (OSError, ValueError):
+        pass
     try:
         kb = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemTotal:"))
-        cmdline = open("/proc/cmdline").read().split()
     except (OSError, StopIteration, ValueError):
         return "ok"
-    if kb > 4718592 and not any(a.startswith("mem=") for a in cmdline):
-        return "high"
-    return "ok"
+    return "high" if kb > RAM_BELOW_4G_KB else "ok"
 
 
 @app.get("/api/update/status")
@@ -5506,10 +5521,10 @@ function renderUpdate(u) {
   const mb = $('mem-badge');
   if (mb) {
     mb.style.display = u.memory === 'high' ? '' : 'none';
-    mb.title = 'This board has more than 4 GB. The 2D engine (RGA) cannot reach memory above 4 GB, '
-      + 'and when it is handed some the ROCK can crash or freeze. Limit the kernel to 4 GB '
-      + '(Lynx-Tx needs under 1 GB). On the ROCK:\\n\\n'
-      + "sudo sed -i '1s/$/ mem=4G/' /etc/kernel/cmdline\\n"
+    mb.title = 'Some RAM sits above 4 GB. The 2D engine (RGA) cannot reach it, and when it is '
+      + 'handed some the ROCK can crash or freeze. On the RK3588 the RAM below 4 GB ends at '
+      + '3.75 GB, so mem=4G is not enough: use 3584M (Lynx-Tx needs under 1 GB). On the ROCK:\\n\\n'
+      + "sudo sed -i -E '1{s/ mem=[^ ]*//g; s/$/ mem=3584M/}' /etc/kernel/cmdline\\n"
       + 'sudo u-boot-update\\n'
       + 'sudo reboot\\n\\n'
       + 'or run the installer again.';
