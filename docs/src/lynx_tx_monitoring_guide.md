@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Monitoring Guide: Alarms, SNMP and Home Assistant
-version: Version 1.3  ·  G8YTZ / EI3IOB  ·  November 2026
+version: Version 1.4  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Overview
 
@@ -17,6 +17,17 @@ Lynx-Tx answers SNMP, so Home Assistant (or any monitoring system) can watch the
 | Branch | `1.3.6.1.4.1.8072.9999.1.1` (lynxTx), each value at `.0` |
 
 The branch is Net-SNMP's test branch until the repeater group has its own Private Enterprise Number from IANA; then the numbers change in one place.
+
+**One MIB for the Lynx family.** `mibs/LYNX-MIB.txt` covers every Lynx box, each on its own branch under `1.3.6.1.4.1.8072.9999.1`, and the same file is in each repository:
+
+| Branch | Box | Agent |
+|---|---|---|
+| `.1` lynxTx | Lynx-Tx, the transmitter (this guide) | `snmpd` with `tools/lynx-snmp-agent.py` |
+| `.2` lynxRx | Lynx-Rx, the receiver | Reserved |
+| `.3` lynxDeck | Lynx Deck, the media player and scheduler | `snmpd` with the Deck's own agent |
+| `.4` lynxEdge | Lynx-Edge, the stream fan-out box | Built into Lynx-Edge (any platform); see its README |
+
+Home Assistant can watch them all side by side: each box has its own address, and the numbers never overlap.
 
 # 2. What It Reports
 
@@ -146,3 +157,4 @@ The tiles and alarms work from words rather than numbers. Each SNMP number is tu
 | 1.1 | 23 October 2026 | The ROCK's own health: fan speed, uptime, load and free space (objects 15 to 18), with Home Assistant sensors and alarms |
 | 1.2 | 25 November 2026 | PA control and Automatic Drive Control (objects 19 to 24); Home Assistant as one ready-made package, `docs/home-assistant/lynx_tx.yaml`, with PA, drive control and in-service forward power alarms; updating the agent |
 | 1.3 | 27 November 2026 | Home Assistant from GB3OO's working set-up: the configuration, a complete dashboard page and the alarms, as three files with `CHANGE-ME` marking every value to change |
+| 1.4 | 1 December 2026 | One MIB for the Lynx family: the branches for Lynx-Tx, Lynx-Rx, Lynx Deck and Lynx-Edge |
