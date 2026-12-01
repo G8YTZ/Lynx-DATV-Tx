@@ -38,7 +38,7 @@ The [Installation Guide](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lyn
 - [`lynx_tx_monitoring_guide.docx`](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lynx_tx_monitoring_guide.docx): Alarms, auto-recover and lockout, SNMP and Home Assistant
 - [`home-assistant/`](docs/home-assistant/): GB3OO's working Home Assistant set-up, ready to copy: [the sensors](docs/home-assistant/lynx_tx_configuration.yaml), [a complete dashboard page](docs/home-assistant/lynx_tx_dashboard.yaml) and [the alarms](docs/home-assistant/lynx_tx_alarms.yaml). Search for `CHANGE-ME`
 - [`lynx_tx_media_guide.docx`](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lynx_tx_media_guide.docx): Preparing clips to play out, with a DaVinci Resolve walkthrough
-- [`LYNX-MIB.txt`](mibs/LYNX-MIB.txt): The SNMP MIB
+- [`LYNX-MIB.txt`](mibs/LYNX-MIB.txt): The SNMP MIB for the whole Lynx family (Lynx-Tx, Lynx Deck and Lynx-Edge)
 
 ## Requirements
 
