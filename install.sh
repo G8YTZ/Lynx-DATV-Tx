@@ -162,25 +162,29 @@ fi
 # Memory above 4 GB: RGA (the 2D engine used for scaling and the carousel)
 # cannot reach it ("RGA_MMU unsupported memory larger than 4G"), and its
 # failure path corrupts the kernel: segfaults, an Oops, then a frozen ROCK
-# (12 GB dev ROCK, 30 Nov 2026). mem=4G keeps everything where RGA can see
-# it; Lynx-Tx uses well under 1 GB. Boards of 4 GB or less are untouched.
-MEM_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
-if [ "${MEM_KB:-0}" -gt 4718592 ] || grep -qs 'mem=4G' /etc/kernel/cmdline; then
-  if [ -f /etc/kernel/cmdline ] && ! grep -qE '(^| )mem=' /etc/kernel/cmdline; then
-    sudo sed -i '1s/$/ mem=4G/' /etc/kernel/cmdline; CMA_REBOOT=1
+# (12 GB dev ROCK, 30 Nov and 1 Dec 2026). On the RK3588 the RAM below 4 GB
+# stops at 0xefffffff (registers fill the rest), so mem=4G still put 258 MB
+# above the line. mem=3584M keeps every byte below it; Lynx-Tx uses well
+# under 1 GB. Applies to any board with RAM above 4 GB, and replaces an
+# earlier mem= setting.
+MEM_LIMIT=3584M
+if sudo grep -qE '^ *1[0-9a-f]{8}-[0-9a-f]+ : System RAM' /proc/iomem ||
+   grep -qsE '(^| )mem=4G( |$)' /etc/kernel/cmdline; then
+  if [ -f /etc/kernel/cmdline ] && ! grep -qE "(^| )mem=$MEM_LIMIT( |\$)" /etc/kernel/cmdline; then
+    sudo sed -i -E "1{s/(^| )mem=[^ ]*//g; s/\$/ mem=$MEM_LIMIT/}" /etc/kernel/cmdline; CMA_REBOOT=1
   fi
   if [ -f /boot/extlinux/extlinux.conf ] &&
-     grep -E '^[[:space:]]*append ' /boot/extlinux/extlinux.conf | grep -qvE '(^| )mem='; then
+     grep -E '^[[:space:]]*append ' /boot/extlinux/extlinux.conf | grep -qvE "(^| )mem=$MEM_LIMIT( |\$)"; then
     sudo cp -n /boot/extlinux/extlinux.conf /boot/extlinux/extlinux.conf.lynx-bak
-    sudo sed -i -E '/^[[:space:]]*append /{/(^| )mem=/!s/$/ mem=4G/}' /boot/extlinux/extlinux.conf
+    sudo sed -i -E "/^[[:space:]]*append /{s/ mem=[^ ]*//g; s/\$/ mem=$MEM_LIMIT/}" /boot/extlinux/extlinux.conf
     CMA_REBOOT=1
   fi
-  if grep -qE '(^| )mem=' /proc/cmdline; then
+  if grep -qE "(^| )mem=$MEM_LIMIT( |\$)" /proc/cmdline; then
     :
-  elif grep -qsE '(^| )mem=' /boot/extlinux/extlinux.conf; then
-    CMA_REBOOT=1; note "Memory limited to 4 GB for the 2D engine (RGA): takes effect after a restart"
+  elif grep -qsE "(^| )mem=$MEM_LIMIT( |\$)" /boot/extlinux/extlinux.conf; then
+    CMA_REBOOT=1; note "Memory limited to $MEM_LIMIT, all below 4 GB, for the 2D engine (RGA): takes effect after a restart"
   else
-    warn "Could not set mem=4G: on a board over 4 GB the 2D engine (RGA) can crash the ROCK."
+    warn "Could not set mem=$MEM_LIMIT: with RAM above 4 GB the 2D engine (RGA) can crash the ROCK."
   fi
 fi
 # HDMI in gets a fixed block of its own (no-map, below 4 GB), never lent to

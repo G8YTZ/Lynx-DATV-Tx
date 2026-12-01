@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Installation Guide: From Blank SD Card to Working Transmitter
-version: Version 1.2  ·  G8YTZ / EI3IOB  ·  November 2026
+version: Version 1.4  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Before You Start
 
@@ -126,7 +126,7 @@ sudo modprobe v4l2loopback
 
 **Memory for 4K:** Radxa's image reserves 256 MB of contiguous memory, shared by HDMI in, the decoder, the encoder and the scaler. After hours on air that is not enough, and the ROCK can freeze. Add `cma=1024M` to the end of the kernel command line in both `/etc/kernel/cmdline` and the `append` lines of `/boot/extlinux/extlinux.conf`, then restart. Also switch off swap, as a live 4K chain must never be paged out: `sudo systemctl disable --now zramswap`.
 
-**Boards over 4 GB (8, 12, 16 GB):** The scaler (RGA, also used by the carousel) cannot reach memory above 4 GB. When it is handed some, it fails in a way that corrupts the kernel: programs crash, then the ROCK freezes or restarts. Add `mem=4G` to the end of the kernel command line in the same two places, then restart. Lynx-Tx needs well under 1 GB, so nothing is lost. A 4 GB board needs nothing.
+**Memory above 4 GB:** The scaler (RGA, also used by the carousel) cannot reach memory above 4 GB. When it is handed some, it fails in a way that corrupts the kernel: programs crash, then the ROCK freezes or restarts. On the RK3588 the RAM below 4 GB ends at 3.75 GB (the chip's registers fill the rest), so even `mem=4G` leaves 258 MB above the line. Add `mem=3584M` to the end of the kernel command line in the same two places, then restart. Lynx-Tx needs well under 1 GB, so nothing is lost. To see whether a board has RAM above 4 GB: `sudo grep "System RAM" /proc/iomem`; any line starting `100000000` or higher means it needs the setting.
 
 **5. The ATSC 3.0 modulator,** Ron Economos W6RZ's gr-atsc3, built from source (a few minutes). DVB-S2 uses his gr-dtv blocks, which come with GNU Radio.
 
@@ -307,7 +307,7 @@ grep -oE '(cma|mem)=[^ ]*' /proc/cmdline
 iio_attr -u ip:192.168.254.2 -C
 ```
 
-In order: `active` twice (Lynx-Tx and the fan control); the encoder's description; `gr-atsc3 ok`; `/dev/video10`; `cma=1024M` (and `mem=4G` on a board over 4 GB); and the SDR's model and firmware (use the address the Transmit card shows if it is not .2).
+In order: `active` twice (Lynx-Tx and the fan control); the encoder's description; `gr-atsc3 ok`; `/dev/video10`; `cma=1024M` (and `mem=3584M` where RAM sits above 4 GB); and the SDR's model and firmware (use the address the Transmit card shows if it is not .2).
 
 On the page: the SDR shows its model and firmware, the **SDR** and **HDMI** lamps are green (HDMI only with a source plugged in), and with a 10 MHz reference connected the **10 MHz Reference** lamp goes green within a few seconds of the board starting.
 
@@ -362,17 +362,19 @@ journalctl -u lynx-tx -f
 
 Leave it running while you reproduce the problem.
 
-## 11.11 "Memory above 4 GB" on the page, or crashes and freezes on an 8 GB or larger ROCK
+## 11.11 "Memory above 4 GB" on the page, or crashes and freezes
 
-The kernel was started without `mem=4G`, so the scaler (RGA) can be handed memory it cannot reach. The kernel log shows `RGA_MMU unsupported memory larger than 4G`, often followed by segfaults, an Oops and a freeze. Check with `sudo journalctl -k | grep -c "larger than 4G"`, then:
+Some RAM sits above 4 GB, so the scaler (RGA) can be handed memory it cannot reach. The kernel log shows `RGA_MMU unsupported memory larger than 4G`, often followed by segfaults, an Oops and a freeze. Check with `sudo journalctl -k | grep -c "larger than 4G"` and `sudo grep "System RAM" /proc/iomem`.
+
+`mem=4G` is **not** enough: the RAM below 4 GB stops at 3.75 GB, so it still puts 258 MB above the line (found the hard way on the 12 GB dev ROCK, 1 December 2026). Use `mem=3584M`, replacing any earlier `mem=`:
 
 ```
-sudo sed -i '1s/$/ mem=4G/' /etc/kernel/cmdline
+sudo sed -i -E '1{s/ mem=[^ ]*//g; s/$/ mem=3584M/}' /etc/kernel/cmdline
 sudo u-boot-update
 sudo reboot
 ```
 
-Or run the installer again, which does the same. Afterwards `free -h` shows about 3.8 GB in total and the badge goes.
+Or run the installer again, which does the same. Afterwards no `System RAM` line in `/proc/iomem` starts at `100000000` or above, `free -h` shows about 3.4 GB in total, and the badge goes.
 
 ## 11.12 Slow, or old software after a restart
 
@@ -392,6 +394,7 @@ A microSD card left in the slot is started in preference to the NVMe drive. If `
 | 1.1 | October 2026 | The LibreSDR on Tezuka fully supported, with its 10 MHz disciplining |
 | 1.2 | 25 November 2026 | A fixed LAN address (7.1); PA sequencing in Safety; wiring diagram with the Modbus relay board and the drive control loop |
 | 1.3 | 30 November 2026 | `mem=4G` on boards over 4 GB (11.11); a card left in the slot starts before NVMe (11.12, A.5) |
+| 1.4 | 1 December 2026 | `mem=3584M` replaces `mem=4G`, which still left 258 MB above 4 GB (11.11) |
 
 # Appendix A. Moving from a microSD Card to NVMe
 
