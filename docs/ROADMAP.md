@@ -33,6 +33,25 @@ Done (25 November 2026): PA sequencing over Modbus, the forward power check at k
 - **Return loss fold-back and trip** on the next PA, with real reflected readings.
 - **Adaptive pre-correction:** See step 4. Automatic Drive Control gives it a stable operating point.
 
+## 6. A second board: Orange Pi 5 Plus
+
+Added 3 December 2026. ROCK 5T supply has dried up, so Lynx-Tx also runs on the Orange Pi 5 Plus: the same RK3588, so the same encoder, video scaler and Rockchip media libraries, and the same two-port layout the SDR link needs (two 2.5 GbE, Realtek RTL8125BG on PCIe). A 4 GB board is on order, with a copper fin heatsink and fan.
+
+- **Remove the ROCK assumptions:** Board name checks, Ethernet interface names (the SDR port must be chosen, not assumed: the Orange Pi's PCIe ports get different names), fan and temperature paths, and the installer's platform detection.
+- **OS:** Armbian Debian 13 (trixie), minimal, vendor kernel (6.1 rk35xx), as on the ROCK 5C receivers. Not current or edge: they lack the hardware encoder.
+- **Boot:** From NVMe (M.2 on the underside), bootloader in SPI flash, the SD card kept as the fallback.
+- **Power:** 5 V only, 4 A, over USB-C. The exciter chassis moves to one 5 V supply (about 10 A, Mean Well LRS-50-5 class, trimmed to 5.15 to 5.2 V) with a short 5 A USB-C lead; fans on their own buck or boost.
+- **Clock:** Fit a coin cell to the RTC connector, so wall-clock time (and the PCR locked to it) survives a power cut before NTP is back.
+- **Soak test** on GB3JT before it goes anywhere near GB3OO.
+
+## 7. Confidence monitor on HDMI
+
+Added 3 December 2026. Drive a small monitor from one of the board's HDMI outputs with the picture actually being transmitted: decode the transport stream that goes to the SDR, so the encoder's output is checked, not just the input. The RK3588 decodes on a separate block from the encoder, so it costs the transmission nothing.
+
+- A status strip along the bottom: TX on or off, forward power, bit rate, buffer.
+- Later, with the Rx inside Lynx-Tx (step 4), a switch between "as sent" and off air.
+- Runs on the ROCK 5T and the Orange Pi 5 Plus alike; the second HDMI output stays free.
+
 ## Also open
 
 - ~~Lynx-Tx chat on air: merge `chat-on-air` into main~~ Done: on main, with the programme guide and time.
