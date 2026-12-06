@@ -2007,7 +2007,7 @@ def build_pipeline(dry: bool = False) -> str:
     if dry:
         parts.append(
             f" | tsp --realtime --buffer-size-mb 0.05 -I file - "
-            f"{nit_stage}{carousel_merge(rate)}{tap}-P regulate --bitrate {paced} -O drop")
+            f"{nit_stage}{tap}-P regulate --bitrate {paced} -O drop")
         return "".join(parts)
     if atsc3:
         # No regulate: the modulator's pull is the pace (see atsc3mod.py),
