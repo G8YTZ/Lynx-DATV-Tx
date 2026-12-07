@@ -399,6 +399,19 @@ else
   warn "Could not install snmpd: no SNMP monitoring."
 fi
 
+# --- UDP buffers -----------------------------------------------
+# SRT feeds and the local UDP hops ask for socket buffers of several MB;
+# Linux quietly caps them at net.core.rmem_max (about 200 kB as shipped),
+# so a busy encoder lost packets (GB3OO and GB3JT, 7 Dec 2026: 16,000 to
+# 18,000 UdpRcvbufErrors each). Takes effect for sockets opened afterwards.
+sudo tee /etc/sysctl.d/90-lynx.conf >/dev/null <<'SYSCTL'
+# Lynx-Tx: room for large UDP socket buffers (SRT, TSDuck, ffmpeg)
+net.core.rmem_max = 16777216
+net.core.rmem_default = 4194304
+net.core.wmem_max = 16777216
+SYSCTL
+sudo sysctl -q -p /etc/sysctl.d/90-lynx.conf && note "UDP buffers: up to 16 MB"
+
 # --- 9. Service ------------------------------------------------
 step "9/9 Service: start at boot"
 sudo tee /etc/systemd/system/lynx-tx.service >/dev/null <<EOF
