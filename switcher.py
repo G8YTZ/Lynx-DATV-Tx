@@ -128,15 +128,25 @@ VCAPS = f"video/x-raw,format=NV16,width={W},height={H},framerate=25/1"
 # The sound bus. In 5.1 every source is converted to six channels on the
 # way in (FL FR FC LFE SL SR, mask 0xc0f: side surrounds, the 5.1 layout the
 # AC-3 encoder expects): stereo sources (the camera's HDMI
-# sound, a stereo clip) land on front left and right, a 5.1 clip keeps all
-# six. In stereo, a 5.1 clip is folded down as before.
+# sound, a stereo clip) land on front left and right only (UP2), a 5.1
+# clip keeps all six. In stereo, a 5.1 clip is folded down as before.
 if a.audio_format == "5.1":
     ACAPS = ("audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=6,"
              "channel-mask=(bitmask)0xc0f")
     AENC = f"avenc_ac3 bitrate={a.audio_bitrate} ! ac3parse"
+    # A stereo (or mono) source onto front left and right only. audioconvert
+    # left to itself spreads two channels over all six (fronts -6 dB, centre
+    # -3, surrounds -9: a fake 5.1, with sound from the centre speaker on a
+    # stereo programme; Justin, 8 Dec 2026). The matrix's rows are the six
+    # outputs in mask order (FL FR FC LFE SL SR), its columns L and R.
+    _z, _o = "(float)0.0", "(float)1.0"
+    _mm = ",".join([f"<{_o},{_z}>", f"<{_z},{_o}>"] + [f"<{_z},{_z}>"] * 4)
+    UP2 = ("audioconvert ! audio/x-raw,channels=2,channel-mask=(bitmask)0x3 ! "
+           f'audioconvert mix-matrix="<{_mm}>" ! ')
 else:
     ACAPS = "audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2"
     AENC = f"avenc_aac bitrate={a.audio_bitrate} ! aacparse"
+    UP2 = "audioconvert ! "
 Q = "queue max-size-time=3000000000 max-size-bytes=0 max-size-buffers=0"
 MEDIA_DIR = Path(a.media_dir)
 loop = GLib.MainLoop()
@@ -186,28 +196,30 @@ def camera_desc(bars):
         return (f"v4l2src device={a.video_device} ! {cam} ! {Q} ! {scale} ! "
                 f"{VCAPS},pixel-aspect-ratio=1/1 ! {Q} ! intervideosink channel=cam "
                 f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
-                f"audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! {ACAPS} ! "
+                f"audio/x-raw,rate=48000,channels=2 ! {UP2}audioresample ! {ACAPS} ! "
                 f"{Q} ! interaudiosink channel=cam_a")
     return (f"v4l2src device={a.video_device} ! {VCAPS} ! {Q} ! intervideosink channel=cam "
             f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
-            f"audio/x-raw,rate=48000,channels=2 ! audioconvert ! audioresample ! {ACAPS} ! "
+            f"audio/x-raw,rate=48000,channels=2 ! {UP2}audioresample ! {ACAPS} ! "
             f"{Q} ! interaudiosink channel=cam_a")
 
 
 def probe_file(path):
-    """codec of the first real video stream, of the first audio, and 10-bit?"""
+    """codec of the first real video stream, of the first audio, 10-bit?, and
+    the first audio's channel count (0 if unknown)"""
     try:
         r = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
-                            "stream=codec_type,codec_name,pix_fmt:stream_disposition=attached_pic",
+                            "stream=codec_type,codec_name,pix_fmt,channels:stream_disposition=attached_pic",
                             "-of", "json", str(path)], capture_output=True, text=True, timeout=20)
         streams = json.loads(r.stdout or "{}").get("streams", [])
     except Exception:
-        return None, None, False
+        return None, None, False, 0
     v = [s for s in streams if s.get("codec_type") == "video"
          and not (s.get("disposition") or {}).get("attached_pic")]
     au = [s for s in streams if s.get("codec_type") == "audio"]
     ten_bit = bool(v) and "10" in (v[0].get("pix_fmt") or "")
-    return (v[0]["codec_name"] if v else None), (au[0]["codec_name"] if au else None), ten_bit
+    return ((v[0]["codec_name"] if v else None), (au[0]["codec_name"] if au else None), ten_bit,
+            int(au[0].get("channels") or 0) if au else 0)
 
 
 AUDIO_DEC = {"aac": "aacparse ! avdec_aac", "mp3": "mpegaudioparse ! avdec_mp3",
@@ -225,7 +237,7 @@ def media_desc(name):
                 f"video/x-raw,format=NV16,width={W},height={H},pixel-aspect-ratio=1/1 ! "
                 f"imagefreeze is-live=true ! {VCAPS} ! intervideosink channel=med "
                 + silence()), "still"
-    vcodec, acodec, ten_bit = probe_file(path)
+    vcodec, acodec, ten_bit, achans = probe_file(path)
     parser = {"hevc": "h265parse", "h264": "h264parse"}.get(vcodec)
     if not parser:
         return None, f"{vcodec or 'no video'} cannot be decoded in hardware"
@@ -247,7 +259,9 @@ def media_desc(name):
     desc = (f'filesrc location="{quoted}" ! qtdemux name=d '
             f"d.video_0 ! {Q} ! {parser} ! {dec} ! intervideosink channel=med ")
     if acodec in AUDIO_DEC:
-        desc += (f"d.audio_0 ! {Q} ! {AUDIO_DEC[acodec]} ! audioconvert ! audioresample ! "
+        # Stereo and mono clips go to the fronts only (UP2); 5.1 keeps its six.
+        up = UP2 if 0 < achans <= 2 else "audioconvert ! "
+        desc += (f"d.audio_0 ! {Q} ! {AUDIO_DEC[acodec]} ! {up}audioresample ! "
                  f"{ACAPS} ! interaudiosink channel=med_a")
     else:
         desc += silence()
