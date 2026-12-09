@@ -17,7 +17,7 @@ Companion to the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receive
 - **Broadcast habits:** The SDR mutes itself if the ROCK stops, auto-recover with lockout, alarm lamps on the page, and SNMP alarms to Home Assistant
 - **PA control:** Driver and PA supplies sequenced over a Modbus relay board, read back before any drive, and the forward power checked at key-up
 - **Automatic Drive Control:** Holds the forward power at a target as the PA warms and cools, never above the power slider, and holds still rather than chase a fault; return loss protection with a reflected power probe
-- **Programme guide and time:** Now and next and 8 days ahead, from a Lynx Deck's schedule or Bitfocus Companion, with network time and automatic BST changeover; BATC chat on air
+- **Programme guide and time:** Now and next and 8 days ahead, from a Lynx Deck's schedule or Bitfocus Companion, with network time and automatic BST changeover; while the built-in Media player is on air, the guide's current slot names the clip, and the schedule returns when you cut back; BATC chat on air
 - **Power cut resilient:** A fixed LAN address set from the page, and a power slider padlock
 - **One page** for source, encoder, identity, frequency, power, TX on and off, restart and shut down
 

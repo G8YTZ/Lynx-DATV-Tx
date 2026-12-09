@@ -180,6 +180,87 @@ def event_id(start: datetime.datetime) -> int:
     return int(start.timestamp() // 60) % 0xFFFF + 1
 
 
+def media_title(name: str) -> str:
+    """A clip's guide title: its file name without the extension, underscores
+    as spaces ("GB3JT_5.1_Surround_Test.mp4" -> "GB3JT 5.1 Surround Test")."""
+    stem = name.rsplit("/", 1)[-1]
+    stem = stem.rsplit(".", 1)[0] if "." in stem else stem
+    return " ".join(stem.replace("_", " ").split()) or "Media player"
+
+
+def length_text(seconds: float) -> str:
+    s = int(round(seconds or 0))
+    if s <= 0:
+        return "From the media player"
+    h, rest = divmod(s, 3600)
+    m, sec = divmod(rest, 60)
+    if h:
+        n = f"{h} h {m} min"
+    elif m:
+        n = f"{m} min {sec} s" if sec else f"{m} min"
+    else:
+        n = f"{sec} s"
+    return f"From the media player, {n}, repeating"
+
+
+def with_media(events: list, media, now: datetime.datetime, gap=None):
+    """Programme 1's guide while the Media player is on air (Justin, 9 Dec
+    2026): the slot running now becomes the clip, from when it went on air to
+    the slot's end; the rest of the schedule stays as it is. eitinject keeps
+    every event it has been given and replaces one only by its event id (an
+    overlapping event with a new id is simply added; tested with TSDuck
+    3.43), so the slot keeps its own id while it carries the clip, and the
+    schedule's next write puts it back.
+
+    With nothing scheduled now, the clip gets an event of its own in the gap,
+    id from its start, to the next programme (or six hours, extended as it
+    runs). gap is that event, kept by the caller: once the clip is off air it
+    is ended at the next minute (no event can be taken away, only replaced),
+    and it ends where a programme starts.
+
+    media: {"title", "text", "since"} or None. Returns (events, gap)."""
+    out = [dict(e) for e in events]
+    minute = now.replace(second=0, microsecond=0)
+    nxt = min((e["start"] for e in out if e["start"] > now), default=None)
+    if gap:
+        gap = dict(gap)
+        end = gap["end"]
+        if not media:
+            end = min(end, minute + datetime.timedelta(minutes=1))
+        if nxt:
+            end = min(end, nxt)
+        gap["end"] = end
+    current = None
+    for e in out:
+        end = e["start"] + datetime.timedelta(minutes=e["minutes"])
+        if e["start"] <= now < end:
+            current = (e, end)
+            break
+    if media:
+        since = media["since"].replace(second=0, microsecond=0)
+        if current:
+            e, end = current
+            start = max(e["start"], min(since, minute))
+            e.update(id=event_id(e["start"]), start=start, title=media["title"],
+                     text=media.get("text", ""),
+                     minutes=int((end - start).total_seconds() // 60))
+            if gap and gap["end"] > e["start"]:
+                gap["end"] = e["start"]
+        else:
+            if not gap or gap.get("title") != media["title"] or gap["end"] <= now:
+                gap = {"id": event_id(min(since, minute)), "start": min(since, minute)}
+            gap.update(title=media["title"], text=media.get("text", ""),
+                       end=nxt or minute.replace(minute=0) + datetime.timedelta(hours=6))
+    if gap and gap["end"] > now and gap["end"] > gap["start"]:
+        out.append({"id": gap["id"], "start": gap["start"], "title": gap["title"],
+                    "text": gap.get("text", ""),
+                    "minutes": int((gap["end"] - gap["start"]).total_seconds() // 60)})
+        out.sort(key=lambda e: e["start"])
+    else:
+        gap = None
+    return out, gap
+
+
 def eit_xml(events: list, service_id: int, ts_id: int, onid: int) -> str:
     """TSDuck XML for eitinject: one EIT holding every event. eitinject
     reorganises them into p/f and schedule itself."""
@@ -189,12 +270,12 @@ def eit_xml(events: list, service_id: int, ts_id: int, onid: int) -> str:
              f'original_network_id="{onid}" last_table_id="0x50">']
     for e in events:
         h, m = divmod(e["minutes"], 60)
-        lines += [f'    <event event_id="{event_id(e["start"])}" '
+        lines += [f'    <event event_id="{e.get("id") or event_id(e["start"])}" '
                   f'start_time="{e["start"]:%Y-%m-%d %H:%M:%S}" duration="{h:02d}:{m:02d}:00" '
                   f'running_status="undefined" CA_mode="false">',
                   '      <short_event_descriptor language_code="eng">',
                   f'        <event_name>{escape(e["title"])}</event_name>',
-                  "        <text></text>",
+                  f'        <text>{escape(e.get("text", ""))}</text>',
                   "      </short_event_descriptor>",
                   "    </event>"]
     lines += ["  </EIT>", "</tsduck>", ""]

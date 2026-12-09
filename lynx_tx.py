@@ -3492,6 +3492,8 @@ def _epg_write(progs: list):
     zone = zoneinfo.ZoneInfo(e.get("tz") or "Europe/London")
     now = datetime.datetime.now(datetime.timezone.utc)
     events = epgmod.schedule(progs, zone, now)
+    events, media_guide["gap"] = epgmod.with_media(events, media_guide.get("on"), now,
+                                                   media_guide.get("gap"))
     ident = config["identity"]
     xml = epgmod.eit_xml(events, int(ident["service_id"]), int(ident["ts_id"]),
                          int(ident["original_network_id"]))
@@ -3538,6 +3540,74 @@ def epg_refresh() -> dict:
         if not progs and EPG_XML.exists():
             EPG_XML.unlink()
         return {"programmes": len(progs), "events": len(events)}
+
+
+# The Media player on programme 1 (Justin, 9 Dec 2026): while it is on air
+# the guide's current slot carries the clip (epg.with_media). "on": the
+# clip's title, text and since; "gap": its own event when nothing was
+# scheduled; "key": what the last write was made for.
+media_guide: dict = {"on": None, "gap": None, "name": "", "key": None}
+
+
+def media_on_air() -> str:
+    """The clip programme 1 is showing from the Media player, or ""."""
+    if not tx_running():
+        return ""
+    if mixer_running():
+        st = switcher_call("GET", "/status") or {}
+        return (st.get("media") or "") if st.get("on") == "med" else ""
+    return _on_air_file()
+
+
+def media_guide_tick(name: str, now=None):
+    """Rewrite the guide when the clip changes, comes off air, or the
+    schedule's slot under it changes. Returns True if it wrote."""
+    import datetime
+    import epg as epgmod
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if name != media_guide["name"]:
+        media_guide["name"] = name
+        if name:
+            path = MEDIA_DIR / name
+            secs = 0.0
+            if path.suffix.lower() in VIDEO_EXT and path.is_file():
+                secs = float(probe_media(path).get("duration") or 0)
+            media_guide["on"] = {"title": epgmod.media_title(name), "since": now,
+                                 "text": epgmod.length_text(secs)}
+        else:
+            media_guide["on"] = None
+    gap = media_guide.get("gap")
+    if not media_guide["on"] and not gap:
+        if media_guide["key"] is None:
+            return False
+        key = None
+    else:
+        # Minute by minute while it matters: a slot ending, the gap's end.
+        key = (name, now.strftime("%Y%m%d%H%M"), bool(gap))
+    if key == media_guide["key"]:
+        return False
+    media_guide["key"] = key
+    with _epg_lock:
+        try:
+            progs = json.loads(EPG_CACHE.read_text())
+        except (OSError, ValueError):
+            progs = []
+        if progs or media_guide["on"] or gap:
+            _epg_write(progs)
+    return True
+
+
+def media_guide_watch():
+    """Every 2 s while programme 1's guide is on: is the Media player on air?"""
+    while True:
+        try:
+            if epg_guide_ready():
+                media_guide_tick(media_on_air())
+            elif media_guide["name"]:
+                media_guide.update(on=None, gap=None, name="", key=None)
+        except Exception as ex:
+            print(f"[epg] media: {ex}")
+        time.sleep(2)
 
 
 def epg_watch():
@@ -6332,6 +6402,7 @@ if __name__ == "__main__":
     threading.Thread(target=pa_watch, daemon=True).start()
     threading.Thread(target=drive_loop, daemon=True).start()
     threading.Thread(target=epg_watch, daemon=True).start()
+    threading.Thread(target=media_guide_watch, daemon=True).start()
     feed = lambda: "tx" if tx_running() else ("dry" if dry_running() else "")
     sid = lambda: config["identity"]["service_id"]
     five_one = lambda: config["encoder"].get("audio_format") == "5.1"
