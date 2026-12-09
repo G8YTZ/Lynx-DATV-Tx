@@ -50,7 +50,7 @@ OWN_FFMPEG = "/usr/local/lib/lynx-tx/ffmpeg-stream/ffmpeg"
 DEFAULTS = {"on": False, "always": False, "url": "rtmp://rtmp.batc.org.uk/live", "key": "",
             "video": "h265", "height": 1080, "kbps": 4000}
 SRT_DEFAULTS = {"on": False, "always": False, "host": "", "port": 9000,
-                "latency_ms": 500, "passphrase": "", "streamid": ""}
+                "latency_ms": 500, "passphrase": "", "streamid": "", "cap_mbps": 12}
 HEIGHTS = {720: (1280, 41), 1080: (1920, 42), 2160: (3840, 51)}   # width, H.264 level (5.1: 4K to 30 fps, the widely decoded one)
 
 # The programme picture size, set by lynx_tx.build_pipeline (None: not
@@ -164,18 +164,30 @@ def rtmp_h264_cmd(cfg: dict, service_id: int, five_one: bool) -> list:
 def srt_cmd(cfg: dict) -> list:
     host, port = cfg["host"], int(cfg["port"])
     latency = max(20, min(int(cfg["latency_ms"]), 8000))
+    # Send-rate cap (SRT maxbw, bytes/s). The tap reaches us in clumps of
+    # about half a second; uncapped, SRT sent each clump at the network card's
+    # full speed (290 Mb/s for an instant), and GB3OO's 49 Mb/s upload clipped
+    # about 0.7% of it, all resent. Capped at 12 Mb/s the clumps leave over a
+    # tenth of a second or so, the stream's own timing untouched, and real loss
+    # fell 96% (9 Dec 2026). The wait counts against the latency: with a cap
+    # of 12, use 400 ms. 0: no cap.
+    cap = max(0, min(int(cfg.get("cap_mbps", 0) or 0), 1000))
     if tsp_has_srt():
         cmd = ["tsp", "-I", "ip", str(SRT_UDP_PORT), "--local-address", "127.0.0.1",
                "--receive-timeout", "5000",
                # Null packets are the modulator's padding: no use on the internet.
                "-P", "filter", "--negate", "--pid", "0x1FFF",
                "-O", "srt", "--caller", f"{host}:{port}", "--latency", str(latency)]
+        if cap:
+            cmd += ["--max-bw", str(cap * 125000)]
         if cfg["passphrase"]:
             cmd += ["--passphrase", cfg["passphrase"]]
         if cfg["streamid"]:
             cmd += ["--streamid", cfg["streamid"]]
         return cmd
     q = f"mode=caller&latency={latency * 1000}&pkt_size=1316"
+    if cap:
+        q += f"&maxbw={cap * 125000}"
     if cfg["passphrase"]:
         q += f"&passphrase={cfg['passphrase']}"
     if cfg["streamid"]:

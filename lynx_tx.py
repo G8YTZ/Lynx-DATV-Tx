@@ -3806,6 +3806,7 @@ class SrtRequest(BaseModel):
     host: str = ""
     port: int = 9000
     latency_ms: int = 500
+    cap_mbps: int = 12       # send-rate cap, Mb/s; 0: none
     passphrase: str = ""     # empty: keep the one saved
     clear_passphrase: bool = False
     streamid: str = ""
@@ -3818,6 +3819,7 @@ def api_srt():
     st = streamout.srt.status
     return {"on": bool(c["on"]), "always": bool(c.get("always")), "host": c["host"],
             "port": c["port"], "latency_ms": c["latency_ms"], "streamid": c["streamid"],
+            "cap_mbps": c.get("cap_mbps", 12),
             "has_passphrase": bool(c["passphrase"]), "tx_on": tx_running(),
             "state": st["state"], "detail": st["detail"], "rate_kbps": st["kbps"],
             "tool": st.get("tool", ""),
@@ -3840,6 +3842,7 @@ def api_srt_set(req: SrtRequest):
     old = {**streamout.SRT_DEFAULTS, **(config.get("srt") or {})}
     config["srt"] = {"on": req.on, "always": req.always, "host": host, "port": req.port,
                      "latency_ms": max(20, min(req.latency_ms, 8000)),
+                     "cap_mbps": max(0, min(req.cap_mbps, 1000)),
                      "passphrase": "" if req.clear_passphrase else (pw or old["passphrase"]),
                      "streamid": sid}
     save_config(config)
@@ -4852,12 +4855,17 @@ PAGE = """<!DOCTYPE html>
                 </div>
               </div>
               <div class="row g-2 mb-2">
-                <div class="col-4">
+                <div class="col-3">
                   <label class="small text-muted">Latency (ms)</label>
                   <input type="number" min="20" max="8000" step="10" id="srt-lat"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
-                <div class="col-8">
+                <div class="col-3">
+                  <label class="small text-muted">Rate cap (Mb/s)</label>
+                  <input type="number" min="0" max="1000" step="1" id="srt-cap"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-6">
                   <label class="small text-muted">Stream ID (if the far end wants one)</label>
                   <input type="text" id="srt-sid" maxlength="200"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
@@ -4876,7 +4884,9 @@ PAGE = """<!DOCTYPE html>
                 EPG, the NIT and the time), with the modulator's padding left out: no encoding at all. Lynx-Tx
                 calls the far end (SRT caller), so nothing needs opening at the site. Point it at an edge
                 server that serves the viewers; never at viewers directly. Latency: about four times the
-                round trip to the far end, 500 ms to be safe on the internet. It runs apart from the
+                round trip to the far end, 500 ms to be safe on the internet. Rate cap: the fastest a burst
+                may leave, so a slow upload does not clip it; under a quarter of the upload speed (12 for a
+                50 Mb/s line), latency 400 with 12; 0 for none. It runs apart from the
                 transmitter: if the far end or the internet goes, only this stops, and it retries on its own.
                 The passphrase is kept on the ROCK and never shown; leave the box empty to keep the saved
                 one. Log: /tmp/lynx-srt.log.</div>
@@ -5152,7 +5162,7 @@ let srtSaved = 0;
 async function srtPoll() {
   let j;
   try { j = await (await fetch('/api/srt')).json(); } catch (e) { return; }
-  const ids = ['srt-on', 'srt-always', 'srt-host', 'srt-port', 'srt-lat', 'srt-sid', 'srt-pw'];
+  const ids = ['srt-on', 'srt-always', 'srt-host', 'srt-port', 'srt-lat', 'srt-cap', 'srt-sid', 'srt-pw'];
   const busy = ids.some(id => document.activeElement === document.getElementById(id));
   if (!busy && Date.now() - srtSaved > 4000) {
     document.getElementById('srt-on').checked = !!j.on;
@@ -5160,6 +5170,7 @@ async function srtPoll() {
     document.getElementById('srt-host').value = j.host || '';
     document.getElementById('srt-port').value = j.port || 9000;
     document.getElementById('srt-lat').value = j.latency_ms || 500;
+    document.getElementById('srt-cap').value = (j.cap_mbps ?? 12);
     document.getElementById('srt-sid').value = j.streamid || '';
   }
   document.getElementById('srt-pwst').innerHTML = j.has_passphrase
@@ -5184,6 +5195,7 @@ async function saveSrt(clearPw) {
                                  host: document.getElementById('srt-host').value.trim(),
                                  port: parseInt(document.getElementById('srt-port').value) || 9000,
                                  latency_ms: parseInt(document.getElementById('srt-lat').value) || 500,
+                                 cap_mbps: Math.max(0, parseInt(document.getElementById('srt-cap').value) || 0),
                                  streamid: document.getElementById('srt-sid').value.trim(),
                                  passphrase: pw.value.trim(), clear_passphrase: !!clearPw});
   pw.value = '';
