@@ -17,7 +17,8 @@ Companion to the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receive
 - **Broadcast habits:** The SDR mutes itself if the ROCK stops, auto-recover with lockout, alarm lamps on the page, and SNMP alarms to Home Assistant
 - **PA control:** Driver and PA supplies sequenced over a Modbus relay board, read back before any drive, and the forward power checked at key-up
 - **Automatic Drive Control:** Holds the forward power at a target as the PA warms and cools, never above the power slider, and holds still rather than chase a fault; return loss protection with a reflected power probe
-- **Programme guide and time:** Now and next and 8 days ahead, from a Lynx Deck's schedule or Bitfocus Companion, with network time and automatic BST changeover; while the built-in Media player is on air, the guide's current slot names the clip, and the schedule returns when you cut back; BATC chat on air
+- **Programme guide and time:** Now and next and 8 days ahead, from a Lynx Deck's schedule or Bitfocus Companion, with network time and automatic BST changeover; while the built-in Media player is on air, the whole guide names the clip (Now, Next and the listing ahead), and the schedule returns when you cut back; BATC chat on air
+- **Stream out and SRT out:** What is on air to BATC by RTMP (H.265 as transmitted, or H.264 on the video hardware), and the whole transport stream as transmitted to an edge server such as [Lynx-Edge](https://github.com/G8YTZ/Lynx-Edge) by SRT, encrypted if you like; a rate cap stops a slow site upload clipping the stream; both run apart from the transmitter
 - **Power cut resilient:** A fixed LAN address set from the page, and a power slider padlock
 - **One page** for source, encoder, identity, frequency, power, TX on and off, restart and shut down
 
@@ -37,7 +38,8 @@ The [Installation Guide](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lyn
 - [`lynx_tx_drive_control_guide.docx`](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lynx_tx_drive_control_guide.docx): PA sequencing, forward power, Automatic Drive Control and return loss protection
 - [`lynx_tx_monitoring_guide.docx`](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lynx_tx_monitoring_guide.docx): Alarms, auto-recover and lockout, SNMP and Home Assistant
 - [`home-assistant/`](docs/home-assistant/): GB3OO's working Home Assistant set-up, ready to copy: [the sensors](docs/home-assistant/lynx_tx_configuration.yaml), [a complete dashboard page](docs/home-assistant/lynx_tx_dashboard.yaml) and [the alarms](docs/home-assistant/lynx_tx_alarms.yaml). Search for `CHANGE-ME`
-- [`lynx_tx_media_guide.docx`](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lynx_tx_media_guide.docx): Preparing clips to play out, with a DaVinci Resolve walkthrough
+- [`lynx_tx_streaming_guide.docx`](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lynx_tx_streaming_guide.docx): Stream out and SRT out, latency, the rate cap, routes to the edge server, and lessons from setting up GB3OO and GB3JT
+- [`lynx_tx_media_guide.docx`](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lynx_tx_media_guide.docx): Preparing clips to play out, with a DaVinci Resolve walkthrough, and how the programme guide follows the Media player
 - [`LYNX-MIB.txt`](mibs/LYNX-MIB.txt): The SNMP MIB for the whole Lynx family (Lynx-Tx, Lynx Deck and Lynx-Edge)
 
 ## Requirements

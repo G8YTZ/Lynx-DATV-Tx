@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Media Guide: Preparing Media in DaVinci Resolve
-version: Version 1.0  ·  G8YTZ / EI3IOB  ·  October 2026
+version: Version 1.1  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. The House Standard
 
@@ -152,11 +152,23 @@ Finally, watch some movement at full screen. Smooth motion means the retiming wo
 - Checked: Main, yuv420p, 3840 × 2160, 25/1, bt709
 - Uploaded through the Lynx-Tx Media page (4K) and Lynx-Deck's web page (HD), all green
 
-# 9. Glossary
+# 9. On Air: The Programme Guide
+
+While the built-in Media player is on air on programme 1, the programme guide follows it:
+
+- **Now** names the clip, from its file name with the extension dropped and underscores turned into spaces ("GB3JT_5.1_Surround_Test.mp4" shows as "GB3JT 5.1 Surround Test"). The description gives its length and says it is repeating.
+- **Next, and every slot after it,** names the clip too, with "Continues on the media player". The clip repeats until someone cuts back, so the schedule's programmes would be promises the air does not keep.
+- **On the cut back,** the schedule's own entries return, Now, Next and the listing ahead. Each slot keeps its own guide event number, so cutting back and forth any number of times leaves no stray entries.
+
+Now and Next change within a minute. Some receivers refresh the full listing ahead more slowly, as it is repeated less often: switch channel and back to see it sooner.
+
+> Name each clip's file as you want viewers to see it in the guide.
+
+# 10. Glossary
 
 The terms behind the settings above, and some you will meet in camera menus, TV specifications and other people's files. Grouped by topic, so it can be read straight through.
 
-## 9.1 Codecs and profiles
+## 10.1 Codecs and profiles
 
 - **Codec**: Short for coder-decoder. The method used to compress video for storage or transmission, and to decompress it again for display.
 - **H.264 (AVC)**: The codec of HD television, Blu-ray and most of the internet since 2003. Its common profiles are Baseline, Main and High, in rising order of efficiency.
@@ -171,7 +183,7 @@ The terms behind the settings above, and some you will meet in camera menus, TV 
 - **P-frame and B-frame**: Pictures that store only the differences from earlier frames (P) or from frames on both sides (B). They are far smaller than I-frames.
 - **CBR and VBR**: Constant and variable bitrate. A transmitter needs CBR, because the channel carries a fixed number of bits every second; files can be VBR.
 
-## 9.2 Containers and streams
+## 10.2 Containers and streams
 
 - **Container**: The wrapper that holds the coded video, audio and timing together. The codec is what is inside; the container is the box.
 - **MP4 and MOV**: File containers for storage and editing. Resolve renders to either.
@@ -180,7 +192,7 @@ The terms behind the settings above, and some you will meet in camera menus, TV 
 - **PID**: Packet identifier: The number labelling each stream inside a transport stream, such as video on 0x101 and audio on 0x102.
 - **PCR**: Programme clock reference: The timestamps that let a receiver lock its clock to the transmitter's, so pictures play smoothly with sound in sync.
 
-## 9.3 Bit depth and colour sampling
+## 10.3 Bit depth and colour sampling
 
 - **Bit depth**: The number of levels each sample can take. 8-bit gives 256 levels per component; 10-bit gives 1,024.
 - **Banding**: Visible steps in smooth gradients, such as a sky, when there are too few levels. 10-bit reduces it; good 8-bit encoding with gentle grading keeps it out of sight.
@@ -189,7 +201,7 @@ The terms behind the settings above, and some you will meet in camera menus, TV 
 - **Video range and full range**: In 8-bit video, black is 16 and peak white 235, leaving headroom either side: Video (legal, or broadcast) range. Computers use full range, 0 to 255. A mismatch makes pictures look washed out or crushed.
 - **Broadcast safe**: Keeping levels and colours inside the legal range, as Resolve's "Make broadcast safe" option does.
 
-## 9.4 Colour standards
+## 10.4 Colour standards
 
 - **ITU-R and "Rec."**: The ITU's Radiocommunication Sector writes the international television standards. "Rec." means Recommendation, so Rec.709 is the same thing as ITU-R BT.709.
 - **Colour space**: The full definition of how numbers become colours: The primaries, the white point and the transfer function.
@@ -203,7 +215,7 @@ The terms behind the settings above, and some you will meet in camera menus, TV 
 - **DCI-P3 and Display P3**: The digital cinema gamut and Apple's version of it. Wider than Rec.709, narrower than Rec.2020.
 - **Rec.2020 (BT.2020)**: The UHD standard from 2012, with a much wider gamut and 10- or 12-bit coding. In practice it travels with HDR.
 
-## 9.5 HDR
+## 10.5 HDR
 
 - **SDR**: Standard dynamic range: Conventional television, mastered for a peak around 100 nits. Everything Lynx-Tx sends is SDR.
 - **HDR**: High dynamic range: Brighter highlights and deeper shadow detail, needing 10-bit coding and a display that supports it. On a display that does not, HDR looks dull and washed out.
@@ -217,7 +229,7 @@ The terms behind the settings above, and some you will meet in camera menus, TV 
 - **Metadata, static and dynamic**: Information carried alongside HDR pictures telling the display how they were mastered. Static metadata covers the whole programme; dynamic changes scene by scene.
 - **Tone mapping**: Squeezing a picture's brightness range into what a display can show, for example HDR into SDR. Done badly, it gives grey blacks and flat colour.
 
-## 9.6 Picture format and timing
+## 10.6 Picture format and timing
 
 - **UHD and 4K**: Consumer "4K" is UHD, 3840×2160, exactly four times HD. Cinema's DCI 4K is slightly wider, 4096×2160.
 - **HD**: 1920×1080 (Full HD), or 1280×720.
@@ -227,15 +239,16 @@ The terms behind the settings above, and some you will meet in camera menus, TV 
 - **23.976, 29.97 and 59.94**: Film and North American rates. Converting them to 25p means repeating or blending frames, which shows as judder, so set the timeline frame rate before editing.
 - **Pixel aspect ratio**: Whether pixels are square. HD and UHD use square pixels; SD did not.
 
-## 9.7 Audio
+## 10.7 Audio
 
 - **AAC**: Advanced Audio Coding, the usual audio codec alongside H.264 and H.265. AAC-LC, the low-complexity version, is the one used here.
 - **MPEG-1 Layer II (MP2)**: The older broadcast audio codec of early DVB and many DATV systems.
 - **Sample rate (48 kHz and 44.1 kHz)**: 48 kHz is the broadcast and video standard; 44.1 kHz comes from CD. Mixing the two needs resampling, so keep everything at 48 kHz.
 - **LUFS and EBU R128**: Loudness units relative to full scale, a measure of perceived loudness. EBU R128 sets broadcast programme loudness at −23 LUFS, so that programmes match without anyone reaching for the volume control.
 
-# 10. Document Version History
+# 11. Document Version History
 
 | Version | Date | Changes |
 |---|---|---|
 | 1.0 | October 2026 | First edition, from the Markdown page |
+| 1.1 | December 2026 | The programme guide follows the Media player while it is on air |
