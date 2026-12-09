@@ -206,8 +206,8 @@ def length_text(seconds: float) -> str:
 def with_media(events: list, media, now: datetime.datetime, gap=None):
     """Programme 1's guide while the Media player is on air (Justin, 9 Dec
     2026): the slot running now becomes the clip, from when it went on air to
-    the slot's end, and the slot after it names the clip too (it repeats
-    until someone cuts back); the rest of the schedule stays as it is. eitinject keeps
+    the slot's end, and every slot after it names the clip too (it repeats
+    until someone cuts back); the schedule returns on the cut back. eitinject keeps
     every event it has been given and replaces one only by its event id (an
     overlapping event with a new id is simply added; tested with TSDuck
     3.43), so the slot keeps its own id while it carries the clip, and the
@@ -252,16 +252,15 @@ def with_media(events: list, media, now: datetime.datetime, gap=None):
                 gap = {"id": event_id(min(since, minute)), "start": min(since, minute)}
             gap.update(title=media["title"], text=media.get("text", ""),
                        end=nxt or minute.replace(minute=0) + datetime.timedelta(hours=6))
-        # Next follows the clip too (Justin, 9 Dec 2026): the clip repeats until
-        # someone cuts back, so the schedule's next programme would be a promise
-        # the air does not keep. The slot after the clip's keeps its own event
-        # id, so the schedule's next write, once the clip is off air, puts it back.
+        # The whole guide follows the clip (Justin, 9 Dec 2026): it repeats until
+        # someone cuts back, so every scheduled programme ahead would be a promise
+        # the air does not keep. Each slot keeps its own event id, so the
+        # schedule's next write, once the clip is off air, puts them all back.
         after = current[1] if current else gap["end"]
-        following = min((e for e in out if e["start"] >= after), key=lambda e: e["start"],
-                        default=None)
-        if following:
-            following.update(id=event_id(following["start"]), title=media["title"],
-                             text="Continues on the media player")
+        for e in out:
+            if e["start"] >= after:
+                e.update(id=event_id(e["start"]), title=media["title"],
+                         text="Continues on the media player")
     if gap and gap["end"] > now and gap["end"] > gap["start"]:
         out.append({"id": gap["id"], "start": gap["start"], "title": gap["title"],
                     "text": gap.get("text", ""),
