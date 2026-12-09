@@ -93,6 +93,7 @@ import atsc3mod
 import dvbs2mod
 import pa
 import drive_control as adc
+import streamout
 import sdrs
 import tezuka_prep
 
@@ -149,6 +150,10 @@ DEFAULT_CONFIG = {
         # "stereo": AAC (as proven on air). "5.1": AC-3, six channels from a
         # 5.1 clip; the camera and stereo clips go out on front left/right.
         "audio_format": "stereo",
+        # Programme size (switcher): "auto" follows the HDMI input at key-up
+        # (4K with none); "1080" or "2160" fixes it, and the camera is
+        # scaled to fit. Clips and stills are always scaled to it.
+        "programme_size": "auto",
         # The tweaks (Source and Encoder tweak cards): the values proven on
         # air on 6 Oct 2026 - QPSK 3/4 2000 kS/s, 16 minutes of Save Tonight,
         # nothing late. TESTED_TWEAKS below is the same set, for the page's
@@ -196,6 +201,21 @@ DEFAULT_CONFIG = {
         "audio_pid": 0x102,
         "polarization": "horizontal",
     },
+    # Programme 2: a carousel of 4K stills as a second service,
+    # carried in the main stream's null packets (carousel.py). Takes effect
+    # at the next TX On.
+    "carousel": {
+        "enabled": False,
+        "name": "",                     # blank: the callsign + " 4K"
+        "service_id": 2,
+        "lcn": 2,
+        "seconds": 60,                  # each still on screen
+        "keyframe_s": 10,               # a viewer switching over waits up to this
+        "qp": 34,
+        "folder": "",                   # blank: the stills in the media library
+        "delay_s": 4.0,                 # clock lead for keyframes riding in spare packets
+        "reserve_kbps": 300,            # taken off the live picture's rate while it is on
+    },
     # BATC chat on the programme, as bubbles (2 Nov 2026): the keeper's own
     # repeater's chat. room "" = the stream named after the callsign (the
     # first word of the service name, e.g. gb3oo). Off by default.
@@ -216,12 +236,25 @@ DEFAULT_CONFIG = {
     # the change comes from the page, Companion or anything else.
     "power_lock": {"locked": False, "max_db": 0.0},
     "drive_control": dict(adc.DEFAULTS),
+    # Stream out (27 Nov 2026): what is on air, H.265 untouched, over
+    # Enhanced RTMP. See streamout.py. Off by default.
+    "stream": dict(streamout.DEFAULTS),
+    # SRT out (27 Nov 2026): the transport stream as transmitted, to an edge
+    # server. See streamout.py.
+    "srt": dict(streamout.SRT_DEFAULTS),
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
 # EPG_CACHE keeps the last programmes fetched, so a Companion that does not
 # answer leaves the guide as it was, never blank.
 EPG_XML = APP_DIR / "config" / "epg_events.xml"
+# Programme 2's now and next: the carousel writes it at each new still
+# (carousel.py --epg). eitinject reads every config/epg_*.xml.
+EPG_CAROUSEL_XML = APP_DIR / "config" / "epg_carousel.xml"
+CAROUSEL_PMT_XML = APP_DIR / "config" / "carousel_pmt.xml"
+CAROUSEL_PMT_PID = 0x200      # carousel.py's --pmt-pid and --video-pid defaults
+CAROUSEL_VIDEO_PID = 0x201
+EPG_FILES = APP_DIR / "config" / "epg_*.xml"
 EPG_CACHE = APP_DIR / "config" / "epg_programmes.json"
 
 
@@ -1221,6 +1254,93 @@ _NIT_MODULATION = {"QPSK": "QPSK", "8PSK": "8PSK", "16APSK": "16-QAM",
 nit_status = {"ok": False, "detail": "Not built yet"}
 
 
+def carousel_on() -> Optional[dict]:
+    """Programme 2's settings when it is to go out, else None. DVB-S2 and
+    ATSC 3.0 alike: in both the stream reaching the modulator is a
+    constant-rate TS with nulls in it, and merge only takes nulls."""
+    car = config.get("carousel") or {}
+    if not car.get("enabled"):
+        return None
+    return car
+
+
+def carousel_dir() -> Path:
+    car = config.get("carousel") or {}
+    return MEDIA_DIR / car["folder"] if car.get("folder") else MEDIA_DIR
+
+
+def carousel_stills() -> list:
+    try:
+        return sorted(f.name for f in carousel_dir().iterdir()
+                      if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp")
+                      and not f.name.startswith("."))
+    except OSError:
+        return []
+
+
+def carousel_merge(rate: int = 0) -> str:
+    """The tsp stage that puts programme 2 into the main stream's null
+    packets (TSDuck merge), or "" when it is off. The live programme loses
+    nothing: merge only ever takes a packet that would have been stuffing.
+    rate is the multiplex's bit rate, for spacing programme 2's PMT."""
+    car = carousel_on()
+    if not car:
+        return ""
+    ident = config["identity"]
+    name = car.get("name") or f"{config['callsign']} 4K"
+    cmd = (f"python3 {shlex.quote(str(APP_DIR / 'carousel.py'))} "
+           f"--dir {shlex.quote(str(carousel_dir()))} "
+           f"--seconds {float(car.get('seconds', 60))} --keyframe {float(car.get('keyframe_s', 10))} "
+           f"--qp {int(car.get('qp', 34))} --delay {float(car.get('delay_s', 4.0))} "
+           f"--service-id {int(car['service_id'])} --name {shlex.quote(name)} "
+           f"--provider {shlex.quote(config.get('provider') or '')} "
+           f"--tsid {ident['ts_id']} --onid {ident['original_network_id']} "
+           + (f"--epg {shlex.quote(str(EPG_CAROUSEL_XML))} " if carousel_guide() else "")
+           + "2>>/tmp/lynx-carousel.log")
+    stage = f"-P merge {shlex.quote(cmd)} --max-queue 4000 --no-smoothing --restart "
+    # Programme 2's PMT, sent steadily by Lynx-Tx rather than by the
+    # carousel. The carousel's own copies queue behind each new still in the
+    # merge (a 4K keyframe squeezed into the main stream's spare packets) and
+    # came out in bursts: 14 in 15 s, all within one second (10 Nov 2026,
+    # tools/ts_tables.py on a ROCK 5C), where TR 101 290 allows 0.5 s between
+    # them. A receiver joining between bursts did not know programme 2
+    # existed: mpv on Lynx Rx offered it only by luck. Its copies are
+    # nulled, and a fixed PMT goes out ten times a second in spare packets.
+    # --inter-packet, not --bitrate: at that point tsp does not know the
+    # stream's bit rate yet, and inject refused to start without it, taking
+    # the whole transmission down (10 Nov 2026). Ten a second at this rate.
+    every = max(10, int((rate or 4_000_000) / (188 * 8) / 10))
+    stage += (f"-P filter --negate --pid {CAROUSEL_PMT_PID} --stuffing "
+              f"-P inject {shlex.quote(str(write_carousel_pmt(car)))} "
+              f"--pid {CAROUSEL_PMT_PID} --inter-packet {every} ")
+    if carousel_guide():
+        # After the merge, where programme 2's SDT entry first exists: say it
+        # has now and next (ffmpeg writes the flag off, as for programme 1).
+        stage += f"-P sdt --service-id {int(car['service_id'])} --eit-pf 1 "
+    return stage
+
+
+def write_carousel_pmt(car) -> Path:
+    """Programme 2's PMT as TSDuck XML: one HEVC picture, which also
+    carries the PCR, exactly what carousel.py's FFmpeg writes."""
+    CAROUSEL_PMT_XML.parent.mkdir(parents=True, exist_ok=True)
+    CAROUSEL_PMT_XML.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<tsduck>\n'
+        f'  <PMT version="0" current="true" service_id="{int(car["service_id"])}" '
+        f'PCR_PID="0x{CAROUSEL_VIDEO_PID:X}">\n'
+        f'    <component elementary_PID="0x{CAROUSEL_VIDEO_PID:X}" stream_type="0x24"/>\n'
+        '  </PMT>\n</tsduck>\n')
+    return CAROUSEL_PMT_XML
+
+
+def carousel_guide() -> bool:
+    """Programme 2's now and next (the still showing, the one after) goes
+    out whenever the carousel does and the stream carries the time, which
+    eitinject needs. DVB only, like the guide."""
+    return bool(carousel_on() and (config.get("epg") or {}).get("time", True)
+                and not is_atsc3())
+
+
 def build_nit() -> Optional[Path]:
     """The NIT as TSDuck XML, compiled to a section file for tsp.
 
@@ -1237,11 +1357,20 @@ def build_nit() -> Optional[Path]:
     stype = _SERVICE_TYPE_CODE.get(ident["service_type"], 0x01)
     sid = ident["service_id"]
     lcn = ""
+    vis = "true" if ident.get("lcn_visible", True) else "false"
+    car = carousel_on()
+    services = f'        <service service_id="{sid}" service_type="{stype}"/>\n'
+    if car:
+        services += f'        <service service_id="{car["service_id"]}" service_type="31"/>\n'
     if ident.get("lcn"):
+        lcns = (f'        <service service_id="{sid}" logical_channel_number="{int(ident["lcn"])}" '
+                f'visible_service="{vis}"/>\n')
+        if car and car.get("lcn"):
+            lcns += (f'        <service service_id="{car["service_id"]}" '
+                     f'logical_channel_number="{int(car["lcn"])}" visible_service="{vis}"/>\n')
         lcn = (f'      <private_data_specifier_descriptor private_data_specifier="EACEM"/>\n'
                f'      <eacem_logical_channel_number_descriptor>\n'
-               f'        <service service_id="{sid}" logical_channel_number="{int(ident["lcn"])}" '
-               f'visible_service="{"true" if ident.get("lcn_visible", True) else "false"}"/>\n'
+               f'{lcns}'
                f'      </eacem_logical_channel_number_descriptor>\n')
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<tsduck>\n'
@@ -1250,7 +1379,7 @@ def build_nit() -> Optional[Path]:
         f'    <transport_stream transport_stream_id="{ident["ts_id"]}" '
         f'original_network_id="{ident["original_network_id"]}">\n'
         f'      <service_list_descriptor>\n'
-        f'        <service service_id="{sid}" service_type="{stype}"/>\n'
+        f'{services}'
         f'      </service_list_descriptor>\n'
         f'      <satellite_delivery_system_descriptor '
         f'frequency="{int(round(m["frequency_mhz"] * 1e6))}" orbital_position="0.0" '
@@ -1437,6 +1566,54 @@ def media_files() -> list:
     return out
 
 
+# ---- stills at a sensible size ---------------------------------------------
+# A still is decoded and scaled by the processor when it is clicked. Phone
+# photos of 4032 to 5712 pixels across took long enough that a click seemed
+# to do nothing (8 GB ROCK, 7 Nov 2026). So each still is brought within
+# 3840 x 2160 once, on upload (and the library once at start-up), turned the
+# right way up from its EXIF, and the original kept in .originals/.
+STILL_MAX = (3840, 2160)
+ORIGINALS = ".originals"
+
+
+def fit_still(path: Path) -> str:
+    """Shrink one still to STILL_MAX if bigger, upright. Returns what was done."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return "no Pillow"
+    try:
+        with Image.open(path) as im:
+            rotated = (im.getexif() or {}).get(0x0112, 1) not in (1, None)
+            if im.width <= STILL_MAX[0] and im.height <= STILL_MAX[1] and not rotated:
+                return ""
+            fmt = im.format
+            out = ImageOps.exif_transpose(im)
+            out.thumbnail(STILL_MAX, Image.LANCZOS)
+            keep = path.parent / ORIGINALS
+            keep.mkdir(exist_ok=True)
+            if not (keep / path.name).exists():
+                shutil.copy2(path, keep / path.name)
+            tmp = path.with_name(f".{path.name}.fit")
+            if fmt == "JPEG":
+                out.convert("RGB").save(tmp, "JPEG", quality=92)
+            else:
+                out.save(tmp, fmt or "PNG")
+            os.replace(tmp, path)
+            return f"{im.width}x{im.height} -> {out.width}x{out.height}"
+    except Exception as e:
+        return f"left as it is ({e})"
+
+
+def fit_library():
+    """Once at start-up: every still in the library within STILL_MAX."""
+    for f in media_files():
+        if f["kind"] == "still" and f["name"] != _on_air_file():
+            done = fit_still(MEDIA_DIR / f["name"])
+            if done:
+                print(f"[media] {f['name']}: {done}")
+
+
 _probe_cache: dict = {}
 
 
@@ -1590,8 +1767,11 @@ def mixer_keyframe(delay: float):
     switcher_call("POST", "/keyframe")
 
 
-def build_pipeline() -> str:
+def build_pipeline(dry: bool = False) -> str:
     """The whole chain as one shell command.
+
+    dry: For stream out with the transmitter off. The same stream, paced
+    by the clock and thrown away after the tap: no SDR, no PA, no RF.
 
     Built fresh each time rather than kept as a template: the rates
     depend on the modulation, the source depends on what is selected,
@@ -1655,7 +1835,15 @@ def build_pipeline() -> str:
         rate_control = "cbr"            # stock plugin: see hybrid_capable()
     share = (float(enc.get("picture_share_rc", 0.92)) if rate_control == "buffer"
              else float(enc.get("picture_share", 0.85)))
-    video_bps = int((rate - audio_bps - psi_bps) * share)
+    # Room kept for programme 2 while it is on: the live picture is set as
+    # if the channel were this much smaller, so the stills always find
+    # spare packets, whatever the live picture is doing. Capped at a third
+    # of the channel so a typo cannot starve the live programme.
+    car = carousel_on()
+    reserve_bps = (min(int(float(car.get("reserve_kbps", 300)) * 1000), rate // 3)
+                   if car else 0)
+    pic_rate = rate - reserve_bps
+    video_bps = int((pic_rate - audio_bps - psi_bps) * share)
     # What the picture can really carry, in encoder bits per second - the
     # rate the hybrid controller models the receiver's buffer draining at.
     # Counted in 188-byte packets as tsprio sends them: sound (one PES per
@@ -1666,7 +1854,7 @@ def build_pipeline() -> str:
     # first tried, was ~6% optimistic: pictures went up to 0.6 s late.)
     # Independent of picture_share, so a bigger share means the floor works
     # harder - not that the controller believes there is more channel.
-    pkts = rate / 1504.0
+    pkts = pic_rate / 1504.0
     # One PES per codec frame: AAC 1024 samples (21 ms), AC-3 1536 (32 ms).
     aac_fps = 48000 / (1536.0 if enc.get("audio_format") == "5.1" else 1024.0)
     sound_pkts = aac_fps * ((enc["audio_bitrate"] / 8 / aac_fps + 21) / 184 + 0.6)
@@ -1800,10 +1988,20 @@ def build_pipeline() -> str:
         # pacing, the LibreSDR. "use_switcher: false" in the config falls
         # back to the single-source modes below.
         #
-        # Programme size follows the HDMI input, or UHD with no signal
-        # (the Camera input shows colour bars until one arrives).
-        fmt = _hdmi_format()          # fresh at key-up, never the page's cache
-        w, h = (fmt["width"], fmt["height"]) if fmt.get("width") else (3840, 2160)
+        # Programme size: the setting, or ("auto") the HDMI input, UHD with
+        # no signal (the Camera input shows colour bars until one arrives).
+        # Fixed at 1080 or 2160, a camera of another size is scaled to it
+        # by the switcher, as clips are.
+        size = config["encoder"].get("programme_size", "auto")
+        if size == "1080":
+            w, h = 1920, 1080
+        elif size == "2160":
+            w, h = 3840, 2160
+        else:
+            fmt = _hdmi_format()      # fresh at key-up, never the page's cache
+            w, h = (fmt["width"], fmt["height"]) if fmt.get("width") else (3840, 2160)
+        # Stream out's H.264 decodes at this size natively, untouched.
+        streamout.programme_size = (w, h)
         clip = src.get("file") or ""
         if clip and not (MEDIA_DIR / clip).is_file():
             clip = ""
@@ -1978,34 +2176,53 @@ def build_pipeline() -> str:
     # look), and eitinject sends p/f and 8 days of schedule from EPG_XML,
     # in place of null packets. It takes "now" from tsprio's TDT, so no
     # time, no guide. DVB only.
-    if not atsc3 and epg_guide_ready():
-        nit_stage += (f"-P sdt --service-id {ident['service_id']} --eit-pf 1 --eit-schedule 1 "
-                      f"-P eitinject --files {shlex.quote(str(EPG_XML))} --actual "
+    # Programme 2's now and next comes from its own file beside it, so the
+    # injector runs when either is on.
+    guide1 = not atsc3 and epg_guide_ready()
+    if guide1:
+        nit_stage += f"-P sdt --service-id {ident['service_id']} --eit-pf 1 --eit-schedule 1 "
+    if guide1 or carousel_guide():
+        EPG_CAROUSEL_XML.unlink(missing_ok=True)  # the carousel writes a fresh one
+        # Both files when both are on; with the guide off, only programme
+        # 2's, so a guide file left from before stays off air.
+        files = EPG_FILES if guide1 and carousel_guide() else (EPG_XML if guide1 else EPG_CAROUSEL_XML)
+        nit_stage += (f"-P eitinject --files {shlex.quote(str(files))} --actual "
                       f"--bitrate 20000 ")
     # The buffer monitor (tsbuffer.py, beside this file) gets a copy of the
     # stream and reports the live slack for the Transmit card.
     monitor = APP_DIR / "tsbuffer.py"
-    tap_cmd = f"python3 {monitor} {ident['video_pid']}"
+    # It also hands stream out (streamout.py) a fire-and-forget UDP copy.
+    # Dry (stream out only): its slack goes to a file of its own, so the
+    # Transmit card never shows a live buffer with the transmitter off.
+    tap_cmd = (("env LYNX_BUFFER_JSON=/tmp/lynx-buffer-dry.json " if dry else "")
+               + f"python3 {monitor} {ident['video_pid']} --udp 127.0.0.1:{streamout.UDP_PORT}"
+               f" --udp 127.0.0.1:{streamout.SRT_UDP_PORT}")
     tap = f"-P fork {shlex.quote(tap_cmd)} " if monitor.exists() else ""
+    if dry:
+        parts.append(
+            f" | tsp --realtime --buffer-size-mb 0.05 -I file - "
+            f"{nit_stage}{carousel_merge(rate)}{tap}-P regulate --bitrate {paced} -O drop")
+        return "".join(parts)
     if atsc3:
         # No regulate: the modulator's pull is the pace (see atsc3mod.py),
         # and tsprio above has already made the stream constant-rate.
         flowgraph = atsc3mod.build_flowgraph(config["atsc3"], APP_DIR)
+        # Programme 2 rides in tsprio's nulls here too (merge takes nothing else).
         parts.append(
             f" | tsp --buffer-size-mb 0.05 -I file - "
-            f"{tap}-O file {atsc3mod.TS_FIFO}")
+            f"{carousel_merge(rate)}{tap}-O file {atsc3mod.TS_FIFO}")
         return atsc3mod.modulator_shell(sdr_uri(), flowgraph) + "".join(parts)
     if iq:
         # DVB-S2 from the ROCK: as ATSC 3.0 (the DAC's pull is the pace),
         # but the NIT still rides along - it is a DVB table.
         parts.append(
             f" | tsp --buffer-size-mb 0.05 -I file - "
-            f"{nit_stage}{tap}-O file {dvbs2mod.TS_FIFO}")
+            f"{nit_stage}{carousel_merge(rate)}{tap}-O file {dvbs2mod.TS_FIFO}")
         return dvbs2mod.modulator_shell(sdr_uri(), APP_DIR, m) + "".join(parts)
 
     parts.append(
         f" | tsp --realtime --buffer-size-mb 0.05 -I file - "
-        f"{nit_stage}{tap}-P regulate --bitrate {paced} "
+        f"{nit_stage}{carousel_merge(rate)}{tap}-P regulate --bitrate {paced} "
         f"-O ip {libre_host()}:8282")
 
     return "".join(parts)
@@ -2143,6 +2360,66 @@ def tx_running() -> bool:
     return tx_proc is not None and tx_proc.poll() is None
 
 
+# ── Stream out with the transmitter off ───────────────────────────────
+# With "always" set, a dry pipeline (build_pipeline(dry=True)) feeds stream
+# out whenever the transmitter is off. TX On kills it (stop_tx_locked's
+# pattern kill) and takes over the feed; TX Off brings it back within a few
+# seconds. It is only ever stopped by its own process group, never by
+# pattern, so it can never take the transmitter down with it.
+dry_proc = None
+
+
+def dry_running() -> bool:
+    return dry_proc is not None and dry_proc.poll() is None
+
+
+def stop_dry_locked():
+    global dry_proc
+    if dry_proc is not None:
+        try:
+            os.killpg(os.getpgid(dry_proc.pid), signal.SIGTERM)
+            dry_proc.wait(timeout=5)
+        except Exception:
+            try:
+                os.killpg(os.getpgid(dry_proc.pid), signal.SIGKILL)
+            except Exception:
+                pass
+        dry_proc = None
+
+
+def stream_feed_watch():
+    global dry_proc
+    time.sleep(10)                   # let the mixer start first
+    next_try = 0.0
+    while True:
+        time.sleep(2)
+        try:
+            c = {**streamout.DEFAULTS, **(config.get("stream") or {})}
+            t = {**streamout.SRT_DEFAULTS, **(config.get("srt") or {})}
+            want = ((c["on"] and c.get("always") and c["key"]) or
+                    (t["on"] and t.get("always") and t["host"]))
+            with tx_lock:
+                if tx_running() or not want:
+                    stop_dry_locked()
+                    continue
+                if dry_running() or time.time() < next_try:
+                    continue
+                if dry_proc is not None:
+                    print("[stream] feed stopped - restarting; see /tmp/lynx-stream-feed.log")
+                cmd = build_pipeline(dry=True)
+                if config.get("use_switcher", True):
+                    ensure_mixer()
+                dry_proc = subprocess.Popen(
+                    cmd, shell=True, preexec_fn=os.setsid,
+                    stdout=subprocess.DEVNULL,
+                    stderr=open("/tmp/lynx-stream-feed.log", "ab"))
+                next_try = time.time() + 30   # a feed that keeps dying: every 30 s
+            if config.get("use_switcher", True):
+                threading.Thread(target=mixer_keyframe, args=(2.0,), daemon=True).start()
+        except Exception as e:
+            print(f"[stream] feed: {e}")
+
+
 # ── API ───────────────────────────────────────────────────────
 
 app = FastAPI(title="Lynx-Tx", docs_url="/api/docs")
@@ -2201,6 +2478,7 @@ class EncoderUpdate(BaseModel):
     audio: Optional[bool] = None
     audio_bitrate: Optional[int] = None
     audio_format: Optional[str] = None
+    programme_size: Optional[str] = None
 
 
 class TweaksUpdate(BaseModel):
@@ -2743,7 +3021,10 @@ def api_update_apply():
 # place with a sudoers rule, and which undoes the change by itself if the
 # gateway stops answering.
 def _nm(*args) -> str:
-    r = subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=10)
+    try:
+        r = subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
@@ -2808,6 +3089,48 @@ def api_network_set(u: NetworkUpdate):
                                      "again, or see the Installation Guide, section 7.")
         raise HTTPException(500, (r.stderr or r.stdout).strip() or "could not change the address")
     return {"success": True, "detail": r.stdout.strip()}
+
+
+# ---- Programme 2: the 4K stills carousel -------------------------------------
+class CarouselUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    name: Optional[str] = None
+    service_id: Optional[int] = None
+    lcn: Optional[int] = None
+    seconds: Optional[float] = None
+    reserve_kbps: Optional[int] = None
+    keyframe_s: Optional[float] = None
+    qp: Optional[int] = None
+
+
+@app.get("/api/carousel")
+def api_carousel():
+    car = dict(config.get("carousel") or {})
+    files = carousel_stills()
+    r = subprocess.run(["pgrep", "-f", "carousel.py"], capture_output=True)
+    return {"carousel": car, "stills": files, "folder": str(carousel_dir()),
+            "default_name": f"{config['callsign']} 4K",
+            "running": r.returncode == 0, "atsc3": is_atsc3()}
+
+
+@app.post("/api/carousel")
+def api_carousel_set(req: CarouselUpdate):
+    car = dict(config.get("carousel") or {})
+    for k, v in dump(req).items():
+        if v is not None:
+            car[k] = v.strip() if isinstance(v, str) else v
+    sid = int(car.get("service_id", 2))
+    if not 1 <= sid <= 0xFFFF or sid == int(config["identity"]["service_id"]):
+        raise HTTPException(400, "Programme 2's Service ID must be 1-65535 and differ from programme 1's")
+    if car.get("lcn") and not 1 <= int(car["lcn"]) <= 1023:
+        raise HTTPException(400, "LCN must be 1-1023")
+    car["seconds"] = max(5.0, min(3600.0, float(car.get("seconds", 60))))
+    car["reserve_kbps"] = max(0, min(5000, int(car.get("reserve_kbps", 300))))
+    car["keyframe_s"] = max(1.0, min(60.0, float(car.get("keyframe_s", 10))))
+    car["qp"] = max(20, min(51, int(car.get("qp", 34))))
+    config["carousel"] = car
+    save_config(config)
+    return {"success": True, "carousel": car}
 
 
 class IdentUpdate(BaseModel):
@@ -3045,6 +3368,8 @@ def api_encoder(req: EncoderUpdate):
     e = config["encoder"]
     if e.get("audio_format") not in ("stereo", "5.1"):
         e["audio_format"] = "stereo"
+    if e.get("programme_size") not in ("auto", "1080", "2160"):
+        e["programme_size"] = "auto"
     # Each format at a sensible rate: AC-3 5.1 wants 384k (256k at least);
     # AAC stereo never needs more than 192k.
     if e["audio_format"] == "5.1" and e["audio_bitrate"] < 256000:
@@ -3167,6 +3492,8 @@ def _epg_write(progs: list):
     zone = zoneinfo.ZoneInfo(e.get("tz") or "Europe/London")
     now = datetime.datetime.now(datetime.timezone.utc)
     events = epgmod.schedule(progs, zone, now)
+    events, media_guide["gap"] = epgmod.with_media(events, media_guide.get("on"), now,
+                                                   media_guide.get("gap"))
     ident = config["identity"]
     xml = epgmod.eit_xml(events, int(ident["service_id"]), int(ident["ts_id"]),
                          int(ident["original_network_id"]))
@@ -3213,6 +3540,74 @@ def epg_refresh() -> dict:
         if not progs and EPG_XML.exists():
             EPG_XML.unlink()
         return {"programmes": len(progs), "events": len(events)}
+
+
+# The Media player on programme 1 (Justin, 9 Dec 2026): while it is on air
+# the guide's current slot carries the clip (epg.with_media). "on": the
+# clip's title, text and since; "gap": its own event when nothing was
+# scheduled; "key": what the last write was made for.
+media_guide: dict = {"on": None, "gap": None, "name": "", "key": None}
+
+
+def media_on_air() -> str:
+    """The clip programme 1 is showing from the Media player, or ""."""
+    if not tx_running():
+        return ""
+    if mixer_running():
+        st = switcher_call("GET", "/status") or {}
+        return (st.get("media") or "") if st.get("on") == "med" else ""
+    return _on_air_file()
+
+
+def media_guide_tick(name: str, now=None):
+    """Rewrite the guide when the clip changes, comes off air, or the
+    schedule's slot under it changes. Returns True if it wrote."""
+    import datetime
+    import epg as epgmod
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if name != media_guide["name"]:
+        media_guide["name"] = name
+        if name:
+            path = MEDIA_DIR / name
+            secs = 0.0
+            if path.suffix.lower() in VIDEO_EXT and path.is_file():
+                secs = float(probe_media(path).get("duration") or 0)
+            media_guide["on"] = {"title": epgmod.media_title(name), "since": now,
+                                 "text": epgmod.length_text(secs)}
+        else:
+            media_guide["on"] = None
+    gap = media_guide.get("gap")
+    if not media_guide["on"] and not gap:
+        if media_guide["key"] is None:
+            return False
+        key = None
+    else:
+        # Minute by minute while it matters: a slot ending, the gap's end.
+        key = (name, now.strftime("%Y%m%d%H%M"), bool(gap))
+    if key == media_guide["key"]:
+        return False
+    media_guide["key"] = key
+    with _epg_lock:
+        try:
+            progs = json.loads(EPG_CACHE.read_text())
+        except (OSError, ValueError):
+            progs = []
+        if progs or media_guide["on"] or gap:
+            _epg_write(progs)
+    return True
+
+
+def media_guide_watch():
+    """Every 2 s while programme 1's guide is on: is the Media player on air?"""
+    while True:
+        try:
+            if epg_guide_ready():
+                media_guide_tick(media_on_air())
+            elif media_guide["name"]:
+                media_guide.update(on=None, gap=None, name="", key=None)
+        except Exception as ex:
+            print(f"[epg] media: {ex}")
+        time.sleep(2)
 
 
 def epg_watch():
@@ -3358,6 +3753,101 @@ def api_chat_set(req: ChatRequest):
     from urllib.parse import quote
     live = mixer_running() and switcher_call("POST", f"/chat?room={quote(chat_room())}") is not None
     return {"success": True, "live": live, "room": chat_room()}
+
+
+class StreamRequest(BaseModel):
+    on: bool
+    always: bool = False   # also while the transmitter is off
+    video: str = "h265"    # "h265": as transmitted; "h264": re-encoded in hardware
+    height: int = 1080     # H.264 only: 720, 1080 or 2160
+    kbps: int = 4000       # H.264 only
+    url: str = ""
+    key: str = ""          # empty: keep the one saved
+
+
+@app.get("/api/stream")
+def api_stream():
+    """Stream out: the settings (never the key itself) and how it is going."""
+    c = {**streamout.DEFAULTS, **(config.get("stream") or {})}
+    v = streamout.ffmpeg_version()
+    return {"on": bool(c["on"]), "always": bool(c.get("always")),
+            "video": c["video"], "height": c["height"], "kbps": c["kbps"],
+            "url": c["url"], "has_key": bool(c["key"]), "tx_on": tx_running(),
+            "state": streamout.status["state"], "detail": streamout.status["detail"],
+            "rate_kbps": streamout.status["kbps"],
+            "for_s": int(time.time() - streamout.status["since"]) if streamout.status["since"] else 0,
+            "ffmpeg": ".".join(map(str, v)) if v else "unknown"}
+
+
+@app.post("/api/stream")
+def api_stream_set(req: StreamRequest):
+    url = req.url.strip()
+    if url and not re.match(r"^rtmps?://[^\s/]+(/[^\s]*)?$", url):
+        raise HTTPException(400, "the server address starts rtmp:// or rtmps://")
+    key = req.key.strip()
+    if re.search(r"\s", key):
+        raise HTTPException(400, "the stream key has no spaces")
+    old = {**streamout.DEFAULTS, **(config.get("stream") or {})}
+    if req.video not in ("h265", "h264"):
+        raise HTTPException(400, "video is h265 or h264")
+    if req.height not in streamout.HEIGHTS:
+        raise HTTPException(400, "height is 720, 1080 or 2160")
+    config["stream"] = {"on": req.on, "always": req.always, "video": req.video,
+                        "height": req.height, "kbps": max(500, min(req.kbps, 40000)),
+                        "url": url or old["url"], "key": key or old["key"]}
+    save_config(config)
+    streamout.restart()
+    return {"success": True}
+
+
+class SrtRequest(BaseModel):
+    on: bool
+    always: bool = False
+    host: str = ""
+    port: int = 9000
+    latency_ms: int = 500
+    cap_mbps: int = 12       # send-rate cap, Mb/s; 0: none
+    passphrase: str = ""     # empty: keep the one saved
+    clear_passphrase: bool = False
+    streamid: str = ""
+
+
+@app.get("/api/srt")
+def api_srt():
+    """SRT out: the settings (never the passphrase) and how it is going."""
+    c = {**streamout.SRT_DEFAULTS, **(config.get("srt") or {})}
+    st = streamout.srt.status
+    return {"on": bool(c["on"]), "always": bool(c.get("always")), "host": c["host"],
+            "port": c["port"], "latency_ms": c["latency_ms"], "streamid": c["streamid"],
+            "cap_mbps": c.get("cap_mbps", 12),
+            "has_passphrase": bool(c["passphrase"]), "tx_on": tx_running(),
+            "state": st["state"], "detail": st["detail"], "rate_kbps": st["kbps"],
+            "tool": st.get("tool", ""),
+            "for_s": int(time.time() - st["since"]) if st["since"] else 0}
+
+
+@app.post("/api/srt")
+def api_srt_set(req: SrtRequest):
+    host = req.host.strip()
+    if host and not re.match(r"^[A-Za-z0-9.\-:\[\]]+$", host):
+        raise HTTPException(400, "the far end is a host name or IP address")
+    if not 1 <= req.port <= 65535:
+        raise HTTPException(400, "port 1 to 65535")
+    pw = req.passphrase.strip()
+    if pw and not 10 <= len(pw) <= 79:
+        raise HTTPException(400, "an SRT passphrase is 10 to 79 characters")
+    sid = req.streamid.strip()
+    if re.search(r"\s", sid + pw):
+        raise HTTPException(400, "no spaces in the passphrase or stream ID")
+    old = {**streamout.SRT_DEFAULTS, **(config.get("srt") or {})}
+    config["srt"] = {"on": req.on, "always": req.always, "host": host, "port": req.port,
+                     "latency_ms": max(20, min(req.latency_ms, 8000)),
+                     "cap_mbps": max(0, min(req.cap_mbps, 1000)),
+                     "passphrase": "" if req.clear_passphrase else (pw or old["passphrase"]),
+                     "streamid": sid}
+    save_config(config)
+    streamout.srt.restart()
+    return {"success": True}
 
 
 class ChatHideRequest(BaseModel):
@@ -3796,6 +4286,16 @@ PAGE = """<!DOCTYPE html>
       <div class="card">
         <div class="card-header">&#x1F3A5; Source</div>
         <div class="card-body">
+          <div class="d-flex align-items-center gap-2 mb-2">
+            <label class="small text-muted mb-0 text-nowrap" for="e-psize">Programme size</label>
+            <select class="form-select form-select-sm bg-dark text-light border-secondary"
+                    id="e-psize" onchange="savePsize()"
+                    title="Follow HDMI: the size the camera sends at TX On (4K with none). Always 4K: clips and stills at full 4K, a 1080 camera scaled up. Changing it on air restarts the transmission.">
+              <option value="auto">Follow HDMI</option>
+              <option value="1080">Always 1080</option>
+              <option value="2160">Always 4K</option>
+            </select>
+          </div>
           <div class="small text-muted mb-1">Programme</div>
           <div class="d-flex gap-2 mb-1">
             <button class="btn btn-lg btn-outline-light flex-fill" id="pgm-cam"
@@ -4106,6 +4606,119 @@ PAGE = """<!DOCTYPE html>
       </div>
     </div>
   </div>
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
+        <div class="card-header">&#x1F310; Network &mdash; the ROCK's own address</div>
+        <div class="card-body">
+          <div class="small mb-2" id="n-now" style="color:#9fb3d1">&mdash;</div>
+          <div class="row g-3 align-items-end">
+            <div class="col-md-2">
+              <label class="small text-muted">Address from</label>
+              <select class="form-select form-select-sm bg-dark text-light border-secondary"
+                      id="n-method" onchange="netShow()">
+                <option value="auto">DHCP (the router)</option>
+                <option value="manual">Fixed (set here)</option>
+              </select>
+            </div>
+            <div class="col-md-3 n-fixed">
+              <label class="small text-muted">Address / prefix</label>
+              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="n-addr" placeholder="192.168.0.50/24">
+            </div>
+            <div class="col-md-2 n-fixed">
+              <label class="small text-muted">Gateway</label>
+              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="n-gw" placeholder="192.168.0.1">
+            </div>
+            <div class="col-md-2 n-fixed">
+              <label class="small text-muted">DNS</label>
+              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="n-dns" placeholder="192.168.0.1">
+            </div>
+            <div class="col-md-3 d-flex gap-2">
+              <button class="btn btn-sm btn-outline-light n-fixed" onclick="netUseNow()"
+                      title="Fill in what DHCP gave it now">Use current</button>
+              <button class="btn btn-sm btn-warning" onclick="netApply()">Apply</button>
+            </div>
+          </div>
+          <div class="text-muted small mt-2">A fixed address keeps the ROCK reachable when it
+            starts before the router (after a power cut). Use the same address as any
+            reservation in the router. If the gateway does not answer within 30 s of a
+            change, the old setting comes back by itself. The SDR's own port is not touched.</div>
+          <div class="small mt-1" style="color:#f87171" id="n-error"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
+        <div class="card-header">&#x1F5BC;&#xFE0F; Programme 2 &mdash; 4K stills carousel</div>
+        <div class="card-body">
+          <div class="row g-3 align-items-end">
+            <div class="col-md-2">
+              <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" id="p2-on" onchange="carSave()">
+                <label class="form-check-label small" for="p2-on">On</label>
+              </div>
+            </div>
+            <div class="col-md-3">
+              <label class="small text-muted">Service name</label>
+              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="p2-name" maxlength="32" onchange="carSave()">
+            </div>
+            <div class="col-md-2">
+              <label class="small text-muted">Service ID</label>
+              <input type="number" min="1" max="65535" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="p2-sid" onchange="carSave()">
+            </div>
+            <div class="col-md-2">
+              <label class="small text-muted">LCN</label>
+              <input type="number" min="0" max="1023" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="p2-lcn" onchange="carSave()">
+            </div>
+            <div class="col-md-3">
+              <label class="small text-muted">Each still on screen (s)</label>
+              <input type="number" min="5" max="3600" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="p2-secs" onchange="carSave()">
+            </div>
+            <div class="col-md-3">
+              <label class="small text-muted">Room reserved (kb/s)</label>
+              <input type="number" min="0" max="5000" step="50" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="p2-res" onchange="carSave()">
+            </div>
+            <div class="col-md-3">
+              <label class="small text-muted">Keyframe every (s)</label>
+              <input type="number" min="1" max="60" step="1" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="p2-key" onchange="carSave()">
+            </div>
+            <div class="col-md-3">
+              <label class="small text-muted">Picture quality (QP)</label>
+              <input type="number" min="20" max="51" step="1" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="p2-qp" onchange="carSave()">
+            </div>
+          </div>
+          <div class="small mt-2" id="p2-status">&mdash;</div>
+          <div class="text-muted small mt-1">A second programme in the same carrier: the stills in
+            the media library, in name order (01_, 02_ ... set the sequence), shown in 4K HEVC. It
+            travels in the packets the channel would otherwise fill with stuffing. Room reserved
+            takes that much off the live picture while programme 2 is on, so its stills always
+            find space: raise it if programme 2's picture drops out on detailed stills, 0 for none.
+            Picture quality: lower is sharper and bigger. Each still has to reach the receiver
+            within about 4 s through the spare packets, so a 4K keyframe should stay well under
+            half a megabyte: QP 40 suits photographs (34 gave 1 to 1.4 MB, and stills arrived with
+            their bottoms missing or not at all, 10 Nov 2026). The carousel log
+            (/tmp/lynx-carousel.log) gives its rate each minute.
+            Keyframe every: how long a viewer switching over may wait for a picture. Halving it
+            about doubles programme 2's rate, so give it more room reserved to match.
+            Takes effect at the next TX On.</div>
+          <div class="small mt-1" style="color:#f87171" id="p2-error"></div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div class="row g-3 mt-1">
     <div class="col-12">
@@ -4137,6 +4750,146 @@ PAGE = """<!DOCTYPE html>
               <div class="text-muted small mt-2">To report a message to BATC:
                 <a href="https://batc.org.uk/incident-report-form/" target="_blank" rel="noopener">incident
                 report form</a>, choose <i>BATC Streamer chat</i>.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
+        <div class="card-header">&#x1F4E1; Stream out (RTMP)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-5">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="so-on" onchange="saveStream()">
+                <label class="form-check-label" style="color:#e8eef9" for="so-on">Stream</label>
+              </div>
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="so-always" onchange="saveStream()">
+                <label class="form-check-label" style="color:#e8eef9" for="so-always">Also while the transmitter is off</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-5">
+                  <label class="small text-muted">Video</label>
+                  <select class="form-select form-select-sm bg-dark text-light border-secondary" id="so-video" onchange="saveStream()">
+                    <option value="h265">H.265 as transmitted</option>
+                    <option value="h264">H.264 (hardware)</option>
+                  </select>
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">H.264 size</label>
+                  <select class="form-select form-select-sm bg-dark text-light border-secondary" id="so-height" onchange="saveStream()">
+                    <option value="720">720p</option>
+                    <option value="1080">1080p</option>
+                    <option value="2160">2160p (4K)</option>
+                  </select>
+                </div>
+                <div class="col-3">
+                  <label class="small text-muted">kb/s</label>
+                  <input type="number" min="500" max="40000" step="100" id="so-kbps" onchange="saveStream()"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <label class="small text-muted">Server</label>
+              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
+                     id="so-url" maxlength="200" placeholder="rtmp://rtmp.batc.org.uk/live">
+              <label class="small text-muted">Stream key</label>
+              <input type="password" class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
+                     id="so-key" maxlength="200" autocomplete="off">
+              <button class="btn btn-outline-light btn-sm" onclick="saveStream()">Save</button>
+              <span class="small ms-2" id="so-keyst"></span>
+            </div>
+            <div class="col-md-7">
+              <div class="small mb-2" id="so-status">&mdash;</div>
+              <div class="text-muted small"><b>H.264:</b> For the BATC streamer, which keeps the sound but
+                drops H.265 pictures. Decoded and re-encoded on the ROCK's video hardware (almost no CPU),
+                sharing the encoder with the on-air picture: watch the Transmit card's slack and late count
+                when you first try it. About 2,500 kb/s suits 720p, 4,000 to 6,000 1080p; 4K needs 15,000 or
+                more and an upload to match.<br>
+                <b>H.265:</b> Goes out exactly as transmitted, with no second encode,
+                as Enhanced RTMP. Needs ffmpeg 6.1 or later (in use: <span id="so-ff">?</span>; Debian's 5.1 is too old, so
+                stream out has its own: sudo bash tools/install-stream-ffmpeg.sh), and a server
+                that accepts H.265: classic RTMP servers take only H.264, and refuse it. Stereo sound is
+                copied; 5.1 becomes stereo AAC. With the transmitter off (and the second switch on) the
+                same programme is encoded and streamed with no RF at all: the SDR and PA are left
+                alone. TX On and TX Off each interrupt the stream for a few seconds. It runs apart from the transmitter: if the internet or the
+                server goes, only the stream stops, and it retries on its own (5 s, doubling to a minute).
+                The key is kept on the ROCK and never shown; leave the box empty to keep the saved one.
+                Log: /tmp/lynx-stream.log.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
+        <div class="card-header">&#x1F310; SRT out (as transmitted, to an edge server)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-5">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="srt-on" onchange="saveSrt()">
+                <label class="form-check-label" style="color:#e8eef9" for="srt-on">Send</label>
+              </div>
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="srt-always" onchange="saveSrt()">
+                <label class="form-check-label" style="color:#e8eef9" for="srt-always">Also while the transmitter is off</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-8">
+                  <label class="small text-muted">Far end (host or IP)</label>
+                  <input type="text" id="srt-host" maxlength="120"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Port</label>
+                  <input type="number" min="1" max="65535" id="srt-port"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-3">
+                  <label class="small text-muted">Latency (ms)</label>
+                  <input type="number" min="20" max="8000" step="10" id="srt-lat"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-3">
+                  <label class="small text-muted">Rate cap (Mb/s)</label>
+                  <input type="number" min="0" max="1000" step="1" id="srt-cap"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-6">
+                  <label class="small text-muted">Stream ID (if the far end wants one)</label>
+                  <input type="text" id="srt-sid" maxlength="200"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <label class="small text-muted">Passphrase (10 to 79 characters; optional)</label>
+              <input type="password" id="srt-pw" maxlength="79" autocomplete="off"
+                     class="form-control form-control-sm bg-dark text-light border-secondary mb-2">
+              <button class="btn btn-outline-light btn-sm" onclick="saveSrt()">Save</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="saveSrt(true)">Clear passphrase</button>
+              <span class="small ms-2" id="srt-pwst"></span>
+            </div>
+            <div class="col-md-7">
+              <div class="small mb-2" id="srt-status">&mdash;</div>
+              <div class="text-muted small">The transport stream exactly as transmitted (both programmes, the
+                EPG, the NIT and the time), with the modulator's padding left out: no encoding at all. Lynx-Tx
+                calls the far end (SRT caller), so nothing needs opening at the site. Point it at an edge
+                server that serves the viewers; never at viewers directly. Latency: about four times the
+                round trip to the far end, 500 ms to be safe on the internet. Rate cap: the fastest a burst
+                may leave, so a slow upload does not clip it; under a quarter of the upload speed (12 for a
+                50 Mb/s line), latency 400 with 12; 0 for none. It runs apart from the
+                transmitter: if the far end or the internet goes, only this stops, and it retries on its own.
+                The passphrase is kept on the ROCK and never shown; leave the box empty to keep the saved
+                one. Log: /tmp/lynx-srt.log.</div>
             </div>
           </div>
         </div>
@@ -4220,55 +4973,92 @@ PAGE = """<!DOCTYPE html>
       </div>
     </div>
   </div>
-  <div class="row g-3 mt-1">
-    <div class="col-12">
-      <div class="card">
-        <div class="card-header">&#x1F310; Network &mdash; the ROCK's own address</div>
-        <div class="card-body">
-          <div class="small mb-2" id="n-now" style="color:#9fb3d1">&mdash;</div>
-          <div class="row g-3 align-items-end">
-            <div class="col-md-2">
-              <label class="small text-muted">Address from</label>
-              <select class="form-select form-select-sm bg-dark text-light border-secondary"
-                      id="n-method" onchange="netShow()">
-                <option value="auto">DHCP (the router)</option>
-                <option value="manual">Fixed (set here)</option>
-              </select>
-            </div>
-            <div class="col-md-3 n-fixed">
-              <label class="small text-muted">Address / prefix</label>
-              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
-                     id="n-addr" placeholder="192.168.0.50/24">
-            </div>
-            <div class="col-md-2 n-fixed">
-              <label class="small text-muted">Gateway</label>
-              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
-                     id="n-gw" placeholder="192.168.0.1">
-            </div>
-            <div class="col-md-2 n-fixed">
-              <label class="small text-muted">DNS</label>
-              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
-                     id="n-dns" placeholder="192.168.0.1">
-            </div>
-            <div class="col-md-3 d-flex gap-2">
-              <button class="btn btn-sm btn-outline-light n-fixed" onclick="netUseNow()"
-                      title="Fill in what DHCP gave it now">Use current</button>
-              <button class="btn btn-sm btn-warning" onclick="netApply()">Apply</button>
-            </div>
-          </div>
-          <div class="text-muted small mt-2">A fixed address keeps the ROCK reachable when it
-            starts before the router (after a power cut). Use the same address as any
-            reservation in the router. If the gateway does not answer within 30 s of a
-            change, the old setting comes back by itself. The SDR's own port is not touched.</div>
-          <div class="small mt-1" style="color:#f87171" id="n-error"></div>
-        </div>
-      </div>
-    </div>
-  </div>
 </div>
 
 <script>
 let cfg = null;
+
+// ---- Network card --------------------------------------------------------
+let NET = null;
+function netShow() {
+  const fixed = document.getElementById('n-method').value === 'manual';
+  document.querySelectorAll('.n-fixed').forEach(e => e.style.display = fixed ? '' : 'none');
+}
+async function netLoad() {
+  const r = await fetch('/api/network'); NET = await r.json();
+  if (!NET.device) { setText('n-now', 'No LAN connection found.'); return; }
+  const n = NET.now;
+  setText('n-now', `Now: ${n.address || 'no address'} on ${NET.device}, gateway ${n.gateway}, `
+    + `DNS ${n.dns || '\u2014'} (${NET.method === 'manual' ? 'fixed' : 'DHCP'})`
+    + (NET.helper ? '' : '. To change it here, run the installer again first.'));
+  document.getElementById('n-method').value = NET.method === 'manual' ? 'manual' : 'auto';
+  if (NET.method === 'manual') {
+    document.getElementById('n-addr').value = NET.address;
+    document.getElementById('n-gw').value = NET.gateway;
+    document.getElementById('n-dns').value = NET.dns;
+  }
+  netShow();
+}
+function netUseNow() {
+  if (!NET || !NET.now) return;
+  document.getElementById('n-addr').value = NET.now.address;
+  document.getElementById('n-gw').value = NET.now.gateway;
+  document.getElementById('n-dns').value = NET.now.dns || NET.now.gateway;
+}
+async function netApply() {
+  const body = {method: document.getElementById('n-method').value,
+                address: document.getElementById('n-addr').value.trim(),
+                gateway: document.getElementById('n-gw').value.trim(),
+                dns: document.getElementById('n-dns').value.trim()};
+  const to = body.method === 'manual' ? body.address.split('/')[0] : 'whatever the router gives it';
+  if (!confirm(`Change the ROCK's address to ${to}? The page may need reloading at the new address.`)) return;
+  setText('n-error', '');
+  const r = await fetch('/api/network', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                         body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { setText('n-error', j.detail || ('error ' + r.status)); return; }
+  setText('n-error', 'Applied. Checking the gateway answers (30 s)...');
+  setTimeout(() => { netLoad(); setText('n-error', ''); }, 8000);
+}
+netLoad();
+
+// ---- Programme 2 card ------------------------------------------------------
+async function carLoad() {
+  const r = await fetch('/api/carousel'); const j = await r.json();
+  const c = j.carousel || {};
+  document.getElementById('p2-on').checked = !!c.enabled;
+  const nm = document.getElementById('p2-name');
+  nm.value = c.name || ''; nm.placeholder = j.default_name;
+  document.getElementById('p2-sid').value = c.service_id;
+  document.getElementById('p2-lcn').value = c.lcn;
+  document.getElementById('p2-secs').value = c.seconds;
+  document.getElementById('p2-res').value = c.reserve_kbps ?? 300;
+  document.getElementById('p2-key').value = c.keyframe_s ?? 10;
+  document.getElementById('p2-qp').value = c.qp ?? 34;
+  const n = j.stills.length;
+  let st = n ? `${n} still${n > 1 ? 's' : ''}: ${j.stills.slice(0, 6).join(', ')}${n > 6 ? ' ...' : ''}`
+             : 'No stills in the media library yet: colour bars until there are.';
+  if (c.enabled) st += j.running ? ' · On air.' : ' · Goes out at the next TX On.';
+  setText('p2-status', st);
+}
+async function carSave() {
+  setText('p2-error', '');
+  const body = {enabled: document.getElementById('p2-on').checked,
+                name: document.getElementById('p2-name').value,
+                service_id: parseInt(document.getElementById('p2-sid').value, 10),
+                lcn: parseInt(document.getElementById('p2-lcn').value || '0', 10),
+                seconds: parseFloat(document.getElementById('p2-secs').value),
+                reserve_kbps: parseInt(document.getElementById('p2-res').value || '0', 10),
+                keyframe_s: parseFloat(document.getElementById('p2-key').value || '10'),
+                qp: parseInt(document.getElementById('p2-qp').value || '34', 10)};
+  const r = await fetch('/api/carousel', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                          body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) setText('p2-error', j.detail || ('error ' + r.status));
+  carLoad();
+}
+carLoad();
+
 
 function esc(t) {
   return String(t).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -4319,6 +5109,102 @@ async function hideChat(name, hide) {
 
 chatPoll();
 setInterval(chatPoll, 4000);
+
+let streamTyping = false, streamSaved = 0;
+async function streamPoll() {
+  let j;
+  try { j = await (await fetch('/api/stream')).json(); } catch (e) { return; }
+  const url = document.getElementById('so-url'), key = document.getElementById('so-key');
+  // Never overwrite a control while it is being used (an open menu included).
+  const busy = ['so-url', 'so-key', 'so-video', 'so-height', 'so-kbps', 'so-on', 'so-always']
+    .some(id => document.activeElement === document.getElementById(id));
+  if (!busy && Date.now() - streamSaved > 4000) {
+    document.getElementById('so-on').checked = !!j.on;
+    document.getElementById('so-always').checked = !!j.always;
+    document.getElementById('so-video').value = j.video || 'h265';
+    document.getElementById('so-height').value = String(j.height || 1080);
+    document.getElementById('so-kbps').value = j.kbps || 4000;
+    url.value = j.url || '';
+    key.placeholder = j.has_key ? 'Saved (type to replace)' : 'From your BATC account';
+  }
+  document.getElementById('so-ff').textContent = j.ffmpeg;
+  document.getElementById('so-keyst').innerHTML = j.has_key
+    ? '<span style="color:#4ade80">&#x2714; Stream key saved</span>'
+    : '<span style="color:#e8a33d">No stream key saved</span>';
+  const st = document.getElementById('so-status');
+  const mins = s => s < 120 ? s + ' s' : Math.round(s / 60) + ' min';
+  if (j.state === 'off') st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.state === 'waiting') st.innerHTML = '<span style="color:#e8a33d">' + (j.always ? 'On; starting the feed&hellip;' : 'On; starts when the transmitter is on') + '</span>';
+  else if (j.state === 'connecting') st.innerHTML = '<span style="color:#e8a33d">Connecting&hellip;</span>';
+  else if (j.state === 'streaming') st.innerHTML = '<span style="color:#4ade80">Streaming ' + (j.video === 'h264' ? 'H.264 ' + j.height + 'p' : 'H.265 as transmitted') + ', ' + j.rate_kbps + ' kb/s, for ' + mins(j.for_s) + (j.tx_on ? '' : ' (transmitter off)') + '</span>';
+  else st.innerHTML = '<span style="color:#f87171">' + esc(j.detail || j.state) + '</span>';
+}
+
+async function saveStream() {
+  streamSaved = Date.now();
+  const key = document.getElementById('so-key');
+  await api('POST', '/api/stream', {on: document.getElementById('so-on').checked,
+                                    always: document.getElementById('so-always').checked,
+                                    video: document.getElementById('so-video').value,
+                                    height: parseInt(document.getElementById('so-height').value),
+                                    kbps: parseInt(document.getElementById('so-kbps').value) || 4000,
+                                    url: document.getElementById('so-url').value.trim(),
+                                    key: key.value.trim()});
+  key.value = '';
+  streamPoll();
+  setTimeout(streamPoll, 1500);
+}
+
+streamPoll();
+setInterval(streamPoll, 3000);
+
+let srtSaved = 0;
+async function srtPoll() {
+  let j;
+  try { j = await (await fetch('/api/srt')).json(); } catch (e) { return; }
+  const ids = ['srt-on', 'srt-always', 'srt-host', 'srt-port', 'srt-lat', 'srt-cap', 'srt-sid', 'srt-pw'];
+  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && Date.now() - srtSaved > 4000) {
+    document.getElementById('srt-on').checked = !!j.on;
+    document.getElementById('srt-always').checked = !!j.always;
+    document.getElementById('srt-host').value = j.host || '';
+    document.getElementById('srt-port').value = j.port || 9000;
+    document.getElementById('srt-lat').value = j.latency_ms || 500;
+    document.getElementById('srt-cap').value = (j.cap_mbps ?? 12);
+    document.getElementById('srt-sid').value = j.streamid || '';
+  }
+  document.getElementById('srt-pwst').innerHTML = j.has_passphrase
+    ? '<span style="color:#4ade80">&#x2714; Passphrase saved</span>'
+    : '<span class="text-muted">No passphrase (unencrypted)</span>';
+  const st = document.getElementById('srt-status');
+  const mins = s => s < 120 ? s + ' s' : Math.round(s / 60) + ' min';
+  const via = j.tool ? ' (' + esc(j.tool) + ')' : '';
+  if (j.state === 'off') st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.state === 'waiting') st.innerHTML = '<span style="color:#e8a33d">' + (j.always ? 'On; starting the feed&hellip;' : 'On; starts when the transmitter is on') + '</span>';
+  else if (j.state === 'connecting') st.innerHTML = '<span style="color:#e8a33d">Connecting&hellip;</span>';
+  else if (j.state === 'streaming') st.innerHTML = '<span style="color:#4ade80">Sending to ' + esc(j.host) + ':' + j.port +
+    (j.rate_kbps ? ', ' + j.rate_kbps + ' kb/s' : '') + ', for ' + mins(j.for_s) + (j.tx_on ? '' : ' (transmitter off)') + via + '</span>';
+  else st.innerHTML = '<span style="color:#f87171">' + esc(j.detail || j.state) + '</span>';
+}
+
+async function saveSrt(clearPw) {
+  srtSaved = Date.now();
+  const pw = document.getElementById('srt-pw');
+  await api('POST', '/api/srt', {on: document.getElementById('srt-on').checked,
+                                 always: document.getElementById('srt-always').checked,
+                                 host: document.getElementById('srt-host').value.trim(),
+                                 port: parseInt(document.getElementById('srt-port').value) || 9000,
+                                 latency_ms: parseInt(document.getElementById('srt-lat').value) || 500,
+                                 cap_mbps: Math.max(0, parseInt(document.getElementById('srt-cap').value) || 0),
+                                 streamid: document.getElementById('srt-sid').value.trim(),
+                                 passphrase: pw.value.trim(), clear_passphrase: !!clearPw});
+  pw.value = '';
+  srtPoll();
+  setTimeout(srtPoll, 1500);
+}
+
+srtPoll();
+setInterval(srtPoll, 3000);
 
 let epgTyping = false;
 async function epgPoll() {
@@ -4391,50 +5277,6 @@ async function refreshEpg() {
 
 epgPoll();
 setInterval(epgPoll, 30000);
-
-// ---- Network card --------------------------------------------------------
-let NET = null;
-function netShow() {
-  const fixed = document.getElementById('n-method').value === 'manual';
-  document.querySelectorAll('.n-fixed').forEach(e => e.style.display = fixed ? '' : 'none');
-}
-async function netLoad() {
-  const r = await fetch('/api/network'); NET = await r.json();
-  if (!NET.device) { setText('n-now', 'No LAN connection found.'); return; }
-  const n = NET.now;
-  setText('n-now', `Now: ${n.address || 'no address'} on ${NET.device}, gateway ${n.gateway}, `
-    + `DNS ${n.dns || '\u2014'} (${NET.method === 'manual' ? 'fixed' : 'DHCP'})`
-    + (NET.helper ? '' : '. To change it here, run the installer again first.'));
-  document.getElementById('n-method').value = NET.method === 'manual' ? 'manual' : 'auto';
-  if (NET.method === 'manual') {
-    document.getElementById('n-addr').value = NET.address;
-    document.getElementById('n-gw').value = NET.gateway;
-    document.getElementById('n-dns').value = NET.dns;
-  }
-  netShow();
-}
-function netUseNow() {
-  if (!NET || !NET.now) return;
-  document.getElementById('n-addr').value = NET.now.address;
-  document.getElementById('n-gw').value = NET.now.gateway;
-  document.getElementById('n-dns').value = NET.now.dns || NET.now.gateway;
-}
-async function netApply() {
-  const body = {method: document.getElementById('n-method').value,
-                address: document.getElementById('n-addr').value.trim(),
-                gateway: document.getElementById('n-gw').value.trim(),
-                dns: document.getElementById('n-dns').value.trim()};
-  const to = body.method === 'manual' ? body.address.split('/')[0] : 'whatever the router gives it';
-  if (!confirm(`Change the ROCK's address to ${to}? The page may need reloading at the new address.`)) return;
-  setText('n-error', '');
-  const r = await fetch('/api/network', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                         body: JSON.stringify(body)});
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { setText('n-error', j.detail || ('error ' + r.status)); return; }
-  setText('n-error', 'Applied. Checking the gateway answers (30 s)...');
-  setTimeout(() => { netLoad(); setText('n-error', ''); }, 8000);
-}
-netLoad();
 
 async function api(method, path, body) {
   const opts = {method, headers: {'Content-Type': 'application/json'}};
@@ -4812,6 +5654,16 @@ async function saveEnc() {
   });
   // The server moves the bitrate to suit the format: show what it chose.
   if (j && j.config) document.getElementById('e-abr').value = j.config.audio_bitrate;
+  poll();
+}
+
+async function savePsize() {
+  const v = document.getElementById('e-psize').value;
+  if (cfg && cfg.transmitting && !confirm('Change the programme size now? The transmission restarts (a few seconds off air).')) {
+    document.getElementById('e-psize').value = (cfg.config.encoder.programme_size || 'auto');
+    return;
+  }
+  await api('POST', '/api/encoder', {programme_size: v});
   poll();
 }
 
@@ -5209,6 +6061,7 @@ async function poll() {
     document.getElementById('e-audio').checked = e.audio;
     document.getElementById('e-abr').value = e.audio_bitrate;
     document.getElementById('e-afmt').value = e.audio_format || 'stereo';
+    document.getElementById('e-psize').value = e.programme_size || 'auto';
     PRESETS = cfg.tweaks.presets; TESTED = cfg.tweaks.tested;
     showTested();
     fillTweaks(e);
@@ -5497,6 +6350,11 @@ async def api_media_upload(request: Request, name: str):
         if part.exists():
             part.unlink()
     print(f"[media] uploaded {n} ({written} bytes)")
+    if Path(n).suffix.lower() in STILL_EXT:
+        from starlette.concurrency import run_in_threadpool
+        done = await run_in_threadpool(fit_still, MEDIA_DIR / n)
+        if done:
+            print(f"[media] {n}: {done}")
     return {"success": True, "name": n, "size": written}
 
 
@@ -5556,4 +6414,14 @@ if __name__ == "__main__":
     threading.Thread(target=pa_watch, daemon=True).start()
     threading.Thread(target=drive_loop, daemon=True).start()
     threading.Thread(target=epg_watch, daemon=True).start()
+    threading.Thread(target=media_guide_watch, daemon=True).start()
+    feed = lambda: "tx" if tx_running() else ("dry" if dry_running() else "")
+    sid = lambda: config["identity"]["service_id"]
+    five_one = lambda: config["encoder"].get("audio_format") == "5.1"
+    threading.Thread(target=streamout.rtmp.watch, daemon=True, args=(
+        lambda: config.get("stream"), feed, sid, five_one)).start()
+    threading.Thread(target=streamout.srt.watch, daemon=True, args=(
+        lambda: config.get("srt"), feed, sid, five_one)).start()
+    threading.Thread(target=stream_feed_watch, daemon=True).start()
+    threading.Thread(target=fit_library, daemon=True).start()
     uvicorn.run(app, host="0.0.0.0", port=8080, log_level="warning")
