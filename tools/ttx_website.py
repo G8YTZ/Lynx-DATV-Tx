@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LynxFax pages from the GB3OO website.
+"""LynxFax pages from a repeater's website (WordPress).
 
 Reads chosen pages through WordPress's own API (wp-json, the text without
 the site's look, so a new theme does not break it), keeps the English,
@@ -12,6 +12,16 @@ hourly; a page is written and sent only when it has changed.
     python3 ttx_website.py --post http://192.168.40.100:8080
     python3 ttx_website.py --out preview/        # just write the files
     python3 ttx_website.py --from-dir wp/ --out preview/   # saved wp_<id>.json
+    python3 ttx_website.py --map "500 1805 Technical" --map "600 8996 Lynx apps" ...
+
+A LynxFax block on a website page decides what goes on air: a <div
+class="lynxfax" style="display:none"> (hidden from visitors) holding <h2>
+(each starts a new screen, its text on the banner), <h3>, <p> and <ul>. A
+page with one goes on one teletext page, its screens as rotating subpages;
+a page without one is converted whole. Pages that need a log-in are never
+sent. Lynx-Tx runs this every few minutes (the LynxFax website card); it
+asks WordPress only when each page was last changed, and fetches a page
+only when that has moved.
 
 Words in NEVER (the site's location) are never put on air: a block that
 names one is left out (10 Dec 2026: the index must not name the site).
@@ -24,6 +34,7 @@ import os
 import re
 import sys
 import unicodedata
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -31,15 +42,20 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import teletext  # noqa: E402
 
 SITE = "https://gb3oo.co.uk"
+HOST = "gb3oo.co.uk"          # shown on the pages: set from --site
+STATION = "GB3OO"             # --station
 
-# Teletext page -> (WordPress page id, title on the banner, most pages).
+# Teletext page -> (WordPress page id, title); a page without a LynxFax
+# block may run on to the next numbers (500, 501...), MOST at most.
 PAGES = {
-    0x110: (6, "ABOUT GB3OO", 2),
-    0x400: (2066, "WATCH ON LINE", 2),
-    0x500: (1805, "TECHNICAL", 8),
-    0x600: (8996, "LYNX APPS", 4),
-    0x700: (5324, "PANELS FOR SALE", 2),
+    0x110: (6, "About GB3OO"),
+    0x400: (2066, "Watch on line"),
+    0x500: (1805, "Technical"),
+    0x600: (8996, "Lynx apps"),
+    0x700: (5324, "Panels for sale"),
 }
+MOST = 4
+MAX_SUBPAGES = 9
 
 NEVER = ("folkestone", "paddlesworth")
 
@@ -202,20 +218,18 @@ def lines_for(kind, t):
         if t and not lead.endswith((":", ".", "?", "!")):
             lead += ":"
     t = t.replace("\x00", "").replace("\x01", "")
-    first = "- " if kind == "l" else ""
-    rows = []
-    # The lead-in in green, then the rest in white, wrapped as one.
     full = (lead + " " + t).strip() if lead else t
-    for i, l in enumerate(wrap(first + full, WIDTH)):
-        if i == 0 and lead:
-            if len(lead) < len(l):
-                rows.append((GREEN + " " + l[:len(lead)] + WHITE + l[len(lead) + 1:], 1))
-            else:
-                rows.append((GREEN + " " + l, 1))
-        elif i and lead and len(lead) > WIDTH and wrap(first + full)[0] in lead:
-            rows.append((GREEN + " " + l, 1))
+    # A list item: "- " then the text, its later lines indented to match.
+    pre, width = ("- ", WIDTH - 2) if kind == "l" else ("", WIDTH)
+    rows = []
+    for i, l in enumerate(wrap(full, width)):
+        p = pre if i == 0 else " " * len(pre)
+        if i == 0 and lead and len(lead) < len(l):
+            rows.append((GREEN + " " + p + l[:len(lead)] + WHITE + l[len(lead) + 1:], 1))
+        elif lead and len(" ".join(wrap(full, width)[:i + 1])) <= len(lead):
+            rows.append((GREEN + " " + p + l, 1))
         else:
-            rows.append((WHITE + " " + ("  " + l if kind == "l" and i else l), 1))
+            rows.append((WHITE + " " + p + l, 1))
     return rows
 
 
@@ -234,7 +248,7 @@ def screens(blocks):
     """Blocks to screens of rows (each a {row: text}), a blank row between
     blocks, never a heading as a screen's last line."""
     pages, rows, r = [], {}, BODY_FIRST
-    for kind, t in blocks:
+    for i, (kind, t) in enumerate(blocks):
         ls = lines_for(kind, t)
         need = sum(n for _, n in ls) + (1 if kind in ("h", "s") else 0)
         if r > BODY_FIRST and r + need - 1 > BODY_LAST and (kind in ("h", "s") or
@@ -249,7 +263,9 @@ def screens(blocks):
             if n == 2:
                 rows[r + 1] = text
             r += n
-        r += 1
+        nxt = blocks[i + 1][0] if i + 1 < len(blocks) else None
+        if not (kind == "l" and nxt == "l"):       # a list stays together
+            r += 1
     if rows:
         pages.append(rows)
     return pages
@@ -263,116 +279,302 @@ def banner(title, sub):
 FASTEXT = RED + "Logbook   " + GREEN + "Watch    " + YELLOW + "Next      " + CYAN + "Index"
 
 
-def build(no, wp_id, title, most, page_html):
-    """One website page to {teletext page: [subpage rows]} (at most `most`
-    teletext pages; anything past them is left for the website)."""
+class _Find(html.parser.HTMLParser):
+    """Where the LynxFax block starts and ends in the page."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.depth = 0
+        self.start = self.end = None
+
+    def handle_starttag(self, tag, attrs):
+        if self.end is not None:
+            return
+        if self.depth:
+            if tag == "div":
+                self.depth += 1
+        elif tag == "div" and "lynxfax" in (dict(attrs).get("class") or "").split():
+            self.depth = 1
+            self.start = self._pos() + len(self.get_starttag_text())
+
+    def handle_endtag(self, tag):
+        if self.depth and tag == "div":
+            self.depth -= 1
+            if not self.depth:
+                self.end = self._pos()
+
+    def _pos(self):
+        line, col = self.getpos()
+        return self.offsets[line - 1] + col
+
+
+def lynxfax_block(page_html):
+    f = _Find()
+    f.offsets, n = [], 0
+    for line in page_html.splitlines(True):
+        f.offsets.append(n)
+        n += len(line)
+    f.feed(page_html)
+    if f.start is None or f.end is None:
+        return None
+    return page_html[f.start:f.end]
+
+
+def _bare(t):
+    return t.replace("\x00", "").replace("\x01", "")
+
+
+def _subpages(title, parts):
+    """[(banner subtitle, rows)] to subpages, numbered 1/n at the foot."""
+    parts = parts[:MAX_SUBPAGES]
+    subs = []
+    for j, (sub, rows) in enumerate(parts, 1):
+        page = banner(title.upper(), sub or ("From " + HOST)[:36])
+        page.update(rows)
+        more = f"{j}/{len(parts)}" if len(parts) > 1 else ""
+        page[22] = RULE
+        foot = (" More at " + HOST)[:33]
+        page[23] = WHITE + foot + " " * (38 - len(foot) - len(more)) + YELLOW + more
+        page[24] = FASTEXT
+        subs.append(page)
+    return subs
+
+
+def build(no, title, page_html):
+    """One website page to {teletext page number: [subpage rows]}."""
+    block = lynxfax_block(page_html)
     p = Blocks()
-    p.feed(page_html)
+    p.feed(block if block is not None else page_html)
     p.close()
-    secs = sections(clean(p.out))
-    # Merge small sections so a run of pages is not mostly one-liners.
+    blocks = clean(p.out)
+    if block is not None:
+        # One teletext page: each <h2> starts a screen and names it.
+        parts = []
+        for h, b in sections(blocks):
+            for rows in screens(b):
+                parts.append((_bare(h or ""), rows))
+        return {no: _subpages(title, parts)}
+    secs = sections(blocks)
     merged = []
-    for h, b in secs:
+    for h, b in secs:          # small sections together, not mostly one-liners
         if merged and (len(b) < 3 or len(merged[-1][1]) < 3) and \
                 len(merged[-1][1]) + len(b) < 12:
             merged[-1] = (merged[-1][0], merged[-1][1] + ([("s", h)] if h else []) + b)
         else:
             merged.append((h, b))
     out = {}
-    numbers = [no + i for i in range(most)]
-    for i, (h, b) in enumerate(merged[:most]):
-        pno = numbers[i]
-        scr = screens(b)[:6]
-        subs = []
-        for j, rows in enumerate(scr, 1):
-            page = banner(title, (h or "").replace("\x00", "").replace("\x01", "") or "From gb3oo.co.uk")
-            page.update(rows)
-            more = f"{j}/{len(scr)}" if len(scr) > 1 else ""
-            nxt = numbers[i + 1] if i + 1 < min(most, len(merged)) else no
-            page[22] = RULE
-            page[23] = WHITE + " More at gb3oo.co.uk" + " " * (14 - len(more)) + YELLOW + more
-            page[24] = FASTEXT
-            subs.append((page, [0x200, 0x300, nxt, 0x100, 0x100, 0x8FF]))
-        out[pno] = subs
+    for i, (h, b) in enumerate(merged[:MOST]):
+        out[no + i] = _subpages(title, [(_bare(h or ""), rows) for rows in screens(b)[:6]])
     return out
 
 
-def write_page(path, no, subs, description):
+def links_for(no, numbers):
+    """Fastext: red logbook, green how to watch, yellow the next page of the
+    run (else the next website page, else the index), cyan the index."""
+    later = [n for n in numbers if n > no]
+    return [0x200, 0x300, later[0] if later else 0x100, 0x100, 0x100, 0x8FF]
+
+
+def write_page(no, subs, numbers, description):
     """Several subpages in one TTI file, each starting at its own PN."""
     lines = [f"DE,{description}", f"CT,{CYCLE_S},T"]
-    for j, (rows, links) in enumerate(subs, 1):
-        lines += [f"PN,{no:03X}{j if len(subs) > 1 else 0:02X}",
-                  f"SC,{j if len(subs) > 1 else 0:04X}", "PS,8000"]
+    many = len(subs) > 1
+    for j, rows in enumerate(subs, 1):
+        lines += [f"PN,{no:03X}{j if many else 0:02X}", f"SC,{j if many else 0:04X}", "PS,8000"]
         for r in sorted(rows):
             codes = teletext.from_text(rows[r])[:40]
             text = "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c) for c in codes)
             lines.append(f"OL,{r},{text}")
-        lines.append("FL," + ",".join(f"{p:03X}" for p in links))
+        lines.append("FL," + ",".join(f"{p:03X}" for p in links_for(no, numbers)))
     return "\r\n".join(lines) + "\r\n"
 
 
+def index_page(entries):
+    """Page 100 from what is on air: the logbook, how to watch, then the
+    website's pages. entries: [(page number, title)]."""
+    rows = banner("LynxFax", f"The {STATION} pages")
+    rows[6] = YELLOW + f" Welcome to LynxFax on {STATION}"
+    rows[8] = CYAN + " INDEX"
+    r = 9
+    for no, t in sorted([(0x200, "Logbook: stations worked"), (0x300, f"How to watch {STATION}")] + entries):
+        if r > 20:
+            break
+        t = t[:30]
+        rows[r] = WHITE + " " + t + " " + "." * (33 - len(t)) + YELLOW + f"{no:03X}"
+        r += 1
+    rows[22] = WHITE + " Press the" + RED + "red" + WHITE + "button for the logbook."
+    rows[24] = FASTEXT
+    return ("DE,LynxFax index\r\nPN,10000\r\nSC,0000\r\nPS,8000\r\n" +
+            "".join("OL,%d,%s\r\n" % (n, "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c)
+                                                 for c in teletext.from_text(rows[n])[:40]))
+                    for n in sorted(rows)) +
+            "FL,200,300,%03X,100,100,8FF\r\n" % (entries[0][0] if entries else 0x100))
+
+
+def _get(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "LynxFax/1.0 (G8YTZ)"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def modified_dates(site, from_dir=None):
+    """{WordPress id: when last changed}, one request for every page."""
+    if from_dir:
+        out = {}
+        for n in os.listdir(from_dir):
+            m = re.match(r"wp_(\d+)\.json$", n)
+            if m:
+                out[int(m.group(1))] = str(os.path.getmtime(os.path.join(from_dir, n)))
+        return out
+    pages = _get(f"{site}/wp-json/wp/v2/pages?per_page=100&_fields=id,modified")
+    return {int(p["id"]): p["modified"] for p in pages}
+
+
 def fetch(site, wp_id, from_dir=None):
+    """The page's HTML, or None when it needs a log-in."""
     if from_dir:
         with open(os.path.join(from_dir, f"wp_{wp_id}.json"), encoding="utf-8") as f:
-            return json.load(f)["content"]["rendered"]
-    url = f"{site}/wp-json/wp/v2/pages/{wp_id}?_fields=id,content"
-    req = urllib.request.Request(url, headers={"User-Agent": "LynxFax/1"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode("utf-8"))["content"]["rendered"]
+            d = json.load(f)
+    else:
+        d = _get(f"{site}/wp-json/wp/v2/pages/{wp_id}?_fields=id,title,content")
+    title = html.unescape((d.get("title") or {}).get("rendered", ""))
+    content = d.get("content") or {}
+    if content.get("protected") or title.strip().lower() == "restricted content":
+        return None
+    return content.get("rendered", "")
 
 
-def post(base, name, text):
-    name = name.rsplit(".", 1)[0]               # the API takes P500, not P500.tti
+def send(base, name, text):
     req = urllib.request.Request(f"{base.rstrip('/')}/api/teletext/page/{name}",
-                                 data=text.encode("latin-1"), method="POST",
+                                 data=None if text is None else text.encode("latin-1"),
+                                 method="DELETE" if text is None else "POST",
                                  headers={"Content-Type": "text/plain"})
     with urllib.request.urlopen(req, timeout=15) as r:
         r.read()
 
 
+def parse_map(items):
+    """["500 1805 Technical", ...] to {0x500: (1805, "Technical")}."""
+    out = {}
+    for it in items:
+        for line in it.splitlines():
+            parts = line.replace(",", " ").split(None, 2)
+            if not parts or parts[0].startswith("#"):
+                continue
+            if len(parts) < 2:
+                raise SystemExit(f"map line {line!r}: page, website page id, title")
+            no = teletext.parse_page_no(parts[0])
+            out[no] = (int(parts[1]), parts[2].strip() if len(parts) > 2 else f"Page {parts[0]}")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--site", default=SITE)
+    ap.add_argument("--site", default=SITE, help="the website, https://gb3jt.co.uk")
+    ap.add_argument("--station", default="", help="the repeater, for the index (from the site)")
+    ap.add_argument("--map", action="append", default=[],
+                    help='"500 1805 Technical": teletext page, WordPress page id, title (repeat)')
+    ap.add_argument("--index", action="store_true", help="also write page 100, the index")
     ap.add_argument("--from-dir", help="saved wp_<id>.json files instead of the site")
     ap.add_argument("--out", help="also write the TTI files here")
     ap.add_argument("--post", action="append", default=[], help="Lynx-Tx address (repeat)")
     ap.add_argument("--state", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                    ".ttx_website.json"),
-                    help="what was sent last, so unchanged pages are not sent again")
+                                                    "..", "config", "ttx_website.json"),
+                    help="what was fetched and sent last")
     a = ap.parse_args()
+    global HOST, STATION
+    a.site = a.site.rstrip("/")
+    if "://" not in a.site:
+        a.site = "https://" + a.site
+    HOST = re.sub(r"^www\.", "", urllib.parse.urlparse(a.site).netloc) or HOST
+    STATION = (a.station or HOST.split(".")[0]).upper()
+    pages = parse_map(a.map) if a.map else PAGES
     try:
         with open(a.state) as f:
-            last = json.load(f)
+            st = json.load(f)
     except (OSError, ValueError):
-        last = {}
-    made = {}
-    for no, (wp_id, title, most) in sorted(PAGES.items()):
-        try:
-            built = build(no, wp_id, title, most, fetch(a.site, wp_id, a.from_dir))
-        except Exception as e:                      # one bad page, not all
-            print(f"page {no:03X} (website {wp_id}): {e}", file=sys.stderr)
+        st = {}
+    st.setdefault("pages", {})        # wp id -> {"modified", "made": {name: text}}
+    st.setdefault("sent", {})         # Lynx-Tx -> {name: text}
+    try:
+        dates = modified_dates(a.site, a.from_dir)
+    except Exception as e:
+        raise SystemExit(f"website not reached: {e}")
+    made, numbers, fetched, skipped = {}, [], 0, []
+    for no, (wp_id, title) in sorted(pages.items()):
+        key = str(wp_id)
+        old = st["pages"].get(key)
+        if wp_id not in dates:
+            skipped.append(f"{no:03X} (no website page {wp_id})")
             continue
+        if old and old.get("modified") == dates[wp_id] and old.get("no") == no \
+                and old.get("title") == title:
+            built = {int(k, 16): v for k, v in old["built"].items()}
+        else:
+            try:
+                page_html = fetch(a.site, wp_id, a.from_dir)
+            except Exception as e:                  # one bad page, not all
+                skipped.append(f"{no:03X} ({e})")
+                continue
+            fetched += 1
+            if page_html is None:
+                skipped.append(f"{no:03X} (needs a log-in)")
+                st["pages"].pop(key, None)
+                continue
+            built = build(no, title, page_html)
+            st["pages"][key] = {"modified": dates[wp_id], "no": no, "title": title,
+                                "built": {f"{k:03X}": v for k, v in built.items()}}
         for pno, subs in built.items():
-            made[f"P{pno:03X}.tti"] = write_page(None, pno, subs, f"gb3oo.co.uk page {wp_id}")
+            numbers.append(pno)
+        made.update({pno: (subs, f"{title} ({HOST} page {wp_id})") for pno, subs in built.items()})
+    numbers.sort()
+    files = {f"P{pno:03X}": write_page(pno, subs, numbers, de) for pno, (subs, de) in made.items()}
+    if a.index:
+        files["P100"] = index_page([(no, t) for no, (w, t) in sorted(pages.items())
+                                    if no in made])
     if a.out:
         os.makedirs(a.out, exist_ok=True)
-        for name, text in made.items():
-            with open(os.path.join(a.out, name), "w", encoding="latin-1", newline="") as f:
+        for name, text in files.items():
+            with open(os.path.join(a.out, name + ".tti"), "w", encoding="latin-1", newline="") as f:
                 f.write(text)
+    sent = deleted = failed = 0
     for base in a.post:
-        for name, text in made.items():
-            if last.get(base, {}).get(name) == text:
+        had = st["sent"].setdefault(base, {})
+        for name, text in files.items():
+            if had.get(name) == text:
                 continue
             try:
-                post(base, name, text)
-                last.setdefault(base, {})[name] = text
-                print(f"{base}: sent {name}")
+                send(base, name, text)
+                had[name] = text
+                sent += 1
             except Exception as e:
                 print(f"{base}: {name} not sent: {e}", file=sys.stderr)
+                failed += 1
+        for name in [n for n in had if n not in files]:     # pages no longer made
+            try:
+                send(base, name, None)
+                deleted += 1
+            except Exception as e:
+                if "404" not in str(e):
+                    print(f"{base}: {name} not removed: {e}", file=sys.stderr)
+                    failed += 1
+                    continue
+            had.pop(name, None)
+    if True:                                       # always keep what was fetched
+        os.makedirs(os.path.dirname(os.path.abspath(a.state)), exist_ok=True)
+        tmp = a.state + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(st, f)
+        os.replace(tmp, a.state)
+    msg = f"{len(files)} pages ({' '.join(sorted(files))[:60]})"
     if a.post:
-        with open(a.state, "w") as f:
-            json.dump(last, f)
-    print(f"{len(made)} pages: " + " ".join(n[1:4] for n in sorted(made)))
+        msg += f", {sent} sent, {deleted} removed" if (sent or deleted) else ", no change"
+    if fetched:
+        msg += f", {fetched} fetched"
+    if skipped:
+        msg += "; left out: " + ", ".join(skipped)
+    print(msg)
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

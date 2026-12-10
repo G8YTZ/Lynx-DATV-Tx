@@ -251,6 +251,9 @@ DEFAULT_CONFIG = {
     # Page 200 from the repeater's QRZ logbook (tools/ttx_logbook.py --qrz);
     # the API key is kept apart, in config/qrz_logbook_key, never in here.
     "ttx_logbook": {"on": False, "station": "", "every_min": 5},
+    # Pages from the repeater's website (tools/ttx_website.py): map lines
+    # "500 1805 Technical" (teletext page, WordPress page id, title).
+    "ttx_website": {"on": False, "site": "", "map": "", "index": True, "every_min": 10},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
@@ -4022,6 +4025,118 @@ def api_ttx_logbook_now():
     return {"success": True}
 
 
+# -- LynxFax pages from the website -------------------------------------------
+
+WEBSITE = {"when": 0.0, "ok": None, "message": ""}
+WEBSITE_WAKE = threading.Event()
+
+
+def ttx_website_settings() -> dict:
+    return {**DEFAULT_CONFIG["ttx_website"], **(config.get("ttx_website") or {})}
+
+
+def website_watch():
+    """Every few minutes, asks the website when each chosen page last
+    changed, and rebuilds and sends only the pages that have
+    (tools/ttx_website.py; a page that needs a log-in is never sent)."""
+    script = APP_DIR / "tools" / "ttx_website.py"
+    while True:
+        s = ttx_website_settings()
+        wait = max(2, int(s.get("every_min") or 10)) * 60
+        if s.get("on") and s.get("site") and (s.get("map") or "").strip():
+            cmd = [sys.executable, str(script), "--site", s["site"], "--map", s["map"],
+                   "--post", "http://127.0.0.1:8080"]
+            if s.get("index"):
+                cmd.append("--index")
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
+                                   cwd=str(APP_DIR))
+                out = (r.stdout.strip().splitlines() or [""])[-1]
+                err = (r.stderr.strip().splitlines() or [""])[-1]
+                WEBSITE.update(when=time.time(), ok=r.returncode == 0,
+                               message=out if r.returncode == 0 else (err or out))
+            except Exception as e:
+                WEBSITE.update(when=time.time(), ok=False, message=str(e))
+            if not WEBSITE["ok"]:
+                print(f"[website] {WEBSITE['message']}")
+        WEBSITE_WAKE.wait(wait)
+        WEBSITE_WAKE.clear()
+
+
+class WebsiteRequest(BaseModel):
+    on: bool
+    site: str = ""
+    map: str = ""
+    index: bool = True
+    every_min: int = 10
+
+
+@app.get("/api/ttx-website")
+def api_ttx_website():
+    s = ttx_website_settings()
+    return {**s, "ago_s": int(time.time() - WEBSITE["when"]) if WEBSITE["when"] else None,
+            "ok": WEBSITE["ok"], "message": WEBSITE["message"]}
+
+
+@app.post("/api/ttx-website")
+def api_ttx_website_set(req: WebsiteRequest):
+    import teletext
+    site = req.site.strip().rstrip("/")
+    if site and "://" not in site:
+        site = "https://" + site
+    if site and not re.match(r"^https?://[A-Za-z0-9.-]+(:\d+)?(/[\w./-]*)?$", site):
+        raise HTTPException(400, "the website is an address such as https://gb3jt.co.uk")
+    lines = []
+    for line in req.map.splitlines():
+        parts = line.replace(",", " ").split(None, 2)
+        if not parts or parts[0].startswith("#"):
+            continue
+        try:
+            no = teletext.parse_page_no(parts[0])
+            int(parts[1])
+        except (ValueError, IndexError):
+            raise HTTPException(400, f"map line '{line.strip()}': teletext page, website page id, title")
+        if no in (0x100, 0x200, 0x300):
+            raise HTTPException(400, f"page {parts[0]} is LynxFax's own (index, logbook, how to watch)")
+        lines.append(" ".join(parts))
+    if req.on and not (site and lines):
+        raise HTTPException(400, "give the website and at least one page")
+    config["ttx_website"] = {"on": req.on, "site": site, "map": "\n".join(lines),
+                             "index": req.index, "every_min": max(2, min(req.every_min, 120))}
+    save_config(config)
+    WEBSITE_WAKE.set()
+    return {"success": True, **api_ttx_website()}
+
+
+@app.post("/api/ttx-website/now")
+def api_ttx_website_now():
+    WEBSITE_WAKE.set()
+    return {"success": True}
+
+
+@app.get("/api/ttx-website/pages")
+def api_ttx_website_pages(site: str):
+    """The website's pages, to choose from: id and title, newest change
+    first; pages that need a log-in are left out."""
+    import urllib.request
+    site = site.strip().rstrip("/")
+    if "://" not in site:
+        site = "https://" + site
+    if not re.match(r"^https?://[A-Za-z0-9.-]+(:\d+)?(/[\w./-]*)?$", site):
+        raise HTTPException(400, "the website is an address such as https://gb3jt.co.uk")
+    try:
+        req = urllib.request.Request(f"{site}/wp-json/wp/v2/pages?per_page=100&_fields=id,title,modified,link",
+                                     headers={"User-Agent": "LynxFax/1.0 (G8YTZ)"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            pages = json.loads(r.read().decode("utf-8"))
+    except Exception as e:
+        raise HTTPException(502, f"{site}: {e}")
+    import html as _html
+    out = [{"id": p["id"], "title": _html.unescape(p["title"]["rendered"]), "modified": p["modified"],
+            "link": p.get("link", "")} for p in pages]
+    return [p for p in out if p["title"].strip().lower() != "restricted content"]
+
+
 @app.get("/api/teletext")
 def api_teletext():
     t = {**DEFAULT_CONFIG["teletext"], **(config.get("teletext") or {})}
@@ -5192,6 +5307,58 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x1F310; LynxFax website (pages from the repeater's website)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="ws-on" onchange="saveWebsite()">
+                <label class="form-check-label" style="color:#e8eef9" for="ws-on">Keep the website pages up to date</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-8">
+                  <label class="small text-muted">Website</label>
+                  <input type="text" id="ws-site" placeholder="https://gb3jt.co.uk"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Every (min)</label>
+                  <input type="number" min="2" max="120" id="ws-every"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <label class="small text-muted">Pages: teletext page, website page, title (one a line)</label>
+              <textarea id="ws-map" rows="6" placeholder="110 6 About GB3JT&#10;500 1805 Technical"
+                        class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
+                        style="font-family:monospace"></textarea>
+              <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="ws-index">
+                <label class="form-check-label small" style="color:#e8eef9" for="ws-index">Write the index (page 100) from these</label>
+              </div>
+              <button class="btn btn-outline-light btn-sm" onclick="saveWebsite()">Save</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="websiteNow()">Look now</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="websitePages()">List the website's pages</button>
+              <div class="small mt-2" id="ws-status"></div>
+            </div>
+            <div class="col-md-6">
+              <div class="small mb-2" id="ws-pages"></div>
+              <div class="text-muted small">Lynx-Tx asks the website (WordPress) every few minutes when each
+                page last changed, and rebuilds only the ones that have: English only, fitted to teletext's 40
+                columns, long pages as rotating subpages (1/3, 2/3...). Pages that need a log-in are never
+                sent. To decide exactly what goes on air, add a hidden LynxFax block to a website page,
+                <code>&lt;div class="lynxfax" style="display:none"&gt;</code> with &lt;h2&gt; (a new screen),
+                &lt;h3&gt;, &lt;p&gt; and &lt;ul&gt;: visitors never see it, and LynxFax uses only that.
+                A page without one is converted whole, and may run on to the next numbers (500, 501...).</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F4D2; LynxFax logbook (page 200 from QRZ)</div>
         <div class="card-body">
           <div class="row g-3">
@@ -5626,6 +5793,68 @@ async function forgetLogbookKey() {
 
 logbookPoll();
 setInterval(logbookPoll, 10000);
+
+let wsSaved = 0;
+async function websitePoll() {
+  let j;
+  try { j = await (await fetch('/api/ttx-website')).json(); } catch (e) { return; }
+  const ids = ['ws-on', 'ws-site', 'ws-every', 'ws-map', 'ws-index'];
+  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && Date.now() - wsSaved > 4000) {
+    document.getElementById('ws-on').checked = !!j.on;
+    document.getElementById('ws-site').value = j.site || '';
+    document.getElementById('ws-every').value = j.every_min || 10;
+    document.getElementById('ws-map').value = j.map || '';
+    document.getElementById('ws-index').checked = j.index !== false;
+  }
+  const st = document.getElementById('ws-status');
+  const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.ago_s === null) st.innerHTML = '<span style="color:#e8a33d">Waiting for the first look</span>';
+  else st.innerHTML = '<span style="color:' + (j.ok ? '#4ade80' : '#f87171') + '">' + esc(j.message || '') +
+    '</span> <span class="text-muted">' + ago(j.ago_s) + '</span>';
+}
+
+async function saveWebsite() {
+  wsSaved = Date.now();
+  await api('POST', '/api/ttx-website', {
+    on: document.getElementById('ws-on').checked,
+    site: document.getElementById('ws-site').value.trim(),
+    map: document.getElementById('ws-map').value,
+    index: document.getElementById('ws-index').checked,
+    every_min: parseInt(document.getElementById('ws-every').value) || 10});
+  setTimeout(websitePoll, 1500);
+}
+
+async function websiteNow() { await api('POST', '/api/ttx-website/now', {}); setTimeout(websitePoll, 5000); }
+
+async function websitePages() {
+  const site = document.getElementById('ws-site').value.trim();
+  const box = document.getElementById('ws-pages');
+  if (!site) { box.innerHTML = '<span style="color:#f87171">Enter the website first</span>'; return; }
+  box.innerHTML = '<span class="text-muted">Asking ' + esc(site) + '...</span>';
+  const r = await fetch('/api/ttx-website/pages?site=' + encodeURIComponent(site));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { box.innerHTML = '<span style="color:#f87171">' + esc(j.detail || ('error ' + r.status)) + '</span>'; return; }
+  box.innerHTML = '<div class="text-muted mb-1">Public pages (id, title): click one to add it</div>' +
+    j.map(p => '<div><a href="#" style="color:#facc15;font-family:monospace;text-decoration:none" ' +
+      'data-id="' + p.id + '" data-title="' + esc(p.title) + '" onclick="return websiteAdd(this)">' +
+      p.id + '</a> <span style="color:#e8eef9">' + esc(p.title) + '</span></div>').join('');
+}
+
+function websiteAdd(a) {
+  const id = a.dataset.id, title = a.dataset.title;
+  const m = document.getElementById('ws-map');
+  const used = (m.value.match(/^\\s*([1-8][0-9A-Fa-f]{2})/gm) || []).map(x => parseInt(x, 16));
+  let no = 0x400;
+  while (used.includes(no) || [0x100, 0x200, 0x300].includes(no)) no += 0x100;
+  if (no > 0x800) no = 0x110;
+  m.value = (m.value.trim() ? m.value.trim() + '\\n' : '') + no.toString(16).toUpperCase() + ' ' + id + ' ' + title;
+  return false;
+}
+
+websitePoll();
+setInterval(websitePoll, 10000);
 
 let epgTyping = false;
 async function epgPoll() {
@@ -6836,6 +7065,7 @@ if __name__ == "__main__":
     threading.Thread(target=drive_loop, daemon=True).start()
     threading.Thread(target=epg_watch, daemon=True).start()
     threading.Thread(target=logbook_watch, daemon=True).start()
+    threading.Thread(target=website_watch, daemon=True).start()
     threading.Thread(target=media_guide_watch, daemon=True).start()
     feed = lambda: "tx" if tx_running() else ("dry" if dry_running() else "")
     sid = lambda: config["identity"]["service_id"]

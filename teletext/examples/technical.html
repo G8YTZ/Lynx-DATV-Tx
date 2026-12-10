@@ -1,0 +1,42 @@
+<div class="lynxfax" style="display:none">
+<h2>Receiving GB3OO</h2>
+<p>You may have most of it already:</p>
+<ul>
+<li>A small 23cm Yagi and some feeder</li>
+<li>An inline amplifier for cable loss (under £10)</li>
+<li>An HD satellite receiver with an H.265 decoder: Many TVs' own satellite tuners work</li>
+</ul>
+<p><strong>Our pick:</strong> A Zgemma H11S (about £60) with our free Lynx-Enigma2 plugin. The repeaters are already tuned in.</p>
+<h2>Setting up a receiver</h2>
+<p>Make a new satellite with:</p>
+<ul>
+<li>LNB oscillator: 5150 MHz</li>
+<li>Symbol rate: 2000 kS/s</li>
+<li>Polarisation: H or V (either)</li>
+<li>22 kHz tone: Off</li>
+<li>LNB power: On (feeds the amplifier)</li>
+<li>DiSEqC: Off</li>
+</ul>
+<p>Then run a blind scan. With Lynx on a Zgemma, skip all this.</p>
+<h2>The antenna</h2>
+<p>Outside is best, on a chimney or TV pole. A loft is worth a try: A 5-element dual-band Yagi held by hand in a bedroom received GB3OO 35 km away.</p>
+<p>Keep the amplifier indoors, in the loft, and the cable before it short.</p>
+<p><strong>Watch the DC path:</strong> Some antennas short the amplifier's supply. Use a DC block if yours does.</p>
+<h2>The transmitter</h2>
+<ul>
+<li>1304 MHz, DVB-S2, 2 MS/s, QPSK 2/3</li>
+<li>Roll-off 0.25, H.265 video</li>
+<li>Sound: Stereo or Dolby Digital 5.1</li>
+<li>150 W ERP, slotted waveguide at 30 m</li>
+</ul>
+<p>The exciter is Lynx-Tx: A ROCK 5T encoding H.265, DVB-S2 made in software, and a PlutoSky R2 locked to GPS. Open source on GitHub.</p>
+<h2>Getting in</h2>
+<ul>
+<li>70cm: 437 MHz, 333 kS/s, omni Big Wheel</li>
+<li>2m talkback: 144.750 MHz FM, CTCSS 103.5 Hz</li>
+<li>Stream in: Register at gb3oo.co.uk for a key (licensed amateurs)</li>
+</ul>
+<h2>No Bump</h2>
+<p>The first signal goes full screen. A second joins as picture in picture: Nobody gets bumped.</p>
+<p>When the first drops, the second takes the full screen. When all drop, the test card returns.</p>
+</div>
