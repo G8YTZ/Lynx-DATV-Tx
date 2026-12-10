@@ -450,8 +450,13 @@ class PmtPatcher:
         n = len(body) + 4 - 3
         body[1] = (body[1] & 0xF0) | (n >> 8)
         body[2] = n & 0xFF
+        # A new version, and a different one for different teletext
+        # settings: with the same version after a restart, a receiver or a
+        # re-multiplexer (Lynx-Edge's zap) keeps the PMT it has, so a new
+        # first page never reached them (GB3OO, 10 Dec 2026).
         v = (body[5] >> 1) & 0x1F
-        body[5] = (body[5] & 0xC1) | (((v + 1) & 0x1F) << 1)
+        bump = 1 + crc32_mpeg(self.entry) % 31          # 1 to 31: never the original
+        body[5] = (body[5] & 0xC1) | (((v + bump) & 0x1F) << 1)
         sec = bytes(body) + crc32_mpeg(body).to_bytes(4, "big")
         out = p[4:s] + sec
         out = out + b"\xff" * (184 - len(out))
