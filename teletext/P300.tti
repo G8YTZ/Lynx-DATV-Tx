@@ -1,0 +1,23 @@
+DE,How to watch GB3OO
+PN,30000
+SC,0000
+PS,8000
+OL,1,D]CM HOW TO WATCH
+OL,2,D]CM HOW TO WATCH
+OL,3,D]G On air, on line and on the sofa
+OL,4,T,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+OL,6,C Lynx Receiver
+OL,7,G For the Raspberry Pi: DATV from the
+OL,8,G repeaters, straight to your TV.
+OL,10,C Lynx-Enigma2
+OL,11,G For Enigma2 satellite boxes such
+OL,12,G as the Zgemma H11S: the repeaters
+OL,13,G are already tuned in.
+OL,15,C Lynx for Apple TV
+OL,16,B Coming soon.
+OL,18,C On line
+OL,19,G Live on the BATC streamer.
+OL,21,T,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+OL,22,G This page: teletext on GB3OO.
+OL,24,ALogbook   BWatch    C         FIndex
+FL,200,300,100,100,100,8FF

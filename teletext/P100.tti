@@ -1,0 +1,19 @@
+DE,GB3OO index
+PN,10000
+SC,0000
+PS,8000
+OL,1,D]CM GB3OO  DIGITAL TV
+OL,2,D]CM GB3OO  DIGITAL TV
+OL,3,D]G Paddlesworth, Folkestone      JO01NC
+OL,4,T,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+OL,6,C Welcome to GB3OO teletext
+OL,8,G The repeater's own pages, sent in the
+OL,9,G same signal as the pictures.
+OL,11,F INDEX
+OL,12,G Logbook: stations worked .........C200
+OL,13,G How to watch GB3OO ...............C300
+OL,15,B More pages coming soon.
+OL,21,T,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+OL,22,G Press theAredGbutton for the logbook.
+OL,24,ALogbook   BWatch    C         FIndex
+FL,200,300,100,100,100,8FF

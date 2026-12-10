@@ -242,12 +242,19 @@ DEFAULT_CONFIG = {
     # SRT out (27 Nov 2026): the transport stream as transmitted, to an edge
     # server. See streamout.py.
     "srt": dict(streamout.SRT_DEFAULTS),
+    # Teletext (10 Dec 2026): EBU teletext pages in programme 1 (EN 300 472),
+    # from the TTI files in config/teletext/; see teletext.py. kbps is taken
+    # off the picture's channel while it is on. DVB only, and needs tsprio
+    # (encoder.sound_priority, on by default). Off by default.
+    "teletext": {"on": False, "pid": 0x103, "kbps": 50, "initial": "100"},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
 # EPG_CACHE keeps the last programmes fetched, so a Companion that does not
 # answer leaves the guide as it was, never blank.
 EPG_XML = APP_DIR / "config" / "epg_events.xml"
+TTX_DIR = APP_DIR / "config" / "teletext"      # the pages on air
+TTX_STARTER = APP_DIR / "teletext"             # the starter pages, in the repo
 # Programme 2's now and next: the carousel writes it at each new still
 # (carousel.py --epg). eitinject reads every config/epg_*.xml.
 EPG_CAROUSEL_XML = APP_DIR / "config" / "epg_carousel.xml"
@@ -1278,6 +1285,52 @@ def carousel_stills() -> list:
         return []
 
 
+def teletext_on() -> Optional[dict]:
+    """The teletext settings when teletext goes out: switched on, DVB (an
+    ATSC 3.0 receiver has no use for it), and tsprio building the stream,
+    since tsprio is what sends it."""
+    t = {**DEFAULT_CONFIG["teletext"], **(config.get("teletext") or {})}
+    enc = config.get("encoder") or {}
+    if not t.get("on") or is_atsc3():
+        return None
+    if not (iq_mode() or enc.get("sound_priority", True)):
+        return None
+    return t
+
+
+def teletext_bps() -> int:
+    t = teletext_on()
+    return int(float(t["kbps"]) * 1000) if t else 0
+
+
+def teletext_pages_dir() -> Path:
+    """config/teletext/, given the starter pages the first time, and any
+    starter page it has never had since (a new one in an update). A page
+    there is never overwritten: once it is yours, it stays yours. Deleting
+    a starter page there brings it back; to take one off air, empty it of
+    rows or give it a page number you never use."""
+    TTX_DIR.mkdir(parents=True, exist_ok=True)
+    for f in sorted(TTX_STARTER.glob("*.tti")) if TTX_STARTER.is_dir() else []:
+        dest = TTX_DIR / f.name
+        if not dest.exists():
+            shutil.copyfile(f, dest)
+    return TTX_DIR
+
+
+def teletext_args() -> str:
+    t = teletext_on()
+    if not t:
+        return ""
+    ident = config["identity"]
+    epg = config.get("epg") or {}
+    service = (config.get("callsign") or "LYNX").split()[0][:8]
+    initial = str(t.get("initial") or "100")
+    return (f" --ttx-dir {shlex.quote(str(teletext_pages_dir()))}"
+            f" --ttx-pid {int(t['pid'])} --ttx-kbps {float(t['kbps']):g}"
+            f" --ttx-service {shlex.quote(service)} --pmt-pid {int(ident['pmt_pid'])}"
+            f" --ttx-initial {shlex.quote(initial)}")
+
+
 def carousel_merge(rate: int = 0) -> str:
     """The tsp stage that puts programme 2 into the main stream's null
     packets (TSDuck merge), or "" when it is off. The live programme loses
@@ -1842,7 +1895,7 @@ def build_pipeline(dry: bool = False) -> str:
     car = carousel_on()
     reserve_bps = (min(int(float(car.get("reserve_kbps", 300)) * 1000), rate // 3)
                    if car else 0)
-    pic_rate = rate - reserve_bps
+    pic_rate = rate - reserve_bps - teletext_bps()
     video_bps = int((pic_rate - audio_bps - psi_bps) * share)
     # What the picture can really carry, in encoder bits per second - the
     # rate the hybrid controller models the receiver's buffer draining at.
@@ -2135,7 +2188,7 @@ def build_pipeline(dry: bool = False) -> str:
         parts.append(
             f" | python3 {shlex.quote(str(prio))} --rate {rate} --slack {slack} "
             f"--video-pid {ident['video_pid']} --audio-pid {ident['audio_pid']}{pace}"
-            f"{time_args}")
+            f"{time_args}{teletext_args()}")
 
     # -- pace it ---------------------------------------------------
     # Deliberately above the modulator's figure. It wants its buffer
@@ -3850,6 +3903,102 @@ def api_srt_set(req: SrtRequest):
     return {"success": True}
 
 
+class TeletextRequest(BaseModel):
+    on: bool
+    pid: int = 0x103
+    kbps: int = 50
+    initial: str = "100"
+
+
+def _ttx_pages() -> list:
+    import teletext
+    out = []
+    folder = TTX_DIR if TTX_DIR.is_dir() else TTX_STARTER
+    for f in sorted(folder.glob("*.tti")) if folder.is_dir() else []:
+        try:
+            no, subs = teletext.read_tti(str(f))
+            first = next((r for k, r in sorted(subs[0].rows.items()) if k > 0), b"")
+            title = "".join(chr(c) for c in first if c >= 0x20).strip()
+            out.append({"file": f.name, "page": f"{no:03X}", "subpages": len(subs),
+                        "title": title[:38],
+                        "age_s": int(time.time() - f.stat().st_mtime)})
+        except (OSError, ValueError) as e:
+            out.append({"file": f.name, "page": "?", "error": str(e)})
+    return out
+
+
+@app.get("/api/teletext")
+def api_teletext():
+    t = {**DEFAULT_CONFIG["teletext"], **(config.get("teletext") or {})}
+    why = ""
+    if t["on"] and is_atsc3():
+        why = "Not sent in ATSC 3.0 mode (teletext is DVB)"
+    elif t["on"] and not teletext_on():
+        why = "Needs sound priority (encoder.sound_priority) on"
+    return {**t, "on_air": bool(teletext_on()) and tx_running(), "why_not": why,
+            "folder": str(TTX_DIR), "pages": _ttx_pages()}
+
+
+@app.post("/api/teletext")
+def api_teletext_set(req: TeletextRequest):
+    if not 0x20 <= req.pid <= 0x1FFE:
+        raise HTTPException(400, "the PID is 0x20 to 0x1FFE")
+    ident = config["identity"]
+    taken = {int(ident[k]) for k in ("pmt_pid", "video_pid", "audio_pid")}
+    if req.pid in taken:
+        raise HTTPException(400, f"PID 0x{req.pid:X} is already in use in programme 1")
+    initial = req.initial.strip().upper()
+    if not re.match(r"^[1-8][0-9A-F]{2}$", initial):
+        raise HTTPException(400, "the first page is 100 to 8FF")
+    old = {**DEFAULT_CONFIG["teletext"], **(config.get("teletext") or {})}
+    new = {"on": req.on, "pid": req.pid, "kbps": max(10, min(req.kbps, 400)),
+           "initial": initial}
+    config["teletext"] = new
+    save_config(config)
+    if req.on:
+        teletext_pages_dir()
+    restarted = False
+    if old != new and tx_running() and (old["on"] or new["on"]):
+        start_tx()          # tsprio takes its settings as it starts
+        restarted = True
+    return {"success": True, "restarted": restarted, **api_teletext()}
+
+
+@app.post("/api/teletext/page/{name}")
+async def api_teletext_page(name: str, request: Request):
+    """Put one page on air: the body is a TTI file. It goes into
+    config/teletext/ as NAME.tti, replacing any of that name, and is on air
+    within a couple of seconds, without touching the transmission. How the
+    logbook page arrives (tools/ttx_logbook.py)."""
+    import teletext
+    if not re.match(r"^[A-Za-z0-9_-]{1,40}$", name):
+        raise HTTPException(400, "the name is letters, digits, - and _")
+    body = await request.body()
+    if len(body) > 64 * 1024:
+        raise HTTPException(413, "a page is a few kB at most")
+    teletext_pages_dir()
+    tmp = TTX_DIR / f".{name}.check"
+    tmp.write_bytes(body)
+    try:
+        no, subs = teletext.read_tti(str(tmp))
+    except (OSError, ValueError) as e:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, "not a TTI page: " + str(e).replace(str(tmp), name))
+    os.replace(tmp, TTX_DIR / f"{name}.tti")
+    return {"success": True, "page": f"{no:03X}", "subpages": len(subs)}
+
+
+@app.delete("/api/teletext/page/{name}")
+def api_teletext_page_delete(name: str):
+    if not re.match(r"^[A-Za-z0-9_-]{1,40}$", name):
+        raise HTTPException(400, "the name is letters, digits, - and _")
+    f = TTX_DIR / f"{name}.tti"
+    if not f.exists():
+        raise HTTPException(404, "no such page")
+    f.unlink()
+    return {"success": True}
+
+
 class ChatHideRequest(BaseModel):
     name: str
     hide: bool = True
@@ -4900,6 +5049,54 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x1F4FA; Teletext (press the red button)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-5">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="ttx-on" onchange="saveTtx()">
+                <label class="form-check-label" style="color:#e8eef9" for="ttx-on">Send teletext</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-4">
+                  <label class="small text-muted">Rate (kb/s)</label>
+                  <input type="number" min="10" max="400" step="10" id="ttx-kbps"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">PID</label>
+                  <input type="text" id="ttx-pid" maxlength="6"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">First page</label>
+                  <input type="text" id="ttx-initial" maxlength="3"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <button class="btn btn-outline-light btn-sm" onclick="saveTtx()">Save</button>
+              <span class="small ms-2" id="ttx-status"></span>
+            </div>
+            <div class="col-md-7">
+              <div class="small mb-2" id="ttx-pages">&mdash;</div>
+              <div class="text-muted small">EBU teletext in programme 1, to the DVB standard (EN 300 472): VLC,
+                Enigma2 boxes such as the Zgemma, and TVs with a DVB tuner show it on the teletext key, with
+                the coloured keys jumping between pages. The pages are TTI files (draw them in edit.tf) in
+                <span id="ttx-folder">config/teletext</span> on the ROCK; a changed file is on air within a couple
+                of seconds. Other machines send pages with POST /api/teletext/page/NAME (the logbook:
+                tools/ttx_logbook.py). The rate is taken off the picture while teletext is on: 50 kb/s sends
+                a page about every quarter of a second. Changing these settings restarts the transmission
+                for a moment. Needs sound priority on; not sent in ATSC 3.0.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F552; EPG and time</div>
         <div class="card-body">
           <div class="row g-3">
@@ -5205,6 +5402,46 @@ async function saveSrt(clearPw) {
 
 srtPoll();
 setInterval(srtPoll, 3000);
+
+let ttxSaved = 0;
+async function ttxPoll() {
+  let j;
+  try { j = await (await fetch('/api/teletext')).json(); } catch (e) { return; }
+  const ids = ['ttx-on', 'ttx-kbps', 'ttx-pid', 'ttx-initial'];
+  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && Date.now() - ttxSaved > 4000) {
+    document.getElementById('ttx-on').checked = !!j.on;
+    document.getElementById('ttx-kbps').value = j.kbps || 50;
+    document.getElementById('ttx-pid').value = '0x' + (j.pid || 0x103).toString(16).toUpperCase();
+    document.getElementById('ttx-initial').value = j.initial || '100';
+  }
+  document.getElementById('ttx-folder').textContent = j.folder || 'config/teletext';
+  const st = document.getElementById('ttx-status');
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.why_not) st.innerHTML = '<span style="color:#f87171">' + esc(j.why_not) + '</span>';
+  else if (j.on_air) st.innerHTML = '<span style="color:#4ade80">On air</span>';
+  else st.innerHTML = '<span style="color:#e8a33d">On; goes out with the transmitter</span>';
+  const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  const rows = (j.pages || []).map(p => p.error
+    ? '<div><span style="color:#f87171">' + esc(p.file) + ': ' + esc(p.error) + '</span></div>'
+    : '<div><span style="color:#facc15;font-family:monospace">' + esc(p.page) + '</span> ' + esc(p.title || '') +
+      (p.subpages > 1 ? ' <span class="text-muted">(' + p.subpages + ' subpages)</span>' : '') +
+      ' <span class="text-muted">' + ago(p.age_s) + '</span></div>');
+  document.getElementById('ttx-pages').innerHTML = rows.length ? rows.join('') : '<span class="text-muted">No pages</span>';
+}
+
+async function saveTtx() {
+  ttxSaved = Date.now();
+  const pidText = document.getElementById('ttx-pid').value.trim();
+  await api('POST', '/api/teletext', {on: document.getElementById('ttx-on').checked,
+                                      kbps: parseInt(document.getElementById('ttx-kbps').value) || 50,
+                                      pid: parseInt(pidText, pidText.toLowerCase().startsWith('0x') ? 16 : 10) || 0x103,
+                                      initial: document.getElementById('ttx-initial').value.trim() || '100'});
+  ttxPoll();
+}
+
+ttxPoll();
+setInterval(ttxPoll, 5000);
 
 let epgTyping = false;
 async function epgPoll() {
