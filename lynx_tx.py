@@ -246,7 +246,7 @@ DEFAULT_CONFIG = {
     # from the TTI files in config/teletext/; see teletext.py. kbps is taken
     # off the picture's channel while it is on. DVB only, and needs tsprio
     # (encoder.sound_priority, on by default). Off by default.
-    "teletext": {"on": False, "pid": 0x103, "kbps": 50, "initial": "100"},
+    "teletext": {"on": False, "pid": 0x103, "kbps": 50, "initial": "100", "name": "LynxFax"},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
@@ -1323,7 +1323,7 @@ def teletext_args() -> str:
         return ""
     ident = config["identity"]
     epg = config.get("epg") or {}
-    service = (config.get("callsign") or "LYNX").split()[0][:8]
+    service = (t.get("name") or "LynxFax")[:8]
     initial = str(t.get("initial") or "100")
     return (f" --ttx-dir {shlex.quote(str(teletext_pages_dir()))}"
             f" --ttx-pid {int(t['pid'])} --ttx-kbps {float(t['kbps']):g}"
@@ -3952,7 +3952,7 @@ def api_teletext_set(req: TeletextRequest):
         raise HTTPException(400, "the first page is 100 to 8FF")
     old = {**DEFAULT_CONFIG["teletext"], **(config.get("teletext") or {})}
     new = {"on": req.on, "pid": req.pid, "kbps": max(10, min(req.kbps, 400)),
-           "initial": initial}
+           "initial": initial, "name": old.get("name") or "LynxFax"}
     config["teletext"] = new
     save_config(config)
     if req.on:
@@ -5049,7 +5049,7 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
-        <div class="card-header">&#x1F4FA; Teletext (press the red button)</div>
+        <div class="card-header">&#x1F4FA; LynxFax teletext (press the red button)</div>
         <div class="card-body">
           <div class="row g-3">
             <div class="col-md-5">

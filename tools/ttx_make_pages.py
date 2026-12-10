@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes Lynx-Tx's starter teletext pages (teletext/P100.tti, P300.tti).
+"""Writes Lynx-Tx's starter LynxFax (teletext) pages (teletext/P100.tti, P300.tti).
 
 Edit the text here and run it again, or draw pages in edit.tf and save
 them as TTI into config/teletext/ on the ROCK. Control codes:
@@ -41,9 +41,9 @@ LINKS = [0x200, 0x300, 0x100, 0x100, 0x100, 0x8FF]
 
 
 def index():
-    rows = banner("GB3OO  DIGITAL TV", "Paddlesworth, Folkestone      JO01NC")
+    rows = banner("LynxFax", "The GB3OO pages")
     rows.update({
-        6: YELLOW + " Welcome to GB3OO teletext",
+        6: YELLOW + " Welcome to LynxFax on GB3OO",
         8: WHITE + " The repeater's own pages, sent in the",
         9: WHITE + " same signal as the pictures.",
         11: CYAN + " INDEX",
@@ -72,7 +72,7 @@ def watch():
         18: YELLOW + " On line",
         19: WHITE + " Live on the BATC streamer.",
         21: RULE,
-        22: WHITE + " This page: teletext on GB3OO.",
+        22: WHITE + " LynxFax: teletext on GB3OO.",
         24: FASTEXT,
     })
     return rows

@@ -56,7 +56,7 @@ ap.add_argument("--ttx-dir", default="",
                 help="teletext: folder of TTI pages (see teletext.py); empty for none")
 ap.add_argument("--ttx-pid", type=lambda v: int(v, 0), default=0x103)
 ap.add_argument("--ttx-kbps", type=float, default=50.0, help="teletext rate, kb/s")
-ap.add_argument("--ttx-service", default="GB3OO", help="name in the teletext header")
+ap.add_argument("--ttx-service", default="LynxFax", help="name in the teletext header")
 ap.add_argument("--ttx-lang", default="eng", help="teletext language (ISO 639)")
 ap.add_argument("--ttx-initial", default="100", help="the page a receiver opens on")
 ap.add_argument("--pmt-pid", type=lambda v: int(v, 0), default=0x100,

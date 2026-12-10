@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lynx-Tx teletext: EBU teletext pages carried in DVB (ETSI EN 300 472).
+"""LynxFax, Lynx-Tx's teletext: EBU teletext pages in DVB (ETSI EN 300 472).
 
 Pages are TTI files (the MRG format used by vbit2, Teefax and edit.tf) in
 one folder. Every page is sent in turn, a header first (with the clock),
@@ -194,7 +194,8 @@ def write_tti(path, page_no, rows, links=None, description="", subcode=0):
 
 # -- lines ---------------------------------------------------------------------
 
-HEADER_TEMPLATE = "\x07{service} \x06{page}\x07{date}\x03{time}"
+# " LynxFax 100 Thu 10 Dec 12:34/56", as CEEFAX and ORACLE did it.
+HEADER_TEMPLATE = "\x07{service}\x03{page}\x07{date}{time}"
 
 
 def header_line(page_no, subcode, erase, text):
@@ -242,7 +243,7 @@ class Teletext:
 
     LINES_PER_PACKET = 3
 
-    def __init__(self, folder, pid=0x103, kbps=50, service="GB3OO",
+    def __init__(self, folder, pid=0x103, kbps=50, service="LynxFax",
                  tz="Europe/London", rescan_s=2.0, log=None):
         self.folder = folder
         self.pid = pid
