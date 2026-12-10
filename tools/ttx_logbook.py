@@ -131,17 +131,23 @@ def adif_records(text):
     return recs
 
 
-def qrz_count(key):
-    """How many QSOs the logbook holds now (ACTION=STATUS), or None."""
+def qrz_status(key):
+    """(QSOs the logbook holds now, its callsign), from ACTION=STATUS;
+    None for either it does not give."""
     body = urllib.parse.urlencode({"KEY": key, "ACTION": "STATUS"}).encode()
     req = urllib.request.Request(QRZ_API, data=body, headers={"User-Agent": QRZ_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             raw = urllib.parse.unquote_plus(r.read().decode("utf-8", "replace"))
     except Exception:
-        return None
-    m = re.search(r"(?:^|[&\s])COUNT=(\d+)", raw)
-    return int(m.group(1)) if m else None
+        return None, None
+    m = re.search(r"(?:^|[&\s=])COUNT=(\d+)", raw)
+    c = re.search(r"(?:^|[&\s=])CALLSIGN=([A-Za-z0-9/]+)", raw)
+    return (int(m.group(1)) if m else None), (c.group(1).upper() if c else None)
+
+
+def qrz_count(key):
+    return qrz_status(key)[0]
 
 
 def qrz_request(key, option):
@@ -175,13 +181,23 @@ def qrz_fetch(a):
     except (OSError, ValueError):
         state = {}
     qsos = state.get("qsos", {})
-    if state.get("v") != 2:                      # kept fields changed (name, grid)
-        state["full"], state["v"] = 0, 2
+    if state.get("v") != 3:                      # kept fields changed (book's callsign)
+        state["full"], state["v"] = 0, 3
     if time.time() - state.get("full", 0) > FULL_EVERY_S:
         qsos, state["full"] = {}, time.time()
+    # The key decides the logbook, not the callsign on the card: a key
+    # from another repeater's book put GB3JT's log on GB3OO (10 Dec 2026).
+    n, book = qrz_status(key)
+    want = a.station.upper()
+    if book and want and book != want:
+        raise SystemExit(f"this key opens {book}'s logbook, not {want}'s: "
+                         f"use {want}'s own key (QRZ, Logbook, Settings)")
     qsos = _fetch_after(key, qsos)
+    seen = {str(r.get("station_callsign", "")).upper() for r in qsos.values()} - {""}
+    if not book and want and seen and want not in seen:
+        raise SystemExit(f"this key opens {'/'.join(sorted(seen))}'s logbook, not {want}'s: "
+                         f"use {want}'s own key (QRZ, Logbook, Settings)")
     # Deleted QSOs: QRZ's count is below what is kept, so start again.
-    n = qrz_count(key)
     if n is not None and n != len(qsos):
         qsos, state["full"] = _fetch_after(key, {}), time.time()
     state["qsos"] = qsos
@@ -200,7 +216,7 @@ def _fetch_after(key, qsos):
             if lid and lid.isdigit():
                 qsos[lid] = {k: r.get(k, "") for k in
                              ("call", "qso_date", "time_on", "name", "gridsquare", "country",
-                              "band", "mode")}
+                              "band", "mode", "station_callsign")}
         ids = [int(r["app_qrzlog_logid"]) for r in got
                if r.get("app_qrzlog_logid", "").isdigit()]
         if len(got) < QRZ_PAGE or not ids or max(ids) <= after:
