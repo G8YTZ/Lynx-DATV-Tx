@@ -3982,7 +3982,11 @@ class LogbookRequest(BaseModel):
 @app.get("/api/ttx-logbook")
 def api_ttx_logbook():
     s = ttx_logbook_settings()
-    return {**s, "key_set": QRZ_KEY_PATH.exists(),
+    try:
+        key = QRZ_KEY_PATH.read_text().strip()
+    except OSError:
+        key = ""
+    return {**s, "key_set": bool(key), "key": key,
             "last": LOGBOOK["when"], "ago_s": int(time.time() - LOGBOOK["when"]) if LOGBOOK["when"] else None,
             "ok": LOGBOOK["ok"], "message": LOGBOOK["message"]}
 
@@ -5318,19 +5322,19 @@ PAGE = """<!DOCTYPE html>
               <div class="row g-2 mb-2">
                 <div class="col-8">
                   <label class="small text-muted">Website</label>
-                  <input type="text" id="ws-site" placeholder="https://gb3jt.co.uk"
+                  <input type="text" id="ws-site" style="color:#fff" placeholder="https://gb3jt.co.uk"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-4">
                   <label class="small text-muted">Every (min)</label>
-                  <input type="number" min="2" max="120" id="ws-every"
+                  <input type="number" min="2" max="120" id="ws-every" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
               <label class="small text-muted">Pages: teletext page, website page, title (one a line)</label>
               <textarea id="ws-map" rows="6" placeholder="110 6 About GB3JT&#10;500 1805 Technical"
                         class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
-                        style="font-family:monospace"></textarea>
+                        style="font-family:monospace;color:#fff"></textarea>
               <div class="form-check mb-2">
                 <input class="form-check-input" type="checkbox" id="ws-index">
                 <label class="form-check-label small" style="color:#e8eef9" for="ws-index">Write the index (page 100) from these</label>
@@ -5370,18 +5374,22 @@ PAGE = """<!DOCTYPE html>
               <div class="row g-2 mb-2">
                 <div class="col-4">
                   <label class="small text-muted">Logbook callsign</label>
-                  <input type="text" id="lb-station" maxlength="12" placeholder="GB3JT"
+                  <input type="text" id="lb-station" maxlength="12" placeholder="GB3JT" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase">
                 </div>
                 <div class="col-3">
                   <label class="small text-muted">Every (min)</label>
-                  <input type="number" min="2" max="60" id="lb-every"
+                  <input type="number" min="2" max="60" id="lb-every" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-5">
                   <label class="small text-muted">QRZ logbook API key</label>
-                  <input type="password" id="lb-key" autocomplete="off"
-                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                  <div class="input-group input-group-sm">
+                    <input type="password" id="lb-key" autocomplete="off" style="color:#fff"
+                           class="form-control form-control-sm bg-dark border-secondary">
+                    <button class="btn btn-outline-secondary" type="button" title="Show or hide the key"
+                            onclick="const k = document.getElementById('lb-key'); k.type = k.type === 'password' ? 'text' : 'password'">&#x1F441;</button>
+                  </div>
                 </div>
               </div>
               <button class="btn btn-outline-light btn-sm" onclick="saveLogbook()">Save</button>
@@ -5394,8 +5402,8 @@ PAGE = """<!DOCTYPE html>
                 as fresh as QRZ's own logbook page: every few minutes Lynx-Tx asks QRZ only for the QSOs
                 logged since it last looked, and changes the page only when there is something new. The API
                 key is under Logbook, Settings on QRZ.com (the repeater's logbook, not your own). It is kept
-                on the ROCK in config/qrz_logbook_key, readable by this user only, and is never shown here
-                again or sent anywhere but QRZ.</div>
+                on the ROCK in config/qrz_logbook_key, readable by this user only, is hidden here unless you
+                press the eye, and is sent nowhere but QRZ.</div>
             </div>
           </div>
         </div>
@@ -5752,17 +5760,18 @@ async function saveTtx() {
 ttxPoll();
 setInterval(ttxPoll, 5000);
 
-let lbSaved = 0;
+let lbSaved = 0, lbTyped = false;
 async function logbookPoll() {
   let j;
   try { j = await (await fetch('/api/ttx-logbook')).json(); } catch (e) { return; }
   const ids = ['lb-on', 'lb-station', 'lb-every', 'lb-key'];
   const busy = ids.some(id => document.activeElement === document.getElementById(id));
-  if (!busy && Date.now() - lbSaved > 4000) {
+  if (!busy && Date.now() - lbSaved > 4000 && !lbTyped) {
     document.getElementById('lb-on').checked = !!j.on;
     document.getElementById('lb-station').value = j.station || '';
     document.getElementById('lb-every').value = j.every_min || 5;
-    document.getElementById('lb-key').placeholder = j.key_set ? 'Set (type to replace)' : 'Not set';
+    document.getElementById('lb-key').value = j.key || '';
+    document.getElementById('lb-key').placeholder = 'Not set';
   }
   const st = document.getElementById('lb-status');
   const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
@@ -5780,7 +5789,7 @@ async function saveLogbook(extra) {
     station: document.getElementById('lb-station').value.trim(),
     every_min: parseInt(document.getElementById('lb-every').value) || 5,
     key: key.value.trim()}, extra || {}));
-  if (r && r.success) key.value = '';
+  if (r && r.success) lbTyped = false;
   setTimeout(logbookPoll, 1500);
 }
 
@@ -5791,6 +5800,8 @@ async function forgetLogbookKey() {
   saveLogbook({forget_key: true});
 }
 
+['lb-on', 'lb-station', 'lb-every', 'lb-key'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => { lbTyped = true; }));
 logbookPoll();
 setInterval(logbookPoll, 10000);
 
