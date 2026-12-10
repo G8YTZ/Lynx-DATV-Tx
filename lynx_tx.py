@@ -73,6 +73,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import ipaddress
 import math
@@ -247,6 +248,9 @@ DEFAULT_CONFIG = {
     # off the picture's channel while it is on. DVB only, and needs tsprio
     # (encoder.sound_priority, on by default). Off by default.
     "teletext": {"on": False, "pid": 0x103, "kbps": 50, "initial": "100", "name": "LynxFax"},
+    # Page 200 from the repeater's QRZ logbook (tools/ttx_logbook.py --qrz);
+    # the API key is kept apart, in config/qrz_logbook_key, never in here.
+    "ttx_logbook": {"on": False, "station": "", "every_min": 5},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
@@ -254,6 +258,7 @@ CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # answer leaves the guide as it was, never blank.
 EPG_XML = APP_DIR / "config" / "epg_events.xml"
 TTX_DIR = APP_DIR / "config" / "teletext"      # the pages on air
+QRZ_KEY_PATH = APP_DIR / "config" / "qrz_logbook_key"
 TTX_STARTER = APP_DIR / "teletext"             # the starter pages, in the repo
 # Programme 2's now and next: the carousel writes it at each new still
 # (carousel.py --epg). eitinject reads every config/epg_*.xml.
@@ -3927,6 +3932,96 @@ def _ttx_pages() -> list:
     return out
 
 
+# -- LynxFax page 200 from QRZ -------------------------------------------------
+
+LOGBOOK = {"when": 0.0, "ok": None, "message": ""}
+LOGBOOK_WAKE = threading.Event()
+
+
+def ttx_logbook_settings() -> dict:
+    return {**DEFAULT_CONFIG["ttx_logbook"], **(config.get("ttx_logbook") or {})}
+
+
+def logbook_watch():
+    """Every few minutes, page 200 from the repeater's QRZ logbook: QRZ is
+    asked only for QSOs logged since the last look, and the page is sent to
+    this Lynx-Tx only when it has changed (tools/ttx_logbook.py --qrz)."""
+    script = APP_DIR / "tools" / "ttx_logbook.py"
+    while True:
+        s = ttx_logbook_settings()
+        wait = max(2, int(s.get("every_min") or 5)) * 60
+        if s.get("on") and s.get("station") and QRZ_KEY_PATH.exists():
+            try:
+                r = subprocess.run(
+                    [sys.executable, str(script), "--qrz", "--station", s["station"],
+                     "--post", "http://127.0.0.1:8080"],
+                    capture_output=True, text=True, timeout=180, cwd=str(APP_DIR))
+                out = (r.stdout.strip().splitlines() or [""])[-1]
+                err = (r.stderr.strip().splitlines() or [""])[-1]
+                LOGBOOK.update(when=time.time(), ok=r.returncode == 0,
+                               message=out if r.returncode == 0 else (err or out))
+            except Exception as e:
+                LOGBOOK.update(when=time.time(), ok=False, message=str(e))
+            if not LOGBOOK["ok"]:
+                print(f"[logbook] {LOGBOOK['message']}")
+        LOGBOOK_WAKE.wait(wait)
+        LOGBOOK_WAKE.clear()
+
+
+class LogbookRequest(BaseModel):
+    on: bool
+    station: str = ""
+    every_min: int = 5
+    key: str = ""               # empty: keep the key already set
+    forget_key: bool = False
+
+
+@app.get("/api/ttx-logbook")
+def api_ttx_logbook():
+    s = ttx_logbook_settings()
+    return {**s, "key_set": QRZ_KEY_PATH.exists(),
+            "last": LOGBOOK["when"], "ago_s": int(time.time() - LOGBOOK["when"]) if LOGBOOK["when"] else None,
+            "ok": LOGBOOK["ok"], "message": LOGBOOK["message"]}
+
+
+@app.post("/api/ttx-logbook")
+def api_ttx_logbook_set(req: LogbookRequest):
+    station = req.station.strip().upper()
+    if station and not re.match(r"^[A-Z0-9/]{3,12}$", station):
+        raise HTTPException(400, "the callsign is letters, digits and / only")
+    key = req.key.strip()
+    if key and not re.match(r"^[A-Za-z0-9-]{8,64}$", key):
+        raise HTTPException(400, "that does not look like a QRZ logbook API key")
+    if req.on and not station:
+        raise HTTPException(400, "give the repeater's callsign (the QRZ logbook's)")
+    QRZ_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if req.forget_key:
+        QRZ_KEY_PATH.unlink(missing_ok=True)
+        (APP_DIR / "config" / "qrz_logbook.json").unlink(missing_ok=True)
+    if key:
+        tmp = QRZ_KEY_PATH.with_suffix(".tmp")
+        tmp.write_text(key + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, QRZ_KEY_PATH)
+        (APP_DIR / "config" / "qrz_logbook.json").unlink(missing_ok=True)   # a fresh start
+    if req.on and not QRZ_KEY_PATH.exists():
+        raise HTTPException(400, "enter the logbook's API key first")
+    old = ttx_logbook_settings()
+    if station != old.get("station"):
+        (APP_DIR / "config" / "qrz_logbook.json").unlink(missing_ok=True)
+    config["ttx_logbook"] = {"on": req.on, "station": station,
+                             "every_min": max(2, min(req.every_min, 60))}
+    save_config(config)
+    LOGBOOK_WAKE.set()          # look now
+    return {"success": True, **api_ttx_logbook()}
+
+
+@app.post("/api/ttx-logbook/now")
+def api_ttx_logbook_now():
+    LOGBOOK_WAKE.set()
+    return {"success": True}
+
+
 @app.get("/api/teletext")
 def api_teletext():
     t = {**DEFAULT_CONFIG["teletext"], **(config.get("teletext") or {})}
@@ -5097,6 +5192,53 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x1F4D2; LynxFax logbook (page 200 from QRZ)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-5">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="lb-on" onchange="saveLogbook()">
+                <label class="form-check-label" style="color:#e8eef9" for="lb-on">Keep page 200 up to date</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-4">
+                  <label class="small text-muted">Logbook callsign</label>
+                  <input type="text" id="lb-station" maxlength="12" placeholder="GB3JT"
+                         class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase">
+                </div>
+                <div class="col-3">
+                  <label class="small text-muted">Every (min)</label>
+                  <input type="number" min="2" max="60" id="lb-every"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-5">
+                  <label class="small text-muted">QRZ logbook API key</label>
+                  <input type="password" id="lb-key" autocomplete="off"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <button class="btn btn-outline-light btn-sm" onclick="saveLogbook()">Save</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="logbookNow()">Look now</button>
+              <button class="btn btn-outline-danger btn-sm ms-1" onclick="forgetLogbookKey()">Forget key</button>
+              <div class="small mt-2" id="lb-status"></div>
+            </div>
+            <div class="col-md-7">
+              <div class="text-muted small">Page 200 shows the latest stations in this repeater's QRZ logbook,
+                as fresh as QRZ's own logbook page: every few minutes Lynx-Tx asks QRZ only for the QSOs
+                logged since it last looked, and changes the page only when there is something new. The API
+                key is under Logbook, Settings on QRZ.com (the repeater's logbook, not your own). It is kept
+                on the ROCK in config/qrz_logbook_key, readable by this user only, and is never shown here
+                again or sent anywhere but QRZ.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F552; EPG and time</div>
         <div class="card-body">
           <div class="row g-3">
@@ -5442,6 +5584,48 @@ async function saveTtx() {
 
 ttxPoll();
 setInterval(ttxPoll, 5000);
+
+let lbSaved = 0;
+async function logbookPoll() {
+  let j;
+  try { j = await (await fetch('/api/ttx-logbook')).json(); } catch (e) { return; }
+  const ids = ['lb-on', 'lb-station', 'lb-every', 'lb-key'];
+  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && Date.now() - lbSaved > 4000) {
+    document.getElementById('lb-on').checked = !!j.on;
+    document.getElementById('lb-station').value = j.station || '';
+    document.getElementById('lb-every').value = j.every_min || 5;
+    document.getElementById('lb-key').placeholder = j.key_set ? 'Set (type to replace)' : 'Not set';
+  }
+  const st = document.getElementById('lb-status');
+  const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.ago_s === null) st.innerHTML = '<span style="color:#e8a33d">Waiting for the first look</span>';
+  else st.innerHTML = '<span style="color:' + (j.ok ? '#4ade80' : '#f87171') + '">' + esc(j.message || '') +
+    '</span> <span class="text-muted">' + ago(j.ago_s) + '</span>';
+}
+
+async function saveLogbook(extra) {
+  lbSaved = Date.now();
+  const key = document.getElementById('lb-key');
+  const r = await api('POST', '/api/ttx-logbook', Object.assign({
+    on: document.getElementById('lb-on').checked,
+    station: document.getElementById('lb-station').value.trim(),
+    every_min: parseInt(document.getElementById('lb-every').value) || 5,
+    key: key.value.trim()}, extra || {}));
+  if (r && r.success) key.value = '';
+  setTimeout(logbookPoll, 1500);
+}
+
+async function logbookNow() { await api('POST', '/api/ttx-logbook/now', {}); setTimeout(logbookPoll, 3000); }
+async function forgetLogbookKey() {
+  if (!confirm('Forget the QRZ logbook key on this ROCK?')) return;
+  document.getElementById('lb-on').checked = false;
+  saveLogbook({forget_key: true});
+}
+
+logbookPoll();
+setInterval(logbookPoll, 10000);
 
 let epgTyping = false;
 async function epgPoll() {
@@ -6651,6 +6835,7 @@ if __name__ == "__main__":
     threading.Thread(target=pa_watch, daemon=True).start()
     threading.Thread(target=drive_loop, daemon=True).start()
     threading.Thread(target=epg_watch, daemon=True).start()
+    threading.Thread(target=logbook_watch, daemon=True).start()
     threading.Thread(target=media_guide_watch, daemon=True).start()
     feed = lambda: "tx" if tx_running() else ("dry" if dry_running() else "")
     sid = lambda: config["identity"]["service_id"]

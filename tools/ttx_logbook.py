@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""Teletext page 200: the latest stations in the GB3OO logbook.
+"""Teletext page 200: the latest stations in a repeater's logbook.
+
+From QRZ (--qrz), as fresh as QRZ's own logbook page: run every 5 minutes
+on the repeater's ROCK, it asks QRZ only for the QSOs logged since its last
+look, keeps them in a small file, and sends the page to Lynx-Tx only when it
+has changed. The logbook's API key (QRZ, Logbook, Settings) goes in
+config/qrz_logbook_key, or QRZ_LOGBOOK_KEY; never in the repo.
+
+    */5 * * * *  cd ~/lynx-tx && python3 tools/ttx_logbook.py --qrz --station GB3JT \
+                 --post http://127.0.0.1:8080 >> /tmp/ttx_logbook.log 2>&1
+
+Or from the GB3OO logbook database on Lewiston:
 
 Runs where the logbook lives (the Lewiston NAS, after run_all.py), reads
 the newest QSOs from MariaDB, makes the page, and sends it to each
@@ -18,8 +29,13 @@ qso_date, time_on, country (or dxcc_country, name).
 """
 import argparse
 import datetime
+import html
+import json
 import os
+import re
 import sys
+import time
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -76,6 +92,82 @@ def fetch(a):
     return rows, totals["n"], totals["s"]
 
 
+# -- QRZ ----------------------------------------------------------------------
+
+QRZ_API = "https://logbook.qrz.com/api"
+QRZ_AGENT = "LynxFax/1.0 (G8YTZ)"          # QRZ asks programs to say who they are
+QRZ_PAGE = 250                             # QSOs a request
+FULL_EVERY_S = 24 * 3600                   # a whole fresh copy once a day (edits, deletions)
+
+
+def adif_records(text):
+    """ADIF to [{field: value}], field names lower case."""
+    recs, cur = [], {}
+    for m in re.finditer(r"<([A-Za-z0-9_]+)(?::(\d+)(?::[A-Za-z])?)?>", text):
+        name = m.group(1).lower()
+        if name == "eor":
+            if cur:
+                recs.append(cur)
+            cur = {}
+        elif name == "eoh":
+            cur = {}
+        elif m.group(2):
+            n = int(m.group(2))
+            cur[name] = text[m.end():m.end() + n]
+    return recs
+
+
+def qrz_request(key, option):
+    body = urllib.parse.urlencode({"KEY": key, "ACTION": "FETCH", "OPTION": option}).encode()
+    req = urllib.request.Request(QRZ_API, data=body, headers={"User-Agent": QRZ_AGENT})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read().decode("utf-8", "replace")
+    # name=value pairs; the ADIF inside is HTML-escaped, so split only where
+    # the next upper-case NAME= starts.
+    fields = {}
+    for part in re.split(r"&(?=[A-Z_]+=)", raw):
+        k, _, v = part.partition("=")
+        fields[k] = v
+    result = fields.get("RESULT", "")
+    if result != "OK":
+        reason = urllib.parse.unquote_plus(fields.get("REASON", raw[:200]))
+        if fields.get("COUNT", "") == "0" or "no log entries" in reason.lower():
+            return []
+        raise RuntimeError(f"QRZ: {result} {reason}")
+    return adif_records(html.unescape(urllib.parse.unquote_plus(fields.get("ADIF", ""))))
+
+
+def qrz_fetch(a):
+    key = os.environ.get("QRZ_LOGBOOK_KEY", "").strip()
+    if not key and os.path.exists(a.key_file):
+        key = open(a.key_file).read().strip()
+    if not key:
+        raise SystemExit(f"no QRZ logbook key: put it in {a.key_file} or QRZ_LOGBOOK_KEY")
+    try:
+        state = json.load(open(a.state))
+    except (OSError, ValueError):
+        state = {}
+    qsos = state.get("qsos", {})
+    if time.time() - state.get("full", 0) > FULL_EVERY_S:
+        qsos, state["full"] = {}, time.time()
+    after = max((int(k) for k in qsos), default=0)
+    for _ in range(200):                         # 50,000 QSOs at most
+        got = qrz_request(key, f"MAX:{QRZ_PAGE},AFTERLOGID:{after}")
+        for r in got:
+            lid = r.get("app_qrzlog_logid")
+            if lid and lid.isdigit():
+                qsos[lid] = {k: r.get(k, "") for k in
+                             ("call", "qso_date", "time_on", "country", "band", "mode")}
+        ids = [int(r["app_qrzlog_logid"]) for r in got
+               if r.get("app_qrzlog_logid", "").isdigit()]
+        if len(got) < QRZ_PAGE or not ids or max(ids) <= after:
+            break
+        after = max(ids)
+    state["qsos"] = qsos
+    rows = sorted(qsos.values(), key=lambda r: (r["qso_date"], r["time_on"]), reverse=True)
+    return rows, len(rows), len({r["call"].upper() for r in rows}), state
+
+
 def demo():
     today = datetime.date.today()
     calls = [("G4XAT", "England"), ("ON4VVV", "Belgium"), ("F4ABC", "France"),
@@ -86,8 +178,8 @@ def demo():
     return rows, 400, 120
 
 
-def page(rows, total, stations):
-    p = {1: BLUE + NEWBG + YELLOW + DOUBLE + " LOGBOOK",
+def page(rows, total, stations, footer=" Full log: gb3oo.co.uk/logbook", station="GB3OO"):
+    p = {1: BLUE + NEWBG + YELLOW + DOUBLE + f" {station.upper()} LOGBOOK"[:30],
          3: BLUE + NEWBG + WHITE + f" {total} contacts, {stations} stations",
          4: RULE,
          5: CYAN + "Date   UTC   Callsign   Country"}
@@ -98,7 +190,7 @@ def page(rows, total, stations):
         p[6 + i] = (WHITE + f"{as_date(pick(r, 'qso_date', 'date')):<6} "
                     + f"{as_time(pick(r, 'time_on', 'time')):<4} "
                     + YELLOW + f"{call:<10}" + GREEN + country)
-    p[22] = WHITE + " Full log: gb3oo.co.uk/logbook"
+    p[22] = WHITE + footer[:39]
     p[24] = FASTEXT
     return p
 
@@ -109,16 +201,51 @@ def main():
     ap.add_argument("--db-user", default="gb3oo_user")
     ap.add_argument("--db-name", default="gb3oo_logbook")
     ap.add_argument("--table", default="qsos")
-    ap.add_argument("--out", default="P200.tti", help="where to write the page")
+    ap.add_argument("--out", help="where to write the page (P200.tti; with --qrz, beside --state)")
     ap.add_argument("--post", action="append", default=[],
                     help="a Lynx-Tx to send it to, http://host:8080 (more than one is fine)")
     ap.add_argument("--demo", action="store_true", help="made-up rows, no database")
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config")
+    ap.add_argument("--qrz", action="store_true", help="from the QRZ logbook, not the database")
+    ap.add_argument("--station", default="GB3OO", help="whose logbook (for the page)")
+    ap.add_argument("--key-file", default=os.path.join(here, "qrz_logbook_key"))
+    ap.add_argument("--state", default=os.path.join(here, "qrz_logbook.json"),
+                    help="the QSOs seen so far, and the page last sent")
     a = ap.parse_args()
 
-    rows, total, stations = demo() if a.demo else fetch(a)
-    teletext.write_tti(a.out, 0x200, page(rows, total, stations), LINKS, "GB3OO logbook")
-    print(f"wrote {a.out}: {len(rows[:ROWS])} stations")
+    state = None
+    footer = " Full log: gb3oo.co.uk/logbook"
+    if a.demo:
+        rows, total, stations = demo()
+    elif a.qrz:
+        rows, total, stations, state = qrz_fetch(a)
+        footer = f" Full log: logbook.qrz.com/lbstat/{a.station.upper()}/"
+        if len(footer) > 39:
+            footer = f" Full log: QRZ.com, {a.station.upper()}"
+    else:
+        rows, total, stations = fetch(a)
+    if not a.out:
+        a.out = os.path.join(os.path.dirname(a.state), "qrz_P200.tti") if a.qrz else "P200.tti"
+    teletext.write_tti(a.out, 0x200, page(rows, total, stations, footer, a.station), LINKS,
+                       f"{a.station} logbook")
     body = open(a.out, "rb").read()
+    text = body.decode("latin-1")
+
+    def save(sent):
+        if state is None:
+            return
+        if sent:
+            state["sent"] = text
+        tmp = a.state + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(state, f)
+        os.replace(tmp, a.state)
+
+    if state is not None and a.post and state.get("sent") == text:
+        save(False)
+        print(f"{time.strftime('%H:%M')} {total} QSOs, no change")
+        return
+    print(f"wrote {a.out}: {len(rows[:ROWS])} stations")
     failed = 0
     for url in a.post:
         try:
@@ -130,6 +257,7 @@ def main():
         except Exception as e:                    # one ROCK off must not stop the rest
             print(f"{url}: {e}", file=sys.stderr)
             failed += 1
+    save(not failed)
     sys.exit(1 if failed else 0)
 
 
