@@ -339,13 +339,15 @@ class Teletext:
         # at once. Without it, each page was closed only by the next page's
         # header, and libzvbi (VLC, ffmpeg) lost every other page: 100, 300,
         # 600 and 800 decoded, 200, 500 and 700 never (10 Dec 2026).
-        lines.append(self.idle_line())
+        lines.append(self.idle_line(page_no))
         return lines
 
-    def idle_line(self):
+    def idle_line(self, shown=0x100):
         """A header for page 8FF (never shown): between pages, and in place
-        of them when there are none, so receivers still see the clock."""
-        return header_line(0x8FF, 0x3F7F, False, self.header_text(0x8FF))
+        of them when there are none, so receivers still see the clock. Its
+        text names the page just sent, so a rolling header reads 100, 200,
+        300... as Ceefax's did, never 8FF (10 Dec 2026)."""
+        return header_line(0x8FF, 0x3F7F, False, self.header_text(shown))
 
     def next_line(self):
         if not self.queue:
