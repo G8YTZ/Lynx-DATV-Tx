@@ -97,7 +97,7 @@ def fetch(a):
 QRZ_API = "https://logbook.qrz.com/api"
 QRZ_AGENT = "LynxFax/1.0 (G8YTZ)"          # QRZ asks programs to say who they are
 QRZ_PAGE = 250                             # QSOs a request
-FULL_EVERY_S = 24 * 3600                   # a whole fresh copy once a day (edits, deletions)
+FULL_EVERY_S = 3600                        # a whole fresh copy each hour (edits)
 
 
 def adif_records(text):
@@ -115,6 +115,19 @@ def adif_records(text):
             n = int(m.group(2))
             cur[name] = text[m.end():m.end() + n]
     return recs
+
+
+def qrz_count(key):
+    """How many QSOs the logbook holds now (ACTION=STATUS), or None."""
+    body = urllib.parse.urlencode({"KEY": key, "ACTION": "STATUS"}).encode()
+    req = urllib.request.Request(QRZ_API, data=body, headers={"User-Agent": QRZ_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = urllib.parse.unquote_plus(r.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+    m = re.search(r"(?:^|[&\s])COUNT=(\d+)", raw)
+    return int(m.group(1)) if m else None
 
 
 def qrz_request(key, option):
@@ -150,6 +163,19 @@ def qrz_fetch(a):
     qsos = state.get("qsos", {})
     if time.time() - state.get("full", 0) > FULL_EVERY_S:
         qsos, state["full"] = {}, time.time()
+    qsos = _fetch_after(key, qsos)
+    # Deleted QSOs: QRZ's count is below what is kept, so start again.
+    n = qrz_count(key)
+    if n is not None and n != len(qsos):
+        qsos, state["full"] = _fetch_after(key, {}), time.time()
+    state["qsos"] = qsos
+    rows = sorted(qsos.values(), key=lambda r: (r["qso_date"], r["time_on"]), reverse=True)
+    return rows, len(rows), len({r["call"].upper() for r in rows}), state
+
+
+def _fetch_after(key, qsos):
+    """Adds the QSOs logged after the newest one kept."""
+    qsos = dict(qsos)
     after = max((int(k) for k in qsos), default=0)
     for _ in range(200):                         # 50,000 QSOs at most
         got = qrz_request(key, f"MAX:{QRZ_PAGE},AFTERLOGID:{after}")
@@ -163,9 +189,7 @@ def qrz_fetch(a):
         if len(got) < QRZ_PAGE or not ids or max(ids) <= after:
             break
         after = max(ids)
-    state["qsos"] = qsos
-    rows = sorted(qsos.values(), key=lambda r: (r["qso_date"], r["time_on"]), reverse=True)
-    return rows, len(rows), len({r["call"].upper() for r in rows}), state
+    return qsos
 
 
 def demo():
