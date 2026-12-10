@@ -70,7 +70,10 @@ def as_date(v):
 
 
 def first_name(v):
-    return (str(v or "").strip().split() or [""])[0].capitalize()
+    n = (str(v or "").strip().split() or [""])[0]
+    if n.isupper() or n.islower():               # JUSTIN, justin: Justin; Pierre-Antoine as it is
+        n = n.title()
+    return n
 
 
 def grid(v):
@@ -222,15 +225,15 @@ def page(rows, total, stations, footer=" Full log: gb3oo.co.uk/logbook", station
     p = {1: BLUE + NEWBG + YELLOW + DOUBLE + f" {station.upper()} LOGBOOK"[:30],
          3: BLUE + NEWBG + WHITE + f" {total} contacts, {stations} stations",
          4: RULE,
-         5: CYAN + "Date  UTC  Name       Call    Grid"}
+         5: CYAN + "Date  UTC  Name          Call   Grid"}
     p[2] = p[1]
-    # 10/12 0737 Justin     G8YTZ  JO01aj  (calls are 6 at most, Justin)
+    # 10/12 0737 Christopher  G8YTZ  JO01aj: the colour codes are the gaps (39 columns)
     for i, r in enumerate(rows[:ROWS]):
         call = str(pick(r, "call", "callsign") or "")[:6]
-        name = first_name(pick(r, "name", "first_name"))[:10]
+        name = first_name(pick(r, "name", "first_name"))[:13]
         p[6 + i] = (WHITE + f"{as_date(pick(r, 'qso_date', 'date')):<5} "
                     + f"{as_time(pick(r, 'time_on', 'time')):<4}"
-                    + CYAN + f"{name:<10}" + YELLOW + f"{call:<7}"
+                    + CYAN + f"{name:<13}" + YELLOW + f"{call:<6}"
                     + GREEN + grid(pick(r, "gridsquare", "grid", "locator")))
     p[22] = WHITE + footer[:39]
     p[24] = FASTEXT
