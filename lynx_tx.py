@@ -5424,7 +5424,7 @@ async function ttxPoll() {
   const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
   const rows = (j.pages || []).map(p => p.error
     ? '<div><span style="color:#f87171">' + esc(p.file) + ': ' + esc(p.error) + '</span></div>'
-    : '<div><span style="color:#facc15;font-family:monospace">' + esc(p.page) + '</span> ' + esc(p.title || '') +
+    : '<div><span style="color:#facc15;font-family:monospace">' + esc(p.page) + '</span> <span style="color:#e8eef9">' + esc(p.title || '') + '</span>' +
       (p.subpages > 1 ? ' <span class="text-muted">(' + p.subpages + ' subpages)</span>' : '') +
       ' <span class="text-muted">' + ago(p.age_s) + '</span></div>');
   document.getElementById('ttx-pages').innerHTML = rows.length ? rows.join('') : '<span class="text-muted">No pages</span>';
