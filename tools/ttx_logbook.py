@@ -222,15 +222,15 @@ def page(rows, total, stations, footer=" Full log: gb3oo.co.uk/logbook", station
     p = {1: BLUE + NEWBG + YELLOW + DOUBLE + f" {station.upper()} LOGBOOK"[:30],
          3: BLUE + NEWBG + WHITE + f" {total} contacts, {stations} stations",
          4: RULE,
-         5: CYAN + "Date  UTC  Name     Callsign  Grid"}
+         5: CYAN + "Date  UTC  Name       Call    Grid"}
     p[2] = p[1]
-    # 10/12 0737 Justin   G8YTZ     JO01aj  (38 columns with the colours)
+    # 10/12 0737 Justin     G8YTZ  JO01aj  (calls are 6 at most, Justin)
     for i, r in enumerate(rows[:ROWS]):
-        call = str(pick(r, "call", "callsign") or "")[:9]
-        name = first_name(pick(r, "name", "first_name"))[:8]
+        call = str(pick(r, "call", "callsign") or "")[:6]
+        name = first_name(pick(r, "name", "first_name"))[:10]
         p[6 + i] = (WHITE + f"{as_date(pick(r, 'qso_date', 'date')):<5} "
                     + f"{as_time(pick(r, 'time_on', 'time')):<4}"
-                    + CYAN + f"{name:<8}" + YELLOW + f"{call:<9}"
+                    + CYAN + f"{name:<10}" + YELLOW + f"{call:<7}"
                     + GREEN + grid(pick(r, "gridsquare", "grid", "locator")))
     p[22] = WHITE + footer[:39]
     p[24] = FASTEXT
