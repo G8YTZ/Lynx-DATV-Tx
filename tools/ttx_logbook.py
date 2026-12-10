@@ -60,12 +60,23 @@ def pick(row, *names):
 
 
 def as_date(v):
+    """10/12: day and month."""
     if isinstance(v, (datetime.date, datetime.datetime)):
-        return v.strftime("%d %b")
+        return v.strftime("%d/%m")
     s = str(v or "")
     if len(s) == 8 and s.isdigit():               # ADIF: YYYYMMDD
-        return datetime.date(int(s[:4]), int(s[4:6]), int(s[6:])).strftime("%d %b")
-    return s[:6]
+        return f"{s[6:8]}/{s[4:6]}"
+    return s[:5]
+
+
+def first_name(v):
+    return (str(v or "").strip().split() or [""])[0].capitalize()
+
+
+def grid(v):
+    """JO01aj, however it was logged."""
+    g = str(v or "").strip()[:6]
+    return g[:2].upper() + g[2:4] + g[4:6].lower()
 
 
 def as_time(v):
@@ -161,6 +172,8 @@ def qrz_fetch(a):
     except (OSError, ValueError):
         state = {}
     qsos = state.get("qsos", {})
+    if state.get("v") != 2:                      # kept fields changed (name, grid)
+        state["full"], state["v"] = 0, 2
     if time.time() - state.get("full", 0) > FULL_EVERY_S:
         qsos, state["full"] = {}, time.time()
     qsos = _fetch_after(key, qsos)
@@ -183,7 +196,8 @@ def _fetch_after(key, qsos):
             lid = r.get("app_qrzlog_logid")
             if lid and lid.isdigit():
                 qsos[lid] = {k: r.get(k, "") for k in
-                             ("call", "qso_date", "time_on", "country", "band", "mode")}
+                             ("call", "qso_date", "time_on", "name", "gridsquare", "country",
+                              "band", "mode")}
         ids = [int(r["app_qrzlog_logid"]) for r in got
                if r.get("app_qrzlog_logid", "").isdigit()]
         if len(got) < QRZ_PAGE or not ids or max(ids) <= after:
@@ -197,8 +211,10 @@ def demo():
     calls = [("G4XAT", "England"), ("ON4VVV", "Belgium"), ("F4ABC", "France"),
              ("G8YTZ", "England"), ("M0XYZ", "England")]
     rows = [{"call": c, "qso_date": today - datetime.timedelta(days=i),
-             "time_on": datetime.timedelta(hours=19, minutes=5 * i), "country": k}
-            for i, (c, k) in enumerate(calls)]
+             "time_on": datetime.timedelta(hours=19, minutes=5 * i), "country": k,
+             "name": n, "gridsquare": g}
+            for i, ((c, k), n, g) in enumerate(zip(calls, ("Gareth", "Frans", "Pierre", "Justin", "Sam"),
+                                                   ("JO01lc", "JO10fx", "JN19ab", "JO01aj", "IO91wm")))]
     return rows, 400, 120
 
 
@@ -206,14 +222,16 @@ def page(rows, total, stations, footer=" Full log: gb3oo.co.uk/logbook", station
     p = {1: BLUE + NEWBG + YELLOW + DOUBLE + f" {station.upper()} LOGBOOK"[:30],
          3: BLUE + NEWBG + WHITE + f" {total} contacts, {stations} stations",
          4: RULE,
-         5: CYAN + "Date   UTC   Callsign   Country"}
+         5: CYAN + "Date  UTC  Name     Callsign  Grid"}
     p[2] = p[1]
+    # 10/12 0737 Justin   G8YTZ     JO01aj  (38 columns with the colours)
     for i, r in enumerate(rows[:ROWS]):
-        call = str(pick(r, "call", "callsign") or "")[:10]
-        country = str(pick(r, "country", "dxcc_country", "name") or "")[:14]
-        p[6 + i] = (WHITE + f"{as_date(pick(r, 'qso_date', 'date')):<6} "
-                    + f"{as_time(pick(r, 'time_on', 'time')):<4} "
-                    + YELLOW + f"{call:<10}" + GREEN + country)
+        call = str(pick(r, "call", "callsign") or "")[:9]
+        name = first_name(pick(r, "name", "first_name"))[:8]
+        p[6 + i] = (WHITE + f"{as_date(pick(r, 'qso_date', 'date')):<5} "
+                    + f"{as_time(pick(r, 'time_on', 'time')):<4}"
+                    + CYAN + f"{name:<8}" + YELLOW + f"{call:<9}"
+                    + GREEN + grid(pick(r, "gridsquare", "grid", "locator")))
     p[22] = WHITE + footer[:39]
     p[24] = FASTEXT
     return p
