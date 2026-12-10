@@ -453,18 +453,52 @@ def send(base, name, text):
         r.read()
 
 
-def parse_map(items):
-    """["500 1805 Technical", ...] to {0x500: (1805, "Technical")}."""
-    out = {}
+def map_lines(items):
+    """The map as [(teletext page or None, website page, title or None)]:
+    a line is "500 1805 Technical", or the page's address with or without a
+    page number and title ("https://gb3jt.co.uk/1805-2/", "500 /1805-2/
+    Technical"). A page given no number gets the next free one from 400."""
+    out = []
     for it in items:
         for line in it.splitlines():
             parts = line.replace(",", " ").split(None, 2)
             if not parts or parts[0].startswith("#"):
                 continue
-            if len(parts) < 2:
-                raise SystemExit(f"map line {line!r}: page, website page id, title")
-            no = teletext.parse_page_no(parts[0])
-            out[no] = (int(parts[1]), parts[2].strip() if len(parts) > 2 else f"Page {parts[0]}")
+            no = None
+            if re.match(r"^[1-8][0-9A-Fa-f]{2}$", parts[0]) and len(parts) > 1:
+                no = teletext.parse_page_no(parts[0])
+                parts = parts[1:] if len(parts) == 2 else [parts[1]] + parts[2].split(None, 1)
+            ref, title = parts[0], (" ".join(parts[1:]).strip() or None)
+            if not (ref.isdigit() or "/" in ref or "." in ref):
+                raise SystemExit(f"map line {line.strip()!r}: a website page id or address")
+            out.append((no, int(ref) if ref.isdigit() else ref, title))
+    return out
+
+
+def resolve(site, ref, cache):
+    """A page address to (WordPress id, title). The site's home page is
+    found from its own HTML (WordPress marks the page id on <body>)."""
+    if isinstance(ref, int):
+        return ref, None
+    if ref in cache:
+        return tuple(cache[ref])
+    path = urllib.parse.urlparse(ref if "://" in ref else site + "/" + ref.lstrip("/")).path
+    slug = [x for x in path.split("/") if x][-1:] or [""]
+    if not slug[0]:
+        req = urllib.request.Request(site + "/", headers={"User-Agent": "LynxFax/1.0 (G8YTZ)"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            m = re.search(r'<body[^>]*\bpage-id-(\d+)', r.read().decode("utf-8", "replace"))
+        if not m:
+            raise RuntimeError("the home page is not a WordPress page")
+        wp_id = int(m.group(1))
+        found = _get(f"{site}/wp-json/wp/v2/pages/{wp_id}?_fields=id,title")
+    else:
+        got = _get(f"{site}/wp-json/wp/v2/pages?slug={urllib.parse.quote(slug[0])}&_fields=id,title")
+        if not got:
+            raise RuntimeError(f"no page {slug[0]} on the website")
+        found = got[0]
+    out = (int(found["id"]), html.unescape(found["title"]["rendered"]))
+    cache[ref] = out
     return out
 
 
@@ -488,7 +522,32 @@ def main():
         a.site = "https://" + a.site
     HOST = re.sub(r"^www\.", "", urllib.parse.urlparse(a.site).netloc) or HOST
     STATION = (a.station or HOST.split(".")[0]).upper()
-    pages = parse_map(a.map) if a.map else PAGES
+    if a.map:
+        st_cache = {}
+        try:
+            with open(a.state) as f:
+                st_cache = json.load(f).get("addresses", {})
+        except (OSError, ValueError):
+            pass
+        pages, problems, wanted = {}, [], map_lines(a.map)
+        used = {n for n, _, _ in wanted if n}
+        for no, ref, title in wanted:
+            try:
+                wp_id, wp_title = resolve(a.site, ref, st_cache)
+            except Exception as e:
+                problems.append(f"{ref} ({e})")
+                continue
+            if no is None:
+                no = 0x400
+                while no in used or no in (0x100, 0x200, 0x300):
+                    no += 0x100
+                if no > 0x800:
+                    problems.append(f"{ref} (no page number free)")
+                    continue
+            used.add(no)
+            pages[no] = (wp_id, title or wp_title or f"Page {no:03X}")
+    else:
+        pages, problems, st_cache = PAGES, [], {}
     try:
         with open(a.state) as f:
             st = json.load(f)
@@ -496,11 +555,12 @@ def main():
         st = {}
     st.setdefault("pages", {})        # wp id -> {"modified", "made": {name: text}}
     st.setdefault("sent", {})         # Lynx-Tx -> {name: text}
+    st["addresses"] = st_cache        # page address -> (id, title)
     try:
         dates = modified_dates(a.site, a.from_dir)
     except Exception as e:
         raise SystemExit(f"website not reached: {e}")
-    made, numbers, fetched, skipped = {}, [], 0, []
+    made, numbers, fetched, skipped = {}, [], 0, list(problems)
     for no, (wp_id, title) in sorted(pages.items()):
         key = str(wp_id)
         old = st["pages"].get(key)

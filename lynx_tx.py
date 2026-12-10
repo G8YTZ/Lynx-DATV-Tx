@@ -4092,17 +4092,19 @@ def api_ttx_website_set(req: WebsiteRequest):
         raise HTTPException(400, "the website is an address such as https://gb3jt.co.uk")
     lines = []
     for line in req.map.splitlines():
-        parts = line.replace(",", " ").split(None, 2)
+        parts = line.replace(",", " ").split()
         if not parts or parts[0].startswith("#"):
             continue
-        try:
-            no = teletext.parse_page_no(parts[0])
-            int(parts[1])
-        except (ValueError, IndexError):
-            raise HTTPException(400, f"map line '{line.strip()}': teletext page, website page id, title")
-        if no in (0x100, 0x200, 0x300):
-            raise HTTPException(400, f"page {parts[0]} is LynxFax's own (index, logbook, how to watch)")
-        lines.append(" ".join(parts))
+        ref = parts[0]
+        if re.match(r"^[1-8][0-9A-Fa-f]{2}$", ref) and len(parts) > 1:
+            no = int(ref, 16)
+            if no in (0x100, 0x200, 0x300):
+                raise HTTPException(400, f"page {ref} is LynxFax's own (index, logbook, how to watch)")
+            ref = parts[1]
+        if not (ref.isdigit() or "/" in ref or "." in ref):
+            raise HTTPException(400, f"'{line.strip()}': give the page's address, or a page number, "
+                                     "the website page id and a title")
+        lines.append(line.strip())
     if req.on and not (site and lines):
         raise HTTPException(400, "give the website and at least one page")
     config["ttx_website"] = {"on": req.on, "site": site, "map": "\n".join(lines),
@@ -5331,7 +5333,7 @@ PAGE = """<!DOCTYPE html>
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
-              <label class="small text-muted">Pages: teletext page, website page, title (one a line)</label>
+              <label class="small text-muted">Pages, one a line: the page's address (numbered from 400 in turn), or page number, address and title, such as 500 https://gb3jt.co.uk/1805-2/ Technical</label>
               <textarea id="ws-map" rows="6" placeholder="110 6 About GB3JT&#10;500 1805 Technical"
                         class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
                         style="font-family:monospace;color:#fff"></textarea>
@@ -5789,7 +5791,7 @@ async function saveLogbook(extra) {
     station: document.getElementById('lb-station').value.trim(),
     every_min: parseInt(document.getElementById('lb-every').value) || 5,
     key: key.value.trim()}, extra || {}));
-  if (r && r.success) lbTyped = false;
+  if (r && r.success) lbTyped = false;     // a refusal keeps what was typed
   setTimeout(logbookPoll, 1500);
 }
 
@@ -5805,13 +5807,13 @@ async function forgetLogbookKey() {
 logbookPoll();
 setInterval(logbookPoll, 10000);
 
-let wsSaved = 0;
+let wsSaved = 0, wsTyped = false;
 async function websitePoll() {
   let j;
   try { j = await (await fetch('/api/ttx-website')).json(); } catch (e) { return; }
   const ids = ['ws-on', 'ws-site', 'ws-every', 'ws-map', 'ws-index'];
   const busy = ids.some(id => document.activeElement === document.getElementById(id));
-  if (!busy && Date.now() - wsSaved > 4000) {
+  if (!busy && !wsTyped && Date.now() - wsSaved > 4000) {
     document.getElementById('ws-on').checked = !!j.on;
     document.getElementById('ws-site').value = j.site || '';
     document.getElementById('ws-every').value = j.every_min || 10;
@@ -5828,12 +5830,13 @@ async function websitePoll() {
 
 async function saveWebsite() {
   wsSaved = Date.now();
-  await api('POST', '/api/ttx-website', {
+  const r = await api('POST', '/api/ttx-website', {
     on: document.getElementById('ws-on').checked,
     site: document.getElementById('ws-site').value.trim(),
     map: document.getElementById('ws-map').value,
     index: document.getElementById('ws-index').checked,
     every_min: parseInt(document.getElementById('ws-every').value) || 10});
+  if (r && r.success) wsTyped = false;     // a refusal keeps what was typed
   setTimeout(websitePoll, 1500);
 }
 
@@ -5861,9 +5864,12 @@ function websiteAdd(a) {
   while (used.includes(no) || [0x100, 0x200, 0x300].includes(no)) no += 0x100;
   if (no > 0x800) no = 0x110;
   m.value = (m.value.trim() ? m.value.trim() + '\\n' : '') + no.toString(16).toUpperCase() + ' ' + id + ' ' + title;
+  wsTyped = true;
   return false;
 }
 
+['ws-on', 'ws-site', 'ws-every', 'ws-map', 'ws-index'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => { wsTyped = true; }));
 websitePoll();
 setInterval(websitePoll, 10000);
 
