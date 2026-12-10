@@ -5722,13 +5722,13 @@ async function saveSrt(clearPw) {
 srtPoll();
 setInterval(srtPoll, 3000);
 
-let ttxSaved = 0;
+let ttxSaved = 0, ttxTyped = false;
 async function ttxPoll() {
   let j;
   try { j = await (await fetch('/api/teletext')).json(); } catch (e) { return; }
   const ids = ['ttx-on', 'ttx-kbps', 'ttx-pid', 'ttx-initial'];
   const busy = ids.some(id => document.activeElement === document.getElementById(id));
-  if (!busy && Date.now() - ttxSaved > 4000) {
+  if (!busy && !ttxTyped && Date.now() - ttxSaved > 4000) {
     document.getElementById('ttx-on').checked = !!j.on;
     document.getElementById('ttx-kbps').value = j.kbps || 50;
     document.getElementById('ttx-pid').value = '0x' + (j.pid || 0x103).toString(16).toUpperCase();
@@ -5756,9 +5756,14 @@ async function saveTtx() {
                                       kbps: parseInt(document.getElementById('ttx-kbps').value) || 50,
                                       pid: parseInt(pidText, pidText.toLowerCase().startsWith('0x') ? 16 : 10) || 0x103,
                                       initial: document.getElementById('ttx-initial').value.trim() || '100'});
+  ttxTyped = false;
   ttxPoll();
 }
 
+// A change typed but not yet saved is kept: the poll had put the old first
+// page back before Save was pressed (GB3OO, 10 Dec 2026).
+['ttx-kbps', 'ttx-pid', 'ttx-initial'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => { ttxTyped = true; }));
 ttxPoll();
 setInterval(ttxPoll, 5000);
 
