@@ -52,6 +52,15 @@ ap.add_argument("--tz-country", default="",
                 help="ISO 3166 country code in the TOT (default: from --tz, GBR for London)")
 ap.add_argument("--tdt-every", type=float, default=5.0, help="TDT interval, s")
 ap.add_argument("--tot-every", type=float, default=10.0, help="TOT interval, s")
+ap.add_argument("--ttx-dir", default="",
+                help="teletext: folder of TTI pages (see teletext.py); empty for none")
+ap.add_argument("--ttx-pid", type=lambda v: int(v, 0), default=0x103)
+ap.add_argument("--ttx-kbps", type=float, default=50.0, help="teletext rate, kb/s")
+ap.add_argument("--ttx-service", default="LynxFax", help="name in the teletext header")
+ap.add_argument("--ttx-lang", default="eng", help="teletext language (ISO 639)")
+ap.add_argument("--ttx-initial", default="100", help="the page a receiver opens on")
+ap.add_argument("--pmt-pid", type=lambda v: int(v, 0), default=0x100,
+                help="programme 1's PMT, which gains the teletext stream")
 a = ap.parse_args()
 
 HZ = 90000.0
@@ -65,6 +74,23 @@ NULL = b"\x47\x1f\xff\x10" + b"\xff" * 184
 
 def log(*x):
     print("[prio]", *x, file=sys.stderr, flush=True)
+
+
+# Teletext (10 Dec 2026): pages from a folder, sent at a steady rate in the
+# slots after sound, so they cost the picture a fixed, known share that
+# Lynx-Tx leaves out of the picture's channel. Each TS packet is a whole
+# PES of three lines, stamped from this stream's own clock. The PMT passing
+# through gains the teletext stream and its descriptor.
+ttx = pmt_patch = None
+if a.ttx_dir:
+    import teletext
+    ttx = teletext.Teletext(a.ttx_dir, pid=a.ttx_pid, kbps=a.ttx_kbps,
+                            service=a.ttx_service, tz=a.tz or None,
+                            log=lambda *x: log("teletext:", *x))
+    pmt_patch = teletext.PmtPatcher(a.pmt_pid, a.ttx_pid, a.ttx_lang,
+                                    int(a.ttx_initial, 16))
+    TTX_EVERY = HZ / ttx.packets_per_s
+    TTX_PTS_AHEAD = int(0.1 * HZ)
 
 
 def ts90(b):
@@ -118,7 +144,7 @@ pending = []                                    # output not yet written
 T = None                                        # stream clock, 90 kHz, at this slot
 last_pcr = -1e18
 video_cc = None
-stats = {"slots": 0, "null": 0, "audio": 0, "video": 0, "tables": 0,
+stats = {"slots": 0, "null": 0, "audio": 0, "video": 0, "tables": 0, "teletext": 0,
          "audio_late": 0, "video_late": 0, "worst_video": 0.0, "resync": 0,
          "worst_audio": 0.0, "input_gap": 0.0}
 last_input = None
@@ -143,6 +169,8 @@ def ingest(chunk):
             video.add(p, start, at)
         elif pid == a.audio_pid:
             audio.add(p, start, at)
+        elif pmt_patch:
+            tables.append(pmt_patch.patch(p))
         else:
             tables.append(p)
     inbuf = inbuf[n * 188:]
@@ -363,7 +391,8 @@ def report():
     s = stats
     tot = max(1, s["slots"])
     log(f"10 s: slots {s['slots']}, sound {s['audio']}, picture {s['video']}, tables {s['tables']}, "
-        f"null {100 * s['null'] / tot:.0f}%  |  sound late {s['audio_late']}, "
+        + (f"teletext {s['teletext']}, " if ttx else "")
+        + f"null {100 * s['null'] / tot:.0f}%  |  sound late {s['audio_late']}, "
         f"picture late {s['video_late']} (worst {s['worst_video'] / HZ:.2f} s)"
         + (f", sound worst {s['worst_audio'] / HZ:.2f} s" if s["audio_late"] else "")
         + f"  |  longest input gap {s['input_gap'] * 1000:.0f} ms"
@@ -383,6 +412,10 @@ if a.tz:
     else:
         log(f"time: TDT every {a.tdt_every:g} s, no TOT")
 next_tdt = next_tot = 0.0
+next_ttx = None
+if ttx:
+    log(f"teletext: PID 0x{a.ttx_pid:X}, {a.ttx_kbps:g} kb/s "
+        f"({ttx.packets_per_s:.0f} packets a second), pages from {a.ttx_dir}")
 
 # Start: wait for the first picture with a time, and start the clock a full
 # slack before it, so the stream begins with its slack in hand.
@@ -406,6 +439,7 @@ try:
             T = video.q[0][0] - SLACK
             wall["t"] = None
             stats["resync"] += 1
+            next_ttx = None
 
         if video_cc is not None and T - last_pcr >= PCR_EVERY:
             emit(pcr_packet(T))
@@ -431,6 +465,14 @@ try:
             emit(p)
             stats["audio"] += 1
             continue
+        if ttx:
+            if next_ttx is None or abs(next_ttx - T) > HZ:
+                next_ttx = T
+            if T >= next_ttx:
+                next_ttx += TTX_EVERY
+                emit(ttx.packet(int(T) + TTX_PTS_AHEAD))
+                stats["teletext"] += 1
+                continue
         if video.q and video.q[0][0] - T <= SLACK:
             due, p = video.q.popleft()
             if due < T:
