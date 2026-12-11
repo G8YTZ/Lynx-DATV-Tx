@@ -129,6 +129,8 @@ def parse_towns(text):
         name, lat, lon = m.group(1).strip(), float(m.group(2)), float(m.group(3))
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             raise ValueError(f"'{line}': latitude and longitude out of range")
+        if "paddlesworth" in name.lower():       # the site is never named on air
+            raise ValueError(f"'{name}': the repeater site is never named on air")
         out.append((name[:16], lat, lon))
     return out
 

@@ -57,7 +57,10 @@ PAGES = {
 MOST = 4
 MAX_SUBPAGES = 9
 
-NEVER = ("folkestone", "paddlesworth")
+# Paddlesworth only (Justin, 11 Dec 2026): the site owners asked that the
+# site is never named, so no one turns up and bothers the farmer. Folkestone,
+# the town, is fine (the weather has a page for it).
+NEVER = ("paddlesworth",)
 
 RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, WHITE = (chr(c) for c in range(1, 8))
 DOUBLE, NEWBG = "\x0d", "\x1d"
