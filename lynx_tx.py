@@ -254,6 +254,12 @@ DEFAULT_CONFIG = {
     # Pages from the repeater's website (tools/ttx_website.py): map lines
     # "500 1805 Technical" (teletext page, WordPress page id, title).
     "ttx_website": {"on": False, "site": "", "map": "", "index": True, "every_min": 10},
+    # Weather pages from the Met Office (tools/ttx_weather.py): the area on
+    # "first", a page for each town after it. The key is kept apart, in
+    # config/metoffice_key. Two calls a town each run: eight towns every two
+    # hours is 192 a day, inside the free plan's 360.
+    "ttx_weather": {"on": False, "first": "800", "area": "East Kent", "every_min": 120,
+                    "towns": ""},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
@@ -262,6 +268,7 @@ CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 EPG_XML = APP_DIR / "config" / "epg_events.xml"
 TTX_DIR = APP_DIR / "config" / "teletext"      # the pages on air
 QRZ_KEY_PATH = APP_DIR / "config" / "qrz_logbook_key"
+METOFFICE_KEY_PATH = APP_DIR / "config" / "metoffice_key"
 TTX_STARTER = APP_DIR / "teletext"             # the starter pages, in the repo
 # Programme 2's now and next: the carousel writes it at each new still
 # (carousel.py --epg). eitinject reads every config/epg_*.xml.
@@ -4052,6 +4059,9 @@ def website_watch():
                    "--post", "http://127.0.0.1:8080"]
             if s.get("index"):
                 cmd.append("--index")
+                w = ttx_weather_settings()
+                if w.get("on") and METOFFICE_KEY_PATH.exists():
+                    cmd += ["--extra", f"{w['first']} Weather: {w.get('area') or 'the area'}"]
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
                                    cwd=str(APP_DIR))
@@ -4141,6 +4151,160 @@ def api_ttx_website_pages(site: str):
     out = [{"id": p["id"], "title": _html.unescape(p["title"]["rendered"]), "modified": p["modified"],
             "link": p.get("link", "")} for p in pages]
     return [p for p in out if p["title"].strip().lower() != "restricted content"]
+
+
+# -- LynxFax weather from the Met Office ---------------------------------------
+
+WEATHER = {"when": 0.0, "ok": None, "message": ""}
+WEATHER_WAKE = threading.Event()
+
+
+def ttx_weather_settings() -> dict:
+    s = {**DEFAULT_CONFIG["ttx_weather"], **(config.get("ttx_weather") or {})}
+    if not (s.get("towns") or "").strip():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ttx_weather", APP_DIR / "tools" / "ttx_weather.py")
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+            s["towns"] = mod.TOWNS
+        except Exception:
+            pass
+    return s
+
+
+def weather_watch():
+    """Every couple of hours, the Met Office's forecasts for the towns as
+    LynxFax weather pages; a page is sent only when it has changed
+    (tools/ttx_weather.py)."""
+    script = APP_DIR / "tools" / "ttx_weather.py"
+    while True:
+        s = ttx_weather_settings()
+        wait = max(30, int(s.get("every_min") or 120)) * 60
+        weather_yellow(bool(s.get("on") and METOFFICE_KEY_PATH.exists()), s.get("first", "800"))
+        if s.get("on") and METOFFICE_KEY_PATH.exists():
+            cmd = [sys.executable, str(script), "--first", s["first"], "--area", s.get("area") or "",
+                   "--post", "http://127.0.0.1:8080"]
+            for line in (s.get("towns") or "").splitlines():
+                if line.strip():
+                    cmd += ["--town", line.strip()]
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=str(APP_DIR))
+                out = (r.stdout.strip().splitlines() or [""])[-1]
+                err = (r.stderr.strip().splitlines() or [""])[-1]
+                WEATHER.update(when=time.time(), ok=r.returncode == 0,
+                               message=out if r.returncode == 0 else (err or out))
+            except Exception as e:
+                WEATHER.update(when=time.time(), ok=False, message=str(e))
+            if not WEATHER["ok"]:
+                print(f"[weather] {WEATHER['message']}")
+        WEATHER_WAKE.wait(wait)
+        WEATHER_WAKE.clear()
+
+
+def weather_yellow(on, first):
+    """The weather on the yellow key of every page whose yellow is spare
+    (Justin, 11 Dec 2026): teletext.py reads config/teletext/yellow.json."""
+    path = TTX_DIR / "yellow.json"
+    want = json.dumps({"page": first, "label": "Weather"}) if on else None
+    try:
+        have = path.read_text() if path.exists() else None
+        if want == have:
+            return
+        if want is None:
+            path.unlink(missing_ok=True)
+        else:
+            TTX_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(want)
+            os.replace(tmp, path)
+    except OSError as e:
+        print(f"[weather] yellow key: {e}")
+
+
+class WeatherRequest(BaseModel):
+    on: bool
+    first: str = "800"
+    area: str = "East Kent"
+    every_min: int = 120
+    towns: str = ""
+    key: str = ""               # empty: keep the key already set
+    forget_key: bool = False
+
+
+@app.get("/api/ttx-weather")
+def api_ttx_weather():
+    s = ttx_weather_settings()
+    try:
+        key = METOFFICE_KEY_PATH.read_text().strip()
+    except OSError:
+        key = ""
+    return {**s, "key_set": bool(key), "key": key,
+            "ago_s": int(time.time() - WEATHER["when"]) if WEATHER["when"] else None,
+            "ok": WEATHER["ok"], "message": WEATHER["message"]}
+
+
+@app.post("/api/ttx-weather")
+def api_ttx_weather_set(req: WeatherRequest):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ttx_weather", APP_DIR / "tools" / "ttx_weather.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    first = req.first.strip()
+    try:
+        towns = mod.parse_towns(req.towns) if req.towns.strip() else mod.parse_towns(mod.TOWNS)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not towns:
+        raise HTTPException(400, "give at least one town")
+    if not re.match(r"^[1-8][0-9]{2}$", first) or int(first) + len(towns) > 899:
+        raise HTTPException(400, "the first page is 100 to 899, with room for every town after it")
+    numbers = {mod.page_no(int(first, 16), i) for i in range(len(towns) + 1)}
+    if numbers & {0x100, 0x200, 0x300}:
+        raise HTTPException(400, "pages 100, 200 and 300 are LynxFax's own: start the weather elsewhere")
+    web = ttx_website_settings()
+    if web.get("on"):
+        for line in (web.get("map") or "").splitlines():
+            ref = (line.split() or [""])[0]
+            if re.match(r"^[1-8][0-9A-Fa-f]{2}$", ref) and int(ref, 16) in numbers:
+                raise HTTPException(400, f"page {ref.upper()} is a website page: start the weather elsewhere")
+    key = req.key.strip()
+    if key and not re.match(r"^[A-Za-z0-9._-]{40,4000}$", key):
+        raise HTTPException(400, "that does not look like a Met Office DataHub key")
+    METOFFICE_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if req.forget_key:
+        METOFFICE_KEY_PATH.unlink(missing_ok=True)
+    if key:
+        tmp = METOFFICE_KEY_PATH.with_suffix(".tmp")
+        tmp.write_text(key + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, METOFFICE_KEY_PATH)
+    if req.on and not METOFFICE_KEY_PATH.exists():
+        raise HTTPException(400, "enter the Met Office key first")
+    old = ttx_weather_settings()
+    towns_text = "\n".join(f"{n} {la:.3f} {lo:.3f}" for n, la, lo in towns)
+    config["ttx_weather"] = {"on": req.on, "first": first, "area": req.area.strip()[:24],
+                             "every_min": max(30, min(req.every_min, 720)), "towns": towns_text}
+    save_config(config)
+    if not req.on and old.get("on"):
+        _weather_take_off()
+    weather_yellow(bool(req.on and METOFFICE_KEY_PATH.exists()), first)
+    WEATHER_WAKE.set()          # look now
+    WEBSITE_WAKE.set()          # the index lists the weather, or stops listing it
+    return {"success": True, **api_ttx_weather()}
+
+
+def _weather_take_off():
+    """Weather turned off: its pages leave the air."""
+    for f in TTX_DIR.glob("W[1-8]*.tti"):
+        f.unlink(missing_ok=True)
+    (APP_DIR / "config" / "ttx_weather.json").unlink(missing_ok=True)
+
+
+@app.post("/api/ttx-weather/now")
+def api_ttx_weather_now():
+    WEATHER_WAKE.set()
+    return {"success": True}
 
 
 @app.get("/api/teletext")
@@ -5416,6 +5580,68 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x26C5; LynxFax weather (Met Office forecasts)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="wx-on" onchange="saveWeather()">
+                <label class="form-check-label" style="color:#e8eef9" for="wx-on">Keep the weather pages up to date</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-3">
+                  <label class="small text-muted">First page</label>
+                  <input type="text" id="wx-first" maxlength="3" placeholder="800" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-5">
+                  <label class="small text-muted">Area</label>
+                  <input type="text" id="wx-area" maxlength="24" placeholder="East Kent" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Every (min)</label>
+                  <input type="number" min="30" max="720" id="wx-every" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <label class="small text-muted">Towns, one a line: name, latitude, longitude (each gets its own page, in this order)</label>
+              <textarea id="wx-towns" rows="8" placeholder="Dover 51.126 1.313"
+                        class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
+                        style="font-family:monospace;color:#fff"></textarea>
+              <label class="small text-muted">Met Office DataHub API key</label>
+              <div class="input-group input-group-sm mb-2">
+                <input type="password" id="wx-key" autocomplete="off" style="color:#fff"
+                       class="form-control form-control-sm bg-dark border-secondary">
+                <button class="btn btn-outline-secondary" type="button" title="Show or hide the key"
+                        onclick="const k = document.getElementById('wx-key'); k.type = k.type === 'password' ? 'text' : 'password'">&#x1F441;</button>
+              </div>
+              <button class="btn btn-outline-light btn-sm" onclick="saveWeather()">Save</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="weatherNow()">Look now</button>
+              <button class="btn btn-outline-danger btn-sm ms-1" onclick="forgetWeatherKey()">Forget key</button>
+              <div class="small mt-2" id="wx-status"></div>
+            </div>
+            <div class="col-md-6">
+              <div class="text-muted small">The first page shows the area, today and tomorrow, one town a line,
+                with each town's page number; each town then has its own page (801, 802...): the next 24
+                hours three-hourly, then the next few days. Forecasts from the Met Office's Weather DataHub
+                (a free Site-specific Global Spot plan at datahub.metoffice.gov.uk), credited on every page.
+                Each look costs two calls a town: eight towns every two hours is 192 a day, inside the free
+                plan's 360, and Lynx-Tx stops short of the limit by itself. Use a key of its own, not one
+                Home Assistant uses, so neither runs the other out. The key is kept on the ROCK in
+                config/metoffice_key, readable by this user only, is hidden here unless you press the eye,
+                and is sent nowhere but the Met Office. With the website card writing the index, page 100
+                lists the weather too.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F552; EPG and time</div>
         <div class="card-body">
           <div class="row g-3">
@@ -5811,6 +6037,54 @@ async function forgetLogbookKey() {
   document.getElementById(id).addEventListener('input', () => { lbTyped = true; }));
 logbookPoll();
 setInterval(logbookPoll, 10000);
+
+let wxSaved = 0, wxTyped = false;
+async function weatherPoll() {
+  let j;
+  try { j = await (await fetch('/api/ttx-weather')).json(); } catch (e) { return; }
+  const ids = ['wx-on', 'wx-first', 'wx-area', 'wx-every', 'wx-towns', 'wx-key'];
+  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && !wxTyped && Date.now() - wxSaved > 4000) {
+    document.getElementById('wx-on').checked = !!j.on;
+    document.getElementById('wx-first').value = j.first || '800';
+    document.getElementById('wx-area').value = j.area || '';
+    document.getElementById('wx-every').value = j.every_min || 120;
+    document.getElementById('wx-towns').value = j.towns || '';
+    document.getElementById('wx-key').value = j.key || '';
+    document.getElementById('wx-key').placeholder = 'Not set';
+  }
+  const st = document.getElementById('wx-status');
+  const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.ago_s === null) st.innerHTML = '<span style="color:#e8a33d">Waiting for the first look</span>';
+  else st.innerHTML = '<span style="color:' + (j.ok ? '#4ade80' : '#f87171') + '">' + esc(j.message || '') +
+    '</span> <span class="text-muted">' + ago(j.ago_s) + '</span>';
+}
+
+async function saveWeather(extra) {
+  wxSaved = Date.now();
+  const r = await api('POST', '/api/ttx-weather', Object.assign({
+    on: document.getElementById('wx-on').checked,
+    first: document.getElementById('wx-first').value.trim() || '800',
+    area: document.getElementById('wx-area').value.trim(),
+    every_min: parseInt(document.getElementById('wx-every').value) || 120,
+    towns: document.getElementById('wx-towns').value,
+    key: document.getElementById('wx-key').value.trim()}, extra || {}));
+  if (r && r.success) wxTyped = false;     // a refusal keeps what was typed
+  setTimeout(weatherPoll, 1500);
+}
+
+async function weatherNow() { await api('POST', '/api/ttx-weather/now', {}); setTimeout(weatherPoll, 8000); }
+async function forgetWeatherKey() {
+  if (!confirm('Forget the Met Office key on this ROCK?')) return;
+  document.getElementById('wx-on').checked = false;
+  saveWeather({forget_key: true});
+}
+
+['wx-on', 'wx-first', 'wx-area', 'wx-every', 'wx-towns', 'wx-key'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => { wxTyped = true; }));
+weatherPoll();
+setInterval(weatherPoll, 10000);
 
 let wsSaved = 0, wsTyped = false;
 async function websitePoll() {
@@ -7088,6 +7362,7 @@ if __name__ == "__main__":
     threading.Thread(target=epg_watch, daemon=True).start()
     threading.Thread(target=logbook_watch, daemon=True).start()
     threading.Thread(target=website_watch, daemon=True).start()
+    threading.Thread(target=weather_watch, daemon=True).start()
     threading.Thread(target=media_guide_watch, daemon=True).start()
     feed = lambda: "tx" if tx_running() else ("dry" if dry_running() else "")
     sid = lambda: config["identity"]["service_id"]

@@ -262,6 +262,8 @@ class Teletext:
         self.order = []
         self.pos = 0
         self.next_scan = 0.0
+        self.yellow = None              # (page, label): the yellow key, from yellow.json
+        self.yellow_mtime = None
         self.scan(force=True)
 
     # Pages are re-read when a file changes, so a page written by another
@@ -271,6 +273,7 @@ class Teletext:
         if not force and now < self.next_scan:
             return
         self.next_scan = now + self.rescan_s
+        self.read_yellow()
         try:
             names = sorted(n for n in os.listdir(self.folder) if n.lower().endswith(".tti"))
         except OSError:
@@ -302,6 +305,54 @@ class Teletext:
         self.mtimes = seen
         self.order = sorted(pages)
 
+    # The yellow key (11 Dec 2026, Justin: the weather on yellow): yellow.json
+    # in the pages folder, {"page": "800", "label": "Weather"}, puts that page
+    # on the yellow key of every page whose yellow key is spare (blank, or
+    # the index), its label in row 24 too. Written by Lynx-Tx while the
+    # weather is on; gone, and the pages are as their files say.
+    def read_yellow(self):
+        path = os.path.join(self.folder, "yellow.json")
+        try:
+            m = os.stat(path).st_mtime_ns
+        except OSError:
+            self.yellow, self.yellow_mtime = None, None
+            return
+        if m == self.yellow_mtime:
+            return
+        self.yellow_mtime = m
+        try:
+            import json
+            with open(path) as f:
+                d = json.load(f)
+            self.yellow = (parse_page_no(str(d["page"])), str(d.get("label") or "")[:9])
+            self.sent.clear()           # pages change: send them with erase
+        except (OSError, ValueError, KeyError) as e:
+            self.log(f"yellow.json: {e}")
+            self.yellow = None
+
+    def with_yellow(self, page_no, sub):
+        """(rows, links) with the yellow key put to the weather where it is spare."""
+        rows, links = sub.rows, sub.links
+        if not self.yellow or not links or len(links) < 3:
+            return rows, links
+        target, label = self.yellow
+        if page_no >> 8 == target >> 8:     # the weather's own pages keep theirs
+            return rows, links
+        row = rows.get(24)
+        if row is None:
+            return rows, links
+        y, c = row.find(b"\x03"), row.find(b"\x06")
+        if y < 0 or c < y:
+            return rows, links
+        spare = not row[y + 1:c].strip() or page_no == 0x100
+        if not spare:
+            return rows, links
+        width = c - y - 1
+        new = row[:y + 1] + label.encode("latin-1", "replace")[:width].ljust(width) + row[c:]
+        links = list(links)
+        links[2] = target
+        return {**rows, 24: new}, links
+
     def now_local(self):
         return datetime.datetime.now(self.tz) if self.tz else datetime.datetime.now()
 
@@ -327,14 +378,15 @@ class Teletext:
         mag = page_no >> 8
         # Erase (C4) only when what is sent has changed, as Ceefax did:
         # set on every pass, some sets blank the page and redraw it.
-        key = (sub.subcode, tuple(sorted(sub.rows.items())), tuple(sub.links or ()))
+        rows, links = self.with_yellow(page_no, sub)
+        key = (sub.subcode, tuple(sorted(rows.items())), tuple(links or ()))
         erase = self.sent.get(page_no) != key
         self.sent[page_no] = key
         lines = [header_line(page_no, sub.subcode, erase, self.header_text(page_no))]
-        for r in sorted(sub.rows):
-            lines.append(row_line(mag, r, sub.rows[r]))
-        if sub.links:
-            lines.append(fastext_line(page_no, sub.links))
+        for r in sorted(rows):
+            lines.append(row_line(mag, r, rows[r]))
+        if links:
+            lines.append(fastext_line(page_no, links))
         # Then a filler header (page 8FF, never shown): it closes this page
         # at once. Without it, each page was closed only by the next page's
         # header, and libzvbi (VLC, ffmpeg) lost every other page: 100, 300,

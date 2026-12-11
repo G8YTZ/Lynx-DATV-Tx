@@ -502,6 +502,18 @@ def resolve(site, ref, cache):
     return out
 
 
+def extras(items):
+    """Pages made by other tools (the weather), for the index: "800 Weather"."""
+    out = []
+    for item in items:
+        no, _, title = item.strip().partition(" ")
+        try:
+            out.append((teletext.parse_page_no(no), title.strip() or f"Page {no}"))
+        except ValueError:
+            pass
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--site", default=SITE, help="the website, https://gb3jt.co.uk")
@@ -509,6 +521,8 @@ def main():
     ap.add_argument("--map", action="append", default=[],
                     help='"500 1805 Technical": teletext page, WordPress page id, title (repeat)')
     ap.add_argument("--index", action="store_true", help="also write page 100, the index")
+    ap.add_argument("--extra", action="append", default=[],
+                    help='"800 Weather" : another page on air, for the index (repeat)')
     ap.add_argument("--from-dir", help="saved wp_<id>.json files instead of the site")
     ap.add_argument("--out", help="also write the TTI files here")
     ap.add_argument("--post", action="append", default=[], help="Lynx-Tx address (repeat)")
@@ -530,7 +544,7 @@ def main():
         except (OSError, ValueError):
             pass
         pages, problems, wanted = {}, [], map_lines(a.map)
-        used = {n for n, _, _ in wanted if n}
+        used = {n for n, _, _ in wanted if n} | {e for e, _ in extras(a.extra)}
         for no, ref, title in wanted:
             try:
                 wp_id, wp_title = resolve(a.site, ref, st_cache)
@@ -591,7 +605,7 @@ def main():
     files = {f"P{pno:03X}": write_page(pno, subs, numbers, de) for pno, (subs, de) in made.items()}
     if a.index:
         files["P100"] = index_page([(no, t) for no, (w, t) in sorted(pages.items())
-                                    if no in made])
+                                    if no in made] + extras(a.extra))
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         for name, text in files.items():
