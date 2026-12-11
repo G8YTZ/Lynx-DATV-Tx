@@ -88,6 +88,7 @@ triggers:
   - trigger: numeric_state
     entity_id: sensor.gb3oo_lynx_tx_rock_free_space
     below: 2
+    for: "00:05:00"   # a reading lost for a moment is not a full disk
     id: disk
   - trigger: numeric_state
     entity_id: sensor.gb3oo_lynx_tx_rock_load

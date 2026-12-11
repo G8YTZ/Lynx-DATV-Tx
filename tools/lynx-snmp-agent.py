@@ -17,6 +17,7 @@ and the MIB together when it arrives.
 import json
 import sys
 import time
+import shutil
 import urllib.request
 
 BASE = ".1.3.6.1.4.1.8072.9999.1.1"          # lynxTx
@@ -68,6 +69,11 @@ def health():
 def value(oid):
     n = int(oid[len(BASE) + 1:].split(".")[0])
     key, typ, down = OBJECTS[n]
+    if key == "diskFreeMB":
+        # Measured here, not asked of Lynx-Tx: while Lynx-Tx restarts (an
+        # update) the free space is still known, and a 0 would set off a
+        # false "free space down to 0 GB" alarm (GB3OO, 11 Dec 2026).
+        return typ, shutil.disk_usage("/").free // (1 << 20)
     h = health()
     v = down if h is None else h.get(key, down)
     if typ == "counter":
