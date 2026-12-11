@@ -35,8 +35,7 @@ def entry(text, page):
     return WHITE + " " + text + " " + "." * (dots - 1) + YELLOW + page
 
 
-FASTEXT = (RED + "Logbook   " + GREEN + "Watch    " + YELLOW + "         "
-           + CYAN + "Index")
+FASTEXT = teletext.fastext("Logbook", "Watch", "", "Index")
 LINKS = [0x200, 0x300, 0x100, 0x100, 0x100, 0x8FF]
 
 

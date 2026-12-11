@@ -168,7 +168,7 @@ def page(station):
     bottom = GREEN + DOUBLE + "   and a Happy New Year!"
     rows[21] = rows[22] = bottom
     rows[23] = WHITE + " 73 de G8YTZ" + CYAN + "   Index: 100"
-    rows[24] = RED + "Logbook   " + GREEN + "Watch    " + YELLOW + "         " + CYAN + "Index"
+    rows[24] = teletext.fastext("Logbook", "Watch", "", "Index")
     return rows
 
 

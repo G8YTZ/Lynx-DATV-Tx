@@ -284,10 +284,10 @@ def banner(title, sub):
     return {1: top, 2: top, 3: BLUE + NEWBG + WHITE + " " + sub[:36], 4: RULE}
 
 
-FASTEXT = RED + "Logbook   " + GREEN + "Previous " + YELLOW + "Next      " + CYAN + "Index"
+FASTEXT = teletext.fastext("Logbook", "Previous", "Next", "Index")
 # Bumped when the page layout or the Fastext links change, so pages built
 # before are rebuilt rather than sent again from the saved state.
-FORMAT = 2
+FORMAT = 3
 
 
 class _Find(html.parser.HTMLParser):

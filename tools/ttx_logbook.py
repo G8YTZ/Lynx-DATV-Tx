@@ -46,8 +46,7 @@ RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, WHITE = (chr(c) for c in range(1, 8))
 DOUBLE, NEWBG = "\x0d", "\x1d"
 RULE = "\x14" + "," * 39
 LINKS = [0x200, 0x300, 0x100, 0x100, 0x100, 0x8FF]
-FASTEXT = (RED + "Logbook   " + GREEN + "Watch    " + YELLOW + "         "
-           + CYAN + "Index")
+FASTEXT = teletext.fastext("Logbook", "Watch", "", "Index")
 ROWS = 15                                    # stations on the page
 
 

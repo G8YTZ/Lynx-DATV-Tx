@@ -79,6 +79,14 @@ def from_text(s):
     return bytes(out)
 
 
+def fastext(red="", green="", yellow="", cyan=""):
+    """Row 24's four coloured-key labels, each centred in its quarter of the
+    row (a colour code and nine characters), so the spacing looks even
+    whatever the words (Justin, 11 Dec 2026)."""
+    return "".join(chr(code) + label[:9].center(9)
+                   for code, label in ((1, red), (2, green), (3, yellow), (6, cyan)))
+
+
 # -- pages --------------------------------------------------------------------
 
 class Subpage:

@@ -372,8 +372,7 @@ def build(towns, data, area, first_page, tz, now=None):
             else:
                 rows[r] += cell
                 r += 1
-        subs.append(footer(rows, issued, RED + "Logbook   " + GREEN + "Watch    "
-                           + YELLOW + "Towns     " + CYAN + "Index"))
+        subs.append(footer(rows, issued, teletext.fastext("Logbook", "Watch", "Towns", "Index")))
     files[f"W{numbers[0]:03X}"] = tti(numbers[0], subs,
                                        [0x200, 0x300, numbers[1], 0x100, 0x100, 0x8FF],
                                        f"Weather: {area or 'the area'}")
@@ -384,7 +383,7 @@ def build(towns, data, area, first_page, tz, now=None):
         nxt = numbers[i + 2] if i + 2 < len(numbers) else numbers[0]
         prev = numbers[i]               # the town before, or the area page for the first
         daily, hourly, _ = data.get(name, ([], [], ""))
-        fast = (RED + "Logbook   " + GREEN + "Prev town" + YELLOW + "Next town " + CYAN + "Weather")
+        fast = teletext.fastext("Logbook", "Prev town", "Next town", "Weather")
         links = [0x200, prev, nxt, numbers[0], 0x100, 0x8FF]
         subs = []
         upcoming = [d for d in hourly if when(d["time"]) >= now - datetime.timedelta(hours=1, minutes=30)]
