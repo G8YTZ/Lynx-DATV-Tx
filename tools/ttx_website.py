@@ -403,13 +403,23 @@ def write_page(no, subs, numbers, description):
     return "\r\n".join(lines) + "\r\n"
 
 
-def index_page(entries, last=None):
+def key_label(title):
+    """A coloured key's label: nine characters, so the title if it fits,
+    else its first word ("Lynx family" -> "Lynx")."""
+    title = title.strip()
+    return title if len(title) <= 9 else title.split()[0][:9]
+
+
+def index_page(entries, green=None, yellow=None):
     """Page 100 from what is on air: the logbook, how to watch, then the
     website's pages and the others (weather, wiki). entries: [(page number,
     title)]. Twelve lines a screen; a longer index runs on to rotating
-    subpages (1/2, 2/2...), so nothing is cut off. Green and yellow as on
-    every page: Previous goes round to the last website page, Next to the
-    first page listed, so the pages make a loop through the index."""
+    subpages (1/2, 2/2...), so nothing is cut off. Its coloured keys are
+    shortcuts, as Ceefax's index was (Justin, 11 Dec 2026): green and yellow
+    are (page, label) given by Lynx-Tx, the wiki and the weather, else How
+    to watch and the first page listed."""
+    green = green or (0x300, "Watch")
+    yellow = yellow or ((entries[0][0], "Next") if entries else (0x100, ""))
     lines = sorted([(0x200, "Logbook: stations worked"), (0x300, f"How to watch {STATION}")] + entries)
     per = 12                                    # rows 9 to 20
     chunks = [lines[i:i + per] for i in range(0, len(lines), per)][:MAX_SUBPAGES] or [[]]
@@ -426,12 +436,12 @@ def index_page(entries, last=None):
         rows[22] = WHITE + " Press the" + RED + "red" + WHITE + "button for the logbook."
         if more:
             rows[23] = " " * (38 - len(more)) + YELLOW + more
-        rows[24] = teletext.fastext("Logbook", "Previous", "Next", "Index")
+        rows[24] = teletext.fastext("Logbook", green[1], yellow[1], "Index")
         out += [f"PN,100{j if many else 0:02X}", f"SC,{j if many else 0:04X}", "PS,8000"]
         out += ["OL,%d,%s" % (n, "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c)
                                          for c in teletext.from_text(rows[n])[:40]))
                 for n in sorted(rows)]
-        out.append("FL,200,%03X,%03X,100,100,8FF" % (last or 0x100, entries[0][0] if entries else 0x100))
+        out.append("FL,200,%03X,%03X,100,100,8FF" % (green[0], yellow[0]))
     return "\r\n".join(out) + "\r\n"
 
 
@@ -547,6 +557,8 @@ def main():
     ap.add_argument("--index", action="store_true", help="also write page 100, the index")
     ap.add_argument("--extra", action="append", default=[],
                     help='"800 Weather" : another page on air, for the index (repeat)')
+    ap.add_argument("--index-green", default="", help='"610 Lynx family": the index\'s green key')
+    ap.add_argument("--index-yellow", default="", help='"800 Weather": the index\'s yellow key')
     ap.add_argument("--from-dir", help="saved wp_<id>.json files instead of the site")
     ap.add_argument("--out", help="also write the TTI files here")
     ap.add_argument("--post", action="append", default=[], help="Lynx-Tx address (repeat)")
@@ -628,8 +640,10 @@ def main():
     numbers.sort()
     files = {f"P{pno:03X}": write_page(pno, subs, numbers, de) for pno, (subs, de) in made.items()}
     if a.index:
+        keys = [(e[0][0], key_label(e[0][1])) if e else None
+                for e in (extras([a.index_green]), extras([a.index_yellow]))]
         files["P100"] = index_page([(no, t) for no, (w, t) in sorted(pages.items())
-                                    if no in made] + extras(a.extra), max(numbers) if numbers else None)
+                                    if no in made] + extras(a.extra), *keys)
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         for name, text in files.items():

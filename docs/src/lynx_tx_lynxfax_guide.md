@@ -49,14 +49,14 @@ The card lists the pages on air. Each page's header row shows **LynxFax**, the p
 
 Pages run from 100 to 899. Each page made by Lynx-Tx has the four coloured keys along the bottom row, each label centred in its quarter of the row:
 
-| Key | On the index, website and wiki pages | On the logbook and how to watch |
-|---|---|---|
-| Red | **Logbook** (200) | **Logbook** (200) |
-| Green | **Previous**: the page before | **Watch**: how to watch (300) |
-| Yellow | **Next**: the page after | **Weather** while the weather is on |
-| Cyan | **Index** (100) | **Index** (100) |
+| Key | On the index | On the website and wiki pages | On the logbook and how to watch |
+|---|---|---|---|
+| Red | **Logbook** (200) | **Logbook** (200) | **Logbook** (200) |
+| Green | The wiki's first page (**Lynx**), else **Watch** (300) | **Previous**: the page before | **Watch** (300) |
+| Yellow | **Weather**, else **Next** | **Next**: the page after | **Weather** while the weather is on |
+| Cyan | **Index** (100) | **Index** (100) | **Index** (100) |
 
-So green and yellow step back and forth through the pages, like turning the pages of a magazine. The website pages and the index make a loop: Next from the last page goes to the index, and Previous from the index to the last page. Inside the weather pages they step through the towns instead (the Weather Guide).
+On the index, green and yellow are shortcuts to the main sections, as Ceefax's index was: the wiki and the weather, when they are on. A label has nine characters, so a longer title gives its first word (the wiki's "Lynx family" shows as **Lynx**). On the website and wiki pages, green and yellow step back and forth through the pages, like turning the pages of a magazine; from the first and last they go back to the index. Inside the weather pages they step through the towns instead (the Weather Guide).
 
 Choose page numbers with room between the groups, so each card has its own block: 400s for the website, 600s for the wiki, 800s for the weather. The wiki and weather cards refuse a number another card already uses, and 100, 200 and 300 are LynxFax's own.
 
@@ -64,7 +64,7 @@ Choose page numbers with room between the groups, so each card has its own block
 
 The first time teletext is turned on, Lynx-Tx copies its **starter pages** into `config/teletext/` on the ROCK: an index (100) and a How to watch page (300). From then on they are yours: an update never overwrites a page there. Deleting a starter page from `config/teletext/` brings the original back at the next TX On.
 
-- **The index:** Tick **Write the index (page 100) from these** on the LynxFax website card, and Lynx-Tx keeps page 100 up to date: the logbook, how to watch, the website pages, the wiki and the weather, each with its page number. The wiki has one line, its first page: Previous and Next lead on from there. An index longer than twelve lines runs on to rotating subpages (1/2, 2/2), so nothing is left off.
+- **The index:** Tick **Write the index (page 100) from these** on the LynxFax website card, and Lynx-Tx keeps page 100 up to date: the logbook, how to watch, the website pages, the wiki and the weather, each with its page number. The wiki has one line, its first page: Previous and Next lead on from there. An index longer than twelve lines runs on to rotating subpages (1/2, 2/2), so nothing is left off. Its green and yellow keys lead to the wiki and the weather (Section 3).
 - **How to watch:** Edit `config/teletext/P300.tti` for your repeater: draw it in edit.tf (Section 9.1) and save it over the starter page.
 
 # 5. The Logbook (Page 200)

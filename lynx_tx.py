@@ -4138,9 +4138,11 @@ def website_watch():
                 cmd.append("--index")
                 w = ttx_weather_settings()
                 if w.get("on") and METOFFICE_KEY_PATH.exists():
-                    cmd += ["--extra", f"{w['first']} Weather: {w.get('area') or 'the area'}"]
+                    cmd += ["--extra", f"{w['first']} Weather: {w.get('area') or 'the area'}",
+                            "--index-yellow", f"{w['first']} Weather"]
                 for no, title in wiki_entries()[:1]:   # the wiki's first page only:
-                    cmd += ["--extra", f"{no} {title}"]  # Previous/Next lead on from it
+                    cmd += ["--extra", f"{no} {title}",  # Previous/Next lead on from it
+                            "--index-green", f"{no} {title}"]
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
                                    cwd=str(APP_DIR))
