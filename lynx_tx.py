@@ -258,8 +258,8 @@ DEFAULT_CONFIG = {
     # "first", a page for each town after it. The key is kept apart, in
     # config/metoffice_key. Two calls a town each run: eight towns every two
     # hours is 192 a day, inside the free plan's 360.
-    "ttx_weather": {"on": False, "first": "800", "area": "East Kent", "every_min": 120,
-                    "towns": ""},
+    "ttx_weather": {"on": False, "first": "800", "area": "", "every_min": 120,
+                    "towns": "", "locator": ""},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
@@ -4160,17 +4160,7 @@ WEATHER_WAKE = threading.Event()
 
 
 def ttx_weather_settings() -> dict:
-    s = {**DEFAULT_CONFIG["ttx_weather"], **(config.get("ttx_weather") or {})}
-    if not (s.get("towns") or "").strip():
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("ttx_weather", APP_DIR / "tools" / "ttx_weather.py")
-        mod = importlib.util.module_from_spec(spec)
-        try:
-            spec.loader.exec_module(mod)
-            s["towns"] = mod.TOWNS
-        except Exception:
-            pass
-    return s
+    return {**DEFAULT_CONFIG["ttx_weather"], **(config.get("ttx_weather") or {})}
 
 
 def weather_watch():
@@ -4184,7 +4174,7 @@ def weather_watch():
         weather_yellow(bool(s.get("on") and METOFFICE_KEY_PATH.exists()), s.get("first", "800"))
         if s.get("on") and METOFFICE_KEY_PATH.exists():
             cmd = [sys.executable, str(script), "--first", s["first"], "--area", s.get("area") or "",
-                   "--post", "http://127.0.0.1:8080"]
+                   "--locator", s.get("locator") or "", "--post", "http://127.0.0.1:8080"]
             for line in (s.get("towns") or "").splitlines():
                 if line.strip():
                     cmd += ["--town", line.strip()]
@@ -4225,9 +4215,10 @@ def weather_yellow(on, first):
 class WeatherRequest(BaseModel):
     on: bool
     first: str = "800"
-    area: str = "East Kent"
+    area: str = ""
     every_min: int = 120
     towns: str = ""
+    locator: str = ""
     key: str = ""               # empty: keep the key already set
     forget_key: bool = False
 
@@ -4251,12 +4242,16 @@ def api_ttx_weather_set(req: WeatherRequest):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     first = req.first.strip()
+    locator = re.sub(r"[^A-Za-z0-9]", "", req.locator).upper()
     try:
-        towns = mod.parse_towns(req.towns) if req.towns.strip() else mod.parse_towns(mod.TOWNS)
+        towns = mod.parse_towns(req.towns)
+        if locator:
+            mod.locator_point(locator)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    if not towns:
-        raise HTTPException(400, "give at least one town")
+    if req.on and not towns and not locator:
+        raise HTTPException(400, "give the towns, or the repeater's locator for one local page")
+    towns = towns or [("Local", 0, 0)]
     if not re.match(r"^[1-8][0-9]{2}$", first) or int(first) + len(towns) > 899:
         raise HTTPException(400, "the first page is 100 to 899, with room for every town after it")
     numbers = {mod.page_no(int(first, 16), i) for i in range(len(towns) + 1)}
@@ -4282,9 +4277,10 @@ def api_ttx_weather_set(req: WeatherRequest):
     if req.on and not METOFFICE_KEY_PATH.exists():
         raise HTTPException(400, "enter the Met Office key first")
     old = ttx_weather_settings()
-    towns_text = "\n".join(f"{n} {la:.3f} {lo:.3f}" for n, la, lo in towns)
+    towns_text = "\n".join(f"{n} {la:.3f} {lo:.3f}" for n, la, lo in mod.parse_towns(req.towns))
     config["ttx_weather"] = {"on": req.on, "first": first, "area": req.area.strip()[:24],
-                             "every_min": max(30, min(req.every_min, 720)), "towns": towns_text}
+                             "every_min": max(30, min(req.every_min, 720)), "towns": towns_text,
+                             "locator": locator}
     save_config(config)
     if not req.on and old.get("on"):
         _weather_take_off()
@@ -5594,18 +5590,26 @@ PAGE = """<!DOCTYPE html>
                   <input type="text" id="wx-first" maxlength="3" placeholder="800" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
-                <div class="col-5">
+                <div class="col-3">
                   <label class="small text-muted">Area</label>
                   <input type="text" id="wx-area" maxlength="24" placeholder="East Kent" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
-                <div class="col-4">
+                <div class="col-3">
+                  <label class="small text-muted">Locator</label>
+                  <input type="text" id="wx-locator" maxlength="10" placeholder="JO01HC" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase">
+                </div>
+                <div class="col-3">
                   <label class="small text-muted">Every (min)</label>
                   <input type="number" min="30" max="720" id="wx-every" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
-              <label class="small text-muted">Towns, one a line: name, latitude, longitude (each gets its own page, in this order)</label>
+              <label class="small text-muted">Towns, one a line: name, latitude, longitude (each gets its own page, in this order).
+                None: one page for the locator. Examples:
+                <a href="#" style="color:#facc15" onclick="return weatherExample('east')">East Kent</a>,
+                <a href="#" style="color:#facc15" onclick="return weatherExample('mid')">Mid Kent</a></label>
               <textarea id="wx-towns" rows="8" placeholder="Dover 51.126 1.313"
                         class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
                         style="font-family:monospace;color:#fff"></textarea>
@@ -6042,12 +6046,13 @@ let wxSaved = 0, wxTyped = false;
 async function weatherPoll() {
   let j;
   try { j = await (await fetch('/api/ttx-weather')).json(); } catch (e) { return; }
-  const ids = ['wx-on', 'wx-first', 'wx-area', 'wx-every', 'wx-towns', 'wx-key'];
+  const ids = ['wx-on', 'wx-first', 'wx-area', 'wx-locator', 'wx-every', 'wx-towns', 'wx-key'];
   const busy = ids.some(id => document.activeElement === document.getElementById(id));
   if (!busy && !wxTyped && Date.now() - wxSaved > 4000) {
     document.getElementById('wx-on').checked = !!j.on;
     document.getElementById('wx-first').value = j.first || '800';
     document.getElementById('wx-area').value = j.area || '';
+    document.getElementById('wx-locator').value = j.locator || '';
     document.getElementById('wx-every').value = j.every_min || 120;
     document.getElementById('wx-towns').value = j.towns || '';
     document.getElementById('wx-key').value = j.key || '';
@@ -6067,6 +6072,7 @@ async function saveWeather(extra) {
     on: document.getElementById('wx-on').checked,
     first: document.getElementById('wx-first').value.trim() || '800',
     area: document.getElementById('wx-area').value.trim(),
+    locator: document.getElementById('wx-locator').value.trim(),
     every_min: parseInt(document.getElementById('wx-every').value) || 120,
     towns: document.getElementById('wx-towns').value,
     key: document.getElementById('wx-key').value.trim()}, extra || {}));
@@ -6081,7 +6087,22 @@ async function forgetWeatherKey() {
   saveWeather({forget_key: true});
 }
 
-['wx-on', 'wx-first', 'wx-area', 'wx-every', 'wx-towns', 'wx-key'].forEach(id =>
+const WX_EXAMPLES = {
+  east: ['East Kent', 'Folkestone 51.081 1.166', 'Dover 51.126 1.313', 'Deal 51.223 1.402',
+         'Ramsgate 51.335 1.420', 'Margate 51.389 1.386', 'Canterbury 51.280 1.079',
+         'Ashford 51.146 0.875', 'Maidstone 51.272 0.522'],
+  mid: ['Mid Kent', 'Maidstone 51.272 0.522', 'Rochester 51.388 0.506', 'Gillingham 51.389 0.549',
+        'Sittingbourne 51.340 0.733', 'Faversham 51.316 0.891', 'Ashford 51.146 0.875',
+        'Tonbridge 51.195 0.275', 'Tunbridge Wells 51.132 0.263']};
+function weatherExample(which) {
+  const e = WX_EXAMPLES[which];
+  document.getElementById('wx-area').value = e[0];
+  document.getElementById('wx-towns').value = e.slice(1).join('\\n');
+  wxTyped = true;
+  return false;
+}
+
+['wx-on', 'wx-first', 'wx-area', 'wx-locator', 'wx-every', 'wx-towns', 'wx-key'].forEach(id =>
   document.getElementById(id).addEventListener('input', () => { wxTyped = true; }));
 weatherPoll();
 setInterval(weatherPoll, 10000);

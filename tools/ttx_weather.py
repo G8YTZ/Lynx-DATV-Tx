@@ -51,8 +51,10 @@ AGENT = "LynxFax/1.0 (G8YTZ)"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "..", "config")
 
-# East Kent, as asked for (Justin, 11 Dec 2026): name, latitude, longitude.
-TOWNS = """Folkestone 51.081 1.166
+# Examples for the card (name, latitude, longitude). Nothing is assumed: a
+# Lynx-Tx with no towns gives one page for its own locator (11 Dec 2026, so a
+# repeater elsewhere never gets Kent's weather).
+EAST_KENT = """Folkestone 51.081 1.166
 Dover 51.126 1.313
 Deal 51.223 1.402
 Ramsgate 51.335 1.420
@@ -60,6 +62,33 @@ Margate 51.389 1.386
 Canterbury 51.280 1.079
 Ashford 51.146 0.875
 Maidstone 51.272 0.522"""
+MID_KENT = """Maidstone 51.272 0.522
+Rochester 51.388 0.506
+Gillingham 51.389 0.549
+Sittingbourne 51.340 0.733
+Faversham 51.316 0.891
+Ashford 51.146 0.875
+Tonbridge 51.195 0.275
+Tunbridge Wells 51.132 0.263"""
+
+
+def locator_point(loc):
+    """The middle of a Maidenhead square (4, 6 or 8 characters): (lat, lon)."""
+    loc = re.sub(r"[^A-Za-z0-9]", "", loc or "").upper()
+    if not re.match(r"^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$", loc):
+        raise ValueError(f"'{loc}' is not a locator (JO01, JO01HB)")
+    lon = (ord(loc[0]) - 65) * 20 - 180 + int(loc[2]) * 2
+    lat = (ord(loc[1]) - 65) * 10 - 90 + int(loc[3])
+    w, h = 2.0, 1.0
+    if len(loc) >= 6:
+        w, h = w / 24, h / 24
+        lon += (ord(loc[4]) - 65) * w
+        lat += (ord(loc[5]) - 65) * h
+    if len(loc) == 8:
+        w, h = w / 10, h / 10
+        lon += int(loc[6]) * w
+        lat += int(loc[7]) * h
+    return round(lat + h / 2, 4), round(lon + w / 2, 4)
 
 # The Met Office's significant weather codes, in words that fit 13 columns.
 WEATHER = {
@@ -346,8 +375,9 @@ def send(base, name, text):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--town", action="append", default=[],
-                    help='"Dover 51.126 1.313" (repeat); default: East Kent')
-    ap.add_argument("--area", default="East Kent", help="the area, for page 800")
+                    help='"Dover 51.126 1.313" (repeat); none: one page for --locator')
+    ap.add_argument("--locator", default="", help="the repeater's locator, used when no towns are given")
+    ap.add_argument("--area", default="", help="the area, for page 800")
     ap.add_argument("--first", default="800", help="the area's page; towns follow (801, 802...)")
     ap.add_argument("--tz", default="Europe/London")
     ap.add_argument("--key-file", default=os.path.join(CONFIG, "metoffice_key"))
@@ -359,9 +389,12 @@ def main():
     ap.add_argument("--state", default=os.path.join(CONFIG, "ttx_weather.json"))
     a = ap.parse_args()
 
-    towns = parse_towns("\n".join(a.town) if a.town else TOWNS)
+    towns = parse_towns("\n".join(a.town))
+    if not towns and a.locator:
+        lat, lon = locator_point(a.locator)
+        towns = [((a.area or "Local")[:16], lat, lon)]
     if not towns:
-        raise SystemExit("no towns")
+        raise SystemExit("no towns and no locator: give one or the other")
     if not re.match(r"^[1-8][0-9]{2}$", a.first) or int(a.first) + len(towns) > 899:
         raise SystemExit("the first page is 100 to 899, with room for every town after it")
     first_page = int(a.first, 16)
