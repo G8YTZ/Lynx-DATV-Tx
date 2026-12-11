@@ -367,7 +367,7 @@ def main():
     screens, answered = [], 0
     for u in a.unit or ["127.0.0.1"]:
         host, port, community = parse_unit(u, a.community)
-        where = "" if host in ("127.0.0.1", "localhost") else host
+        where = "" if host in ("127.0.0.1", "localhost") else host if port == 161 else f"{host}:{port}"
         try:
             values = walk(host, port, community)
         except (OSError, TimeoutError, ValueError, IndexError) as e:
