@@ -816,6 +816,74 @@ def auto_recover_cfg() -> dict:
     return {**AUTO_RECOVER, **(config.get("auto_recover") or {})}
 
 
+# Back on air after a restart (config "resume_tx", on unless set false):
+# whether a person wanted the transmitter on air, and whether auto-recover
+# had locked out, are kept in config/tx_state.json. When Lynx-Tx starts
+# (an update, a crash, a power cut at the site) and it was on air, it goes
+# back on air through the usual TX On path, PA sequencing and forward-power
+# check included. After TX Off, a lockout or a PA fault it stays off.
+TX_STATE_PATH = APP_DIR / "config" / "tx_state.json"
+
+
+def save_tx_state():
+    try:
+        TX_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = TX_STATE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"wanted": bool(tx_alarm["wanted"]),
+                                   "locked_out": bool(tx_alarm["locked_out"]),
+                                   "when": time.time()}))
+        os.replace(tmp, TX_STATE_PATH)
+    except OSError as e:
+        print(f"[resume] could not save the TX state: {e}")
+
+
+RESUME = {"pending": False}             # a back-on-air waiting; TX On or Off cancels it
+
+
+def resume_tx_watch():
+    """At start-up: back on air if it was on air before the restart. Waits
+    for the SDR (up to 3 minutes, as after a power cut it may still be
+    booting); if the key-up fails, auto-recover carries on from there."""
+    if not config.get("resume_tx", True):
+        return
+    try:
+        saved = json.loads(TX_STATE_PATH.read_text())
+    except (OSError, ValueError):
+        return
+    if not saved.get("wanted") or saved.get("locked_out"):
+        print("[resume] off air (or locked out) before the restart: staying off")
+        return
+    print("[resume] on air before the restart: going back on air when the SDR answers")
+    RESUME["pending"] = True
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        if not RESUME["pending"]:
+            return                      # someone pressed TX On or Off meanwhile
+        try:
+            if sdrs.probe(sdr_uri()):
+                break
+        except Exception:
+            pass
+        time.sleep(5)
+    else:
+        RESUME["pending"] = False
+        tx_alarm["fault"] = "back on air after a restart: the SDR did not answer within 3 minutes"
+        tx_alarm["wanted"] = True       # auto-recover keeps trying when it does
+        print(f"[resume] {tx_alarm['fault']}")
+        return
+    time.sleep(10)                      # let the mixer and the reference settle
+    if not RESUME["pending"]:
+        return
+    RESUME["pending"] = False
+    tx_alarm["wanted"] = True
+    try:
+        start_tx()
+        print("[resume] back on air")
+    except Exception as e:
+        tx_alarm["fault"] = f"back on air after a restart failed: {e}"
+        print(f"[resume] {tx_alarm['fault']}")
+
+
 def auto_recover_check():
     """Called every 5 s by tx_alarm_watch."""
     ar = auto_recover_cfg()
@@ -840,6 +908,7 @@ def auto_recover_check():
         tx_alarm["recoveries_recent"] = recent
         tx_alarm["locked_out"] = True
         tx_alarm["recovering"] = ""
+        save_tx_state()
         print(f"[recover] {len(recent)} restarts in {ar['window_min']} min - lockout "
               "until TX On is pressed")
         return
@@ -1223,6 +1292,7 @@ def fwd_check(proc):
         tx_alarm["fault"] = msg
         tx_alarm["pa_error"] = msg
         tx_alarm["wanted"] = False      # no auto-recover into a dead PA
+        save_tx_state()                 # nor back on air after a restart
         try:
             stop_tx()
         except Exception as e:
@@ -2811,12 +2881,16 @@ def api_start():
     # A person pressed TX On: they want to be on air, and any lockout is over.
     tx_alarm.update(wanted=True, locked_out=False)
     tx_alarm["recoveries_recent"].clear()
+    RESUME["pending"] = False
+    save_tx_state()
     return start_tx()
 
 
 @app.post("/api/stop")
 def api_stop():
     tx_alarm["wanted"] = False
+    RESUME["pending"] = False           # also cancels a pending back-on-air
+    save_tx_state()
     return stop_tx()
 
 
@@ -7679,6 +7753,7 @@ if __name__ == "__main__":
     threading.Thread(target=sdr_ref_watch, daemon=True).start()
     threading.Thread(target=mixer_watch, daemon=True).start()
     threading.Thread(target=tx_alarm_watch, daemon=True).start()
+    threading.Thread(target=resume_tx_watch, daemon=True).start()
     threading.Thread(target=pa_watch, daemon=True).start()
     threading.Thread(target=drive_loop, daemon=True).start()
     threading.Thread(target=epg_watch, daemon=True).start()
