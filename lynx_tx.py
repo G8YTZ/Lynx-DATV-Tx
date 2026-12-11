@@ -4266,8 +4266,10 @@ def api_ttx_weather_set(req: WeatherRequest):
             ref = (line.split() or [""])[0]
             if re.match(r"^[1-8][0-9A-Fa-f]{2}$", ref) and int(ref, 16) in numbers:
                 raise HTTPException(400, f"page {ref.upper()} is a website page: start the weather elsewhere")
-    key = req.key.strip()
-    if key and not re.match(r"^[A-Za-z0-9._-]{40,4000}$", key):
+    # Any printable characters, spaces and line breaks from the paste taken out:
+    # keys differ in form (a new key had characters the first did not, 11 Dec 2026).
+    key = re.sub(r"\s+", "", req.key)
+    if key and not re.match(r"^[\x21-\x7e]{20,8000}$", key):
         raise HTTPException(400, "that does not look like a Met Office DataHub key")
     METOFFICE_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
     if req.forget_key:
