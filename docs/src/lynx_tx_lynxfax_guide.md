@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: LynxFax Guide: Teletext on Your Repeater
-version: Version 1.0  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.1  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Overview
 
@@ -207,6 +207,16 @@ Then set **First page** on the teletext card to **150**, so a set opens on the c
 
 > The card is written under `config/`, which updates leave alone. Before December 2026 it was written into a file the repository tracks, and a changed copy stopped the installer updating: if that happens, see the Installation Guide, Section 11.14.
 
+## 10.3 The Clock Cracker
+
+`tools/ttx_clock_cracker.py` makes Ceefax's engineering test page, as on the BBC video disc: rows of divide signs and solid blocks, the longest runs of ones that teletext can send. On an analogue signal they starved a weak decoder of clock edges and the page broke up. LynxFax travels as data under DVB-S2's error correction, so here it is a tribute, and a quick check that a receiver's font lines up in a clean grid. It goes on **123**, the old speaking clock (TIM on the dial):
+
+```
+cd ~/lynx-tx
+python3 tools/ttx_clock_cracker.py
+curl -X POST --data-binary @config/seasonal/P123.tti http://127.0.0.1:8080/api/teletext/page/P123
+```
+
 # 11. What Goes on Air
 
 - **Public pages only:** Never a page that needs a log-in, from the website or anywhere else.
@@ -234,3 +244,4 @@ The Lynx-Tx log shows each card's looks, with any problems: `journalctl -u lynx-
 | Version | Date | Changes |
 |---|---|---|
 | 1.0 | 11 December 2026 | First edition: teletext on, page numbers and the coloured keys, the index and How to watch, the logbook, website pages, wiki pages, MIC (the Monitoring & Information Centre), your own pages and the Christmas card |
+| 1.1 | 11 December 2026 | The clock cracker on P123 (Section 10.3) |
