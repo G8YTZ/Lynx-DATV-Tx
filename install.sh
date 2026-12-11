@@ -412,6 +412,17 @@ net.core.wmem_max = 16777216
 SYSCTL
 sudo sysctl -q -p /etc/sysctl.d/90-lynx.conf && note "UDP buffers: up to 16 MB"
 
+# --- System log ------------------------------------------------
+# A clip the hardware decoder disliked logged an error a second, and the
+# journal reached 1.9 GB (GB3OO, 11 Dec 2026). Capped, so no flood can
+# fill the disk; restarting journald leaves Lynx-Tx running and logging.
+if [ ! -f /etc/systemd/journald.conf.d/lynx-tx.conf ]; then
+  sudo mkdir -p /etc/systemd/journald.conf.d
+  printf '[Journal]\nSystemMaxUse=500M\n' | sudo tee /etc/systemd/journald.conf.d/lynx-tx.conf >/dev/null
+  sudo systemctl restart systemd-journald
+fi
+note "System log: at most 500 MB"
+
 # --- 9. Service ------------------------------------------------
 step "9/9 Service: start at boot"
 sudo tee /etc/systemd/system/lynx-tx.service >/dev/null <<EOF
