@@ -6,6 +6,8 @@ Companion to the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receive
 
 **Status: Stable.** In service on the GB3OO and GB3JT repeaters. Feedback and bug reports welcome.
 
+**Branches:** `main` is the stable release and the recommended version to deploy; the installer uses it. `beta` has the latest features, for testing before they go into `main` (install it with `bash -s -- --branch beta` on the end of the install command).
+
 ![Lynx-Tx wiring](docs/wiring.svg)
 
 ## Features
@@ -19,7 +21,7 @@ Companion to the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receive
 - **Automatic Drive Control:** Holds the forward power at a target as the PA warms and cools, never above the power slider, and holds still rather than chase a fault; return loss protection with a reflected power probe
 - **Programme guide and time:** Now and next and 8 days ahead, from a Lynx Deck's schedule or Bitfocus Companion, with network time and automatic BST changeover; while the built-in Media player is on air, the whole guide names the clip (Now, Next and the listing ahead), and the schedule returns when you cut back; BATC chat on air
 - **Stream out and SRT out:** What is on air to BATC by RTMP (H.265 as transmitted, or H.264 on the video hardware), and the whole transport stream as transmitted to an edge server such as [Lynx-Edge](https://github.com/G8YTZ/Lynx-Edge) by SRT, encrypted if you like; a rate cap stops a slow site upload clipping the stream; both run apart from the transmitter
-- **LynxFax teletext (beta):** Real EBU teletext, our own CEEFAX, in the DVB stream (EN 300 472), shown on the teletext key by VLC, Enigma2 boxes and TVs with a DVB tuner, with Fastext coloured keys; pages are TTI files (draw them in edit.tf), and other machines can send pages in, such as pages made from the repeater's website (tools/ttx_website.py); page 200 keeps itself up to date from the repeater's QRZ logbook (LynxFax logbook card: callsign and the logbook's API key)
+- **LynxFax teletext:** Real EBU teletext, our own CEEFAX, in the DVB stream (EN 300 472), shown on the teletext key by VLC, Enigma2 boxes and TVs with a DVB tuner, with Fastext coloured keys; pages are TTI files (draw them in edit.tf), and other machines can send pages in, such as pages made from the repeater's website (tools/ttx_website.py); page 200 keeps itself up to date from the repeater's QRZ logbook (LynxFax logbook card: callsign and the logbook's API key)
 - **Power cut resilient:** A fixed LAN address set from the page, and a power slider padlock
 - **One page** for source, encoder, identity, frequency, power, TX on and off, restart and shut down
 
