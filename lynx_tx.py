@@ -4168,6 +4168,22 @@ def weather_watch():
     LynxFax weather pages; a page is sent only when it has changed
     (tools/ttx_weather.py)."""
     script = APP_DIR / "tools" / "ttx_weather.py"
+    # A restart (an update) does not look again if the last look is recent
+    # and its pages are still on air: each look costs two calls a town
+    # (Justin, 11 Dec 2026: updates were spending the allowance).
+    try:
+        last = float(json.loads((APP_DIR / "config" / "ttx_weather.json").read_text()).get("last") or 0)
+    except (OSError, ValueError):
+        last = 0
+    s = ttx_weather_settings()
+    wait = max(30, int(s.get("every_min") or 240)) * 60
+    left = last + wait - time.time()
+    if s.get("on") and 0 < left and any(TTX_DIR.glob("W[1-8]*.tti")):
+        WEATHER.update(when=last, ok=True,
+                       message=f"Pages from the last look kept; next look in {int(left // 60)} min")
+        weather_yellow(bool(METOFFICE_KEY_PATH.exists()), s.get("first", "800"))
+        WEATHER_WAKE.wait(left)
+        WEATHER_WAKE.clear()
     while True:
         s = ttx_weather_settings()
         wait = max(30, int(s.get("every_min") or 240)) * 60

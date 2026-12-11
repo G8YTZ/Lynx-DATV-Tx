@@ -488,6 +488,8 @@ def main():
         data[name] = (daily, hourly, max(run1, run2))
     st.setdefault("calls", {})
     st["calls"] = {today: calls}
+    if not a.from_dir and not problems:
+        st["last"] = time.time()            # Lynx-Tx's restarts wait for the next look
 
     files = build(towns, data, a.area, first_page, tz)
     if a.out:
