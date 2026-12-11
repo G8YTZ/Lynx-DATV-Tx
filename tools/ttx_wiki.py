@@ -258,7 +258,8 @@ def main():
     if not wanted:
         raise SystemExit("choose at least one section (--map \"610 Watch it now\"); --list shows them")
     same = (st.get("page") == a.page and st.get("revid") == revid
-            and st.get("map") == [list(w) for w in wanted] and st.get("built"))
+            and st.get("map") == [list(w) for w in wanted] and st.get("built")
+            and st.get("format") == web.FORMAT)
     fetched, skipped = 0, []
     if same:
         built = {int(k, 16): v for k, v in st["built"].items()}
@@ -292,7 +293,7 @@ def main():
                 skipped.append(f"{no:03X} (last {cut_screens} screens: too long for one page)")
             if subs:
                 built[no] = subs
-        st.update(page=a.page, api=api, revid=revid, map=[list(w) for w in wanted],
+        st.update(page=a.page, api=api, revid=revid, format=web.FORMAT, map=[list(w) for w in wanted],
                   built={f"{k:03X}": v for k, v in built.items()}, skipped=skipped)
     skipped = skipped or st.get("skipped", [])
 

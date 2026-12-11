@@ -382,9 +382,10 @@ def build(towns, data, area, first_page, tz, now=None):
     for i, (name, _, _) in enumerate(towns):
         no = numbers[i + 1]
         nxt = numbers[i + 2] if i + 2 < len(numbers) else numbers[0]
+        prev = numbers[i]               # the town before, or the area page for the first
         daily, hourly, _ = data.get(name, ([], [], ""))
-        fast = (RED + "Logbook   " + GREEN + "Watch    " + YELLOW + "Next town " + CYAN + "Weather")
-        links = [0x200, 0x300, nxt, numbers[0], 0x100, 0x8FF]
+        fast = (RED + "Logbook   " + GREEN + "Prev town" + YELLOW + "Next town " + CYAN + "Weather")
+        links = [0x200, prev, nxt, numbers[0], 0x100, 0x8FF]
         subs = []
         upcoming = [d for d in hourly if when(d["time"]) >= now - datetime.timedelta(hours=1, minutes=30)]
         if upcoming:

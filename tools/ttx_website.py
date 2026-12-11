@@ -284,7 +284,10 @@ def banner(title, sub):
     return {1: top, 2: top, 3: BLUE + NEWBG + WHITE + " " + sub[:36], 4: RULE}
 
 
-FASTEXT = RED + "Logbook   " + GREEN + "Watch    " + YELLOW + "Next      " + CYAN + "Index"
+FASTEXT = RED + "Logbook   " + GREEN + "Previous " + YELLOW + "Next      " + CYAN + "Index"
+# Bumped when the page layout or the Fastext links change, so pages built
+# before are rebuilt rather than sent again from the saved state.
+FORMAT = 2
 
 
 class _Find(html.parser.HTMLParser):
@@ -377,10 +380,13 @@ def build(no, title, page_html):
 
 
 def links_for(no, numbers):
-    """Fastext: red logbook, green how to watch, yellow the next page of the
-    run (else the next website page, else the index), cyan the index."""
+    """Fastext: red logbook, green the page before (else the index), yellow
+    the next page (else the index), cyan the index. Green and yellow step
+    back and forth through the pages (Justin, 11 Dec 2026)."""
     later = [n for n in numbers if n > no]
-    return [0x200, 0x300, later[0] if later else 0x100, 0x100, 0x100, 0x8FF]
+    earlier = [n for n in numbers if n < no]
+    return [0x200, earlier[-1] if earlier else 0x100, later[0] if later else 0x100,
+            0x100, 0x100, 0x8FF]
 
 
 def write_page(no, subs, numbers, description):
@@ -590,7 +596,7 @@ def main():
             skipped.append(f"{no:03X} (no website page {wp_id})")
             continue
         if old and old.get("modified") == dates[wp_id] and old.get("no") == no \
-                and old.get("title") == title:
+                and old.get("title") == title and old.get("format") == FORMAT:
             built = {int(k, 16): v for k, v in old["built"].items()}
         else:
             try:
@@ -604,7 +610,7 @@ def main():
                 st["pages"].pop(key, None)
                 continue
             built = build(no, title, page_html)
-            st["pages"][key] = {"modified": dates[wp_id], "no": no, "title": title,
+            st["pages"][key] = {"modified": dates[wp_id], "no": no, "title": title, "format": FORMAT,
                                 "built": {f"{k:03X}": v for k, v in built.items()}}
         for pno, subs in built.items():
             numbers.append(pno)
