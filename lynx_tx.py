@@ -4244,11 +4244,14 @@ def api_ttx_weather_set(req: WeatherRequest):
     first = req.first.strip()
     locator = re.sub(r"[^A-Za-z0-9]", "", req.locator).upper()
     try:
-        towns = mod.parse_towns(req.towns)
         if locator:
             mod.locator_point(locator)
+        town_text = mod.fill_places(req.towns, locator)     # names only: found
+        towns = mod.parse_towns(town_text)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"looking up the towns: {e}; or give each town's latitude and longitude")
     if req.on and not towns and not locator:
         raise HTTPException(400, "give the towns, or the repeater's locator for one local page")
     towns = towns or [("Local", 0, 0)]
@@ -4277,7 +4280,7 @@ def api_ttx_weather_set(req: WeatherRequest):
     if req.on and not METOFFICE_KEY_PATH.exists():
         raise HTTPException(400, "enter the Met Office key first")
     old = ttx_weather_settings()
-    towns_text = "\n".join(f"{n} {la:.3f} {lo:.3f}" for n, la, lo in mod.parse_towns(req.towns))
+    towns_text = "\n".join(f"{n} {la:.3f} {lo:.3f}" for n, la, lo in mod.parse_towns(town_text))
     config["ttx_weather"] = {"on": req.on, "first": first, "area": req.area.strip()[:24],
                              "every_min": max(30, min(req.every_min, 720)), "towns": towns_text,
                              "locator": locator}
@@ -5606,7 +5609,7 @@ PAGE = """<!DOCTYPE html>
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
-              <label class="small text-muted">Towns, one a line: name, latitude, longitude (each gets its own page, in this order).
+              <label class="small text-muted">Towns, one a line: a name (found for you, nearest the locator), or name, latitude, longitude; each gets its own page, in this order.
                 None: one page for the locator. Examples:
                 <a href="#" style="color:#facc15" onclick="return weatherExample('east')">East Kent</a>,
                 <a href="#" style="color:#facc15" onclick="return weatherExample('mid')">Mid Kent</a></label>

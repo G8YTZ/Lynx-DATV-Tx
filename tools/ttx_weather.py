@@ -146,6 +146,49 @@ def first(d, *names):
     return None
 
 
+PLACES = "https://api.postcodes.io/places"     # OS Open Names, no key needed
+
+
+def find_place(name, near=None):
+    """(latitude, longitude) of a UK town by name, from postcodes.io (Ordnance
+    Survey's open gazetteer). Several of that name (Leeds the city, Leeds by
+    Maidstone): the one nearest the repeater's locator; towns before villages."""
+    q = urllib.parse.urlencode({"q": name, "limit": 50})
+    req = urllib.request.Request(f"{PLACES}?{q}", headers={"User-Agent": AGENT})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        found = json.loads(r.read().decode("utf-8")).get("result") or []
+    want = re.sub(r"[^a-z]", "", name.lower())
+    same = [p for p in found if re.sub(r"[^a-z]", "", str(p.get("name_1", "")).lower()) == want]
+    places = same or found
+    if not places:
+        raise ValueError(f"'{name}': no such place found; give its latitude and longitude")
+    rank = {"City": 0, "Town": 1, "Suburban Area": 2, "Village": 3}
+
+    def key(p):
+        d = 0.0
+        if near:
+            d = ((p["latitude"] - near[0]) ** 2 + ((p["longitude"] - near[1]) * 0.63) ** 2) ** 0.5
+        return (round(d, 1), rank.get(p.get("local_type"), 4)) if near else (rank.get(p.get("local_type"), 4), 0)
+    best = min(places, key=key)
+    return round(best["latitude"], 3), round(best["longitude"], 3)
+
+
+def fill_places(text, locator=""):
+    """The towns, with a latitude and longitude found for any line that is
+    only a name (11 Dec 2026: names are what people type)."""
+    near = locator_point(locator) if locator else None
+    out = []
+    for line in (text or "").splitlines():
+        line = line.split("#")[0].strip()
+        if not line:
+            continue
+        if not re.search(r"-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?$", line):
+            lat, lon = find_place(line, near)
+            line = f"{line} {lat} {lon}"
+        out.append(line)
+    return "\n".join(out)
+
+
 def parse_towns(text):
     out = []
     for line in (text or "").splitlines():
@@ -154,7 +197,7 @@ def parse_towns(text):
             continue
         m = re.match(r"^(.+?)[\s,]+(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)$", line)
         if not m:
-            raise ValueError(f"'{line}': give a name, latitude and longitude (Dover 51.126 1.313)")
+            raise ValueError(f"'{line}': give a name, or a name, latitude and longitude (Dover 51.126 1.313)")
         name, lat, lon = m.group(1).strip(), float(m.group(2)), float(m.group(3))
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             raise ValueError(f"'{line}': latitude and longitude out of range")
