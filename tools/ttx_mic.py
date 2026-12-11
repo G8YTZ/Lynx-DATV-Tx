@@ -279,37 +279,66 @@ def render(syntax, units, v):
 
 # ── The pages ─────────────────────────────────────────────────
 
+def _col(cols, *ends, skip=()):
+    """The first cell whose column name ends with one of ends."""
+    for (name, syntax, units), v in cols:
+        if name.endswith(ends) and not name.endswith(skip):
+            return (name, syntax, units), v
+    return None
+
+
+def table_line(cols, idx):
+    """One table row as a line: its name, then state, rate and viewers."""
+    name = _col(cols, "Name", skip=("FeedName",)) or _col(cols, "FeedName")
+    label = str(name[1]) if name else "Row " + ".".join(map(str, idx))
+    parts, colour = [], WHITE
+    state = _col(cols, "State", "OnAir")
+    if state:
+        (n, syn, u), v = state
+        if syn.startswith("TruthValue"):
+            text, colour = ("On air", GREEN) if v == 1 else ("Off air", WHITE)
+        else:
+            text, colour = render(syn, u, v)
+        parts.append(text)
+    rate = _col(cols, "Rate")
+    if rate:
+        parts.append(render(rate[0][1], rate[0][2], rate[1])[0])
+    viewers = _col(cols, "Viewers")
+    if viewers and viewers[1]:
+        parts.append(f"{viewers[1]} viewers")
+    return label, " ".join(parts), colour
+
+
 def unit_screens(where, values, objects, branches):
-    """[(subtitle, [(label, text, colour)])] for one unit's walk."""
+    """[(subtitle, [(label, text, colour)])] for one unit's walk: every
+    scalar, then every table, a line a row under the table's name."""
     out = []
     by_branch = {}
     for oid, v in sorted(values.items()):
-        b = oid[:len(BASE) + 1]
-        by_branch.setdefault(b, []).append((oid, v))
+        by_branch.setdefault(oid[:len(BASE) + 1], []).append((oid, v))
     for b, items in sorted(by_branch.items()):
         bname = branches.get(b, "lynx")
         title = f"{UNIT_NAMES.get(bname, bname)} {where}".strip()
-        lines, table = [], {}
+        lines, tables = [], {}
         for oid, v in items:
-            key = oid[:-1] if oid[-1] == 0 else oid
-            obj = objects.get(key)
-            if obj is None and oid[-1] != 0:            # a table cell: column oid + row index
-                col = objects.get(oid[:-1])
+            if oid[-1] == 0 and oid[:-1] in objects:            # a scalar
+                name, syntax, units = objects[oid[:-1]]
+                text, colour = render(syntax, units, v)
+                lines.append((label_for(name, bname), text, colour))
+                continue
+            for k in range(len(oid) - 1, len(b), -1):           # a table cell: column + index
+                col = objects.get(oid[:k])
                 if col:
-                    table.setdefault(oid[-1], {})[col[0]] = (col, v)
-                continue
-            if obj is None:
-                continue
-            name, syntax, units = obj
-            text, colour = render(syntax, units, v)
-            lines.append((label_for(name, bname), text, colour))
-        for idx, cols in sorted(table.items()):         # a row per output, as "name: state rate"
-            name = next((v for (c, v) in cols.values() if c[0].endswith("Name")), f"Output {idx}")
-            state = next(((c, v) for (c, v) in cols.values() if c[0].endswith("State")), None)
-            rate = next(((c, v) for (c, v) in cols.values() if c[0].endswith("Rate")), None)
-            st_text, colour = render(state[0][1], state[0][2], state[1]) if state else ("", WHITE)
-            rt_text = render(rate[0][1], rate[0][2], rate[1])[0] if rate else ""
-            lines.append((str(name), f"{st_text} {rt_text}".strip(), colour))
+                    entry, idx = oid[:k - 1], oid[k:]
+                    tables.setdefault(entry, {}).setdefault(idx, []).append((col, v))
+                    break
+        for entry, rows in sorted(tables.items()):
+            table = objects.get(entry[:-1])
+            head = label_for(table[0], bname) if table else "Table"
+            head = re.sub(r" table$", "", head, flags=re.I)
+            lines.append(((head + "s").upper(), "", CYAN))
+            for idx, cols in sorted(rows.items()):
+                lines.append(table_line(cols, idx))
         for k in range(0, len(lines), ROWS) or [0]:
             out.append((title, lines[k:k + ROWS]))
     return out
