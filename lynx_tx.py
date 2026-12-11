@@ -5506,7 +5506,7 @@ PAGE = """<!DOCTYPE html>
                 <input class="form-check-input" type="checkbox" id="ws-index">
                 <label class="form-check-label small" style="color:#e8eef9" for="ws-index">Write the index (page 100) from these</label>
               </div>
-              <button class="btn btn-outline-light btn-sm" onclick="saveWebsite()">Save</button>
+              <button class="btn btn-outline-light btn-sm" id="ws-save" onclick="saveWebsite()">Save</button>
               <button class="btn btn-outline-secondary btn-sm ms-1" onclick="websiteNow()">Look now</button>
               <button class="btn btn-outline-secondary btn-sm ms-1" onclick="websitePages()">List the website's pages</button>
               <div class="small mt-2" id="ws-status"></div>
@@ -5559,7 +5559,7 @@ PAGE = """<!DOCTYPE html>
                   </div>
                 </div>
               </div>
-              <button class="btn btn-outline-light btn-sm" onclick="saveLogbook()">Save</button>
+              <button class="btn btn-outline-light btn-sm" id="lb-save" onclick="saveLogbook()">Save</button>
               <button class="btn btn-outline-secondary btn-sm ms-1" onclick="logbookNow()">Look now</button>
               <button class="btn btn-outline-danger btn-sm ms-1" onclick="forgetLogbookKey()">Forget key</button>
               <div class="small mt-2" id="lb-status"></div>
@@ -5625,7 +5625,7 @@ PAGE = """<!DOCTYPE html>
                 <button class="btn btn-outline-secondary" type="button" title="Show or hide the key"
                         onclick="const k = document.getElementById('wx-key'); k.type = k.type === 'password' ? 'text' : 'password'">&#x1F441;</button>
               </div>
-              <button class="btn btn-outline-light btn-sm" onclick="saveWeather()">Save</button>
+              <button class="btn btn-outline-light btn-sm" id="wx-save" onclick="saveWeather()">Save</button>
               <button class="btn btn-outline-secondary btn-sm ms-1" onclick="weatherNow()">Look now</button>
               <button class="btn btn-outline-danger btn-sm ms-1" onclick="forgetWeatherKey()">Forget key</button>
               <div class="small mt-2" id="wx-status"></div>
@@ -6026,11 +6026,11 @@ async function logbookPoll() {
 async function saveLogbook(extra) {
   lbSaved = Date.now();
   const key = document.getElementById('lb-key');
-  const r = await api('POST', '/api/ttx-logbook', Object.assign({
+  const r = await withSaving('lb-save', () => api('POST', '/api/ttx-logbook', Object.assign({
     on: document.getElementById('lb-on').checked,
     station: document.getElementById('lb-station').value.trim(),
     every_min: parseInt(document.getElementById('lb-every').value) || 5,
-    key: key.value.trim()}, extra || {}));
+    key: key.value.trim()}, extra || {})));
   if (r && r.success) lbTyped = false;     // a refusal keeps what was typed
   setTimeout(logbookPoll, 1500);
 }
@@ -6073,14 +6073,14 @@ async function weatherPoll() {
 
 async function saveWeather(extra) {
   wxSaved = Date.now();
-  const r = await api('POST', '/api/ttx-weather', Object.assign({
+  const r = await withSaving('wx-save', () => api('POST', '/api/ttx-weather', Object.assign({
     on: document.getElementById('wx-on').checked,
     first: document.getElementById('wx-first').value.trim() || '800',
     area: document.getElementById('wx-area').value.trim(),
     locator: document.getElementById('wx-locator').value.trim(),
     every_min: parseInt(document.getElementById('wx-every').value) || 120,
     towns: document.getElementById('wx-towns').value,
-    key: document.getElementById('wx-key').value.trim()}, extra || {}));
+    key: document.getElementById('wx-key').value.trim()}, extra || {})));
   if (r && r.success) wxTyped = false;     // a refusal keeps what was typed
   setTimeout(weatherPoll, 1500);
 }
@@ -6135,12 +6135,12 @@ async function websitePoll() {
 
 async function saveWebsite() {
   wsSaved = Date.now();
-  const r = await api('POST', '/api/ttx-website', {
+  const r = await withSaving('ws-save', () => api('POST', '/api/ttx-website', {
     on: document.getElementById('ws-on').checked,
     site: document.getElementById('ws-site').value.trim(),
     map: document.getElementById('ws-map').value,
     index: document.getElementById('ws-index').checked,
-    every_min: parseInt(document.getElementById('ws-every').value) || 10});
+    every_min: parseInt(document.getElementById('ws-every').value) || 10}));
   if (r && r.success) wsTyped = false;     // a refusal keeps what was typed
   setTimeout(websitePoll, 1500);
 }
@@ -6259,6 +6259,28 @@ async function api(method, path, body) {
   // worst kind of fault.
   if (!r.ok) alert('Lynx-Tx: ' + (j.detail || ('error ' + r.status)));
   return j;
+}
+
+// A Save button that shows it was pressed (Justin, 11 Dec 2026): "Saving..."
+// while Lynx-Tx works (the weather looks up its towns), then "Saved" or
+// "Not saved" for two seconds.
+async function withSaving(id, work) {
+  const b = document.getElementById(id);
+  const label = b ? b.textContent : '';
+  if (b) { b.disabled = true; b.textContent = 'Saving...'; }
+  let r;
+  try { r = await work(); } finally {
+    if (b) {
+      const ok = r && r.success;
+      b.textContent = ok ? 'Saved \u2713' : 'Not saved';
+      b.classList.add(ok ? 'btn-success' : 'btn-danger');
+      setTimeout(() => {
+        b.textContent = label; b.disabled = false;
+        b.classList.remove('btn-success', 'btn-danger');
+      }, 2000);
+    }
+  }
+  return r;
 }
 
 async function startTx() { await api('POST', '/api/start'); poll(); }
