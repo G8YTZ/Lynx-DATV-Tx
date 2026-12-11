@@ -7703,8 +7703,16 @@ async def api_media_upload(request: Request, name: str):
 @app.delete("/api/media/{name}")
 def api_media_delete(name: str):
     n = _media_name(name)
-    if n == _on_air_file():
-        raise HTTPException(409, "that file is on air - stop or change source first")
+    # On air only if the Media input is the one taken: a clip loaded in the
+    # background while Camera is on air may go (GB3OO, 11 Dec 2026). When
+    # the mixer cannot be asked, the cautious answer as before.
+    on_air = _on_air_file()
+    if tx_running() and mixer_running():
+        st = switcher_call("GET", "/status")
+        if st is not None:
+            on_air = (st.get("media") or "") if st.get("on") == "med" else ""
+    if n == on_air:
+        raise HTTPException(409, "that file is on air - take Camera or load another clip first")
     p = MEDIA_DIR / n
     if not p.exists():
         raise HTTPException(404, "no such file")
