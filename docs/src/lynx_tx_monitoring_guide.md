@@ -89,6 +89,8 @@ resume_tx: false
 
 > The first restart after updating to a version with this feature stays off: nothing has been remembered yet. Press TX On once, and from then on it is covered.
 
+> The same status points are also on teletext: **MIC**, the Monitoring & Information Centre, on page 643, for this transmitter and every other Lynx unit at the site. The LynxFax Guide, Section 8, sets it up.
+
 # 4. Checking It from the ROCK
 
 **After an update:** The installer copies the agent and the MIB into place, so a `git pull`, or the **Update** button on the page, does not bring a new agent. When the agent has changed, the page shows **SNMP agent out of date**. Run the installer again, or just:
@@ -175,4 +177,4 @@ The tiles and alarms work from words rather than numbers. Each SNMP number is tu
 | 1.2 | 25 November 2026 | PA control and Automatic Drive Control (objects 19 to 24); Home Assistant as one ready-made package, `docs/home-assistant/lynx_tx.yaml`, with PA, drive control and in-service forward power alarms; updating the agent |
 | 1.3 | 27 November 2026 | Home Assistant from GB3OO's working set-up: the configuration, a complete dashboard page and the alarms, as three files with `CHANGE-ME` marking every value to change |
 | 1.4 | 1 December 2026 | One MIB for the Lynx family: the branches for Lynx-Tx, Lynx-Rx, Lynx Deck and Lynx-Edge |
-| 1.5 | 11 December 2026 | Back on air after a restart (3.1); the agent measures free space itself, so a restart no longer reads as 0 GB; the free space alarm waits 5 minutes; the SNMP agent out of date badge |
+| 1.5 | 11 December 2026 | MIC, every unit's SNMP status points on teletext page 643 (see the LynxFax Guide); back on air after a restart (3.1); the agent measures free space itself, so a restart no longer reads as 0 GB; the free space alarm waits 5 minutes; the SNMP agent out of date badge |

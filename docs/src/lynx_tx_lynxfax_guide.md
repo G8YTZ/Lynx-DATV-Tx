@@ -25,6 +25,7 @@ Most pages make themselves. Lynx-Tx builds them from places you already keep up 
 | 300 | How to watch: a starter page, yours to edit | (a file) |
 | 400 onwards | Pages of the repeater's website (WordPress) | LynxFax website |
 | Your choice (610 onwards suggested) | Sections of the repeater's wiki page (MediaWiki) | LynxFax wiki |
+| 643 | MIC: every unit's SNMP status points | LynxFax MIC |
 | 800 onwards | Met Office weather: see the Weather Guide | LynxFax weather |
 | 150 | A seasonal card, such as Christmas | (a tool) |
 
@@ -37,7 +38,7 @@ Open the **LynxFax teletext (press the red button)** card.
 | Send teletext | Puts LynxFax in programme 1. |
 | Rate (kb/s) | Taken off the picture while teletext is on. **50** is plenty: it sends a page about every quarter of a second. |
 | PID | The stream's teletext PID. Leave it at its default unless it clashes with something of your own. |
-| First page | The page a receiver opens on when the viewer presses TEXT. **100**, the index, except for a seasonal card (Section 9.2). |
+| First page | The page a receiver opens on when the viewer presses TEXT. **100**, the index, except for a seasonal card (Section 10.2). |
 
 Press **Save**. Changing these settings restarts the transmission for a moment.
 
@@ -65,7 +66,7 @@ Choose page numbers with room between the groups, so each card has its own block
 The first time teletext is turned on, Lynx-Tx copies its **starter pages** into `config/teletext/` on the ROCK: an index (100) and a How to watch page (300). From then on they are yours: an update never overwrites a page there. Deleting a starter page from `config/teletext/` brings the original back at the next TX On.
 
 - **The index:** Tick **Write the index (page 100) from these** on the LynxFax website card, and Lynx-Tx keeps page 100 up to date: the logbook, how to watch, the website pages, the wiki and the weather, each with its page number. The wiki has one line, its first page: Previous and Next lead on from there. An index longer than twelve lines runs on to rotating subpages (1/2, 2/2), so nothing is left off. Its green and yellow keys lead to the wiki and the weather (Section 3).
-- **How to watch:** Edit `config/teletext/P300.tti` for your repeater: draw it in edit.tf (Section 9.1) and save it over the starter page.
+- **How to watch:** Edit `config/teletext/P300.tti` for your repeater: draw it in edit.tf (Section 10.1) and save it over the starter page.
 
 # 5. The Logbook (Page 200)
 
@@ -155,13 +156,32 @@ GB3JT carries the Lynx page on the BATC wiki, `https://wiki.batc.org.uk/Lynx_RPi
 
 Eleven pages of two to seven screens each. The roadmap has its own page, so the Lynx-Tx page stays inside its nine screens.
 
-# 8. The Weather
+# 8. MIC: The Monitoring & Information Centre
+
+Named after the BBC's own, MIC puts every SNMP status point of the repeater's Lynx units on one teletext page: the transmitter itself first, then any Lynx Deck and Lynx-Edge, and later Lynx-Rx and the combiner. Each unit has a subpage of its own, or two when it has more than sixteen lines, rotating every 15 seconds.
+
+It reads each unit over SNMP, the same way Home Assistant does, and takes the names, the state words and the units from the Lynx MIB: **On air**, **Locked**, **39.7 W**, **4d 23h** rather than raw numbers. States that need a look are in red (fault, lockout, not answering), those to keep an eye on in yellow (holdover, retrying), and healthy ones in green. A Lynx-Edge's outputs are listed one a line, with their state and rate. A unit that does not answer gets a subpage saying so, in red.
+
+Open the **LynxFax MIC (Monitoring & Information Centre)** card:
+
+| Setting | What it does |
+|---|---|
+| Keep the MIC page up to date | Turns MIC on. |
+| Page | **643** by default. |
+| Every (min) | How often the units are read. **1** is the default. |
+| Other units | One a line: the unit's address, then its SNMP community if it is not **lynx**. Lynx-Tx and Lynx Deck use **lynx**; Lynx-Edge's own agent uses **public** unless you have changed it: **192.168.40.103 public**. |
+
+Each unit needs its SNMP agent on (Lynx-Edge: **Config, Monitoring (SNMP), On**), and the ROCK must be able to reach it on UDP port 161: across a firewall or the SD-WAN, allow the ROCK's address. The index lists the page as **MIC: Monitoring**.
+
+> MIC is on an ordinary page number, so viewers can find it too. That is no bad thing: a viewer seeing the transmitter's own figures change is proof the whole chain is working. Keep the site's name off any unit's name, as on every other page.
+
+# 9. The Weather
 
 Met Office forecasts for the towns around the repeater, an area page and a page for each town, are covered by their own guide: the **Weather Guide**. While the weather is on, it takes the yellow key on the pages where yellow is spare.
 
-# 9. Your Own Pages
+# 10. Your Own Pages
 
-## 9.1 Drawing a Page
+## 10.1 Drawing a Page
 
 Pages are **TTI files** in `config/teletext/` on the ROCK, one file a page (`P300.tti` is page 300). Draw them in **edit.tf** ([https://edit.tf](https://edit.tf)), a teletext editor in the browser, and export them as TTI. A changed file is on air within a couple of seconds.
 
@@ -173,7 +193,7 @@ curl -X POST --data-binary @P450.tti http://ROCK:8080/api/teletext/page/P450
 
 To take a page off air, empty it of rows, or give it a page number you never use.
 
-## 9.2 A Seasonal Card
+## 10.2 A Seasonal Card
 
 `tools/ttx_christmas.py` draws a Christmas card in teletext mosaics: a tree with a flashing star, candles and falling snow, from the repeater's callsign:
 
@@ -187,13 +207,13 @@ Then set **First page** on the teletext card to **150**, so a set opens on the c
 
 > The card is written under `config/`, which updates leave alone. Before December 2026 it was written into a file the repository tracks, and a changed copy stopped the installer updating: if that happens, see the Installation Guide, Section 11.14.
 
-# 10. What Goes on Air
+# 11. What Goes on Air
 
 - **Public pages only:** Never a page that needs a log-in, from the website or anywhere else.
 - **The site's name:** Some site owners ask that their site is never named on air, so that nobody turns up and bothers them. Respect that in every page you make, the weather towns included.
 - **Your licence:** LynxFax is part of the repeater's transmission, and the same rules apply to it as to the pictures.
 
-# 11. If Something Goes Wrong
+# 12. If Something Goes Wrong
 
 | What you see | What to do |
 |---|---|
@@ -205,11 +225,12 @@ Then set **First page** on the teletext card to **150**, so a set opens on the c
 | A website page needs a log-in | It is never sent. Make it public, or leave it out. |
 | Page 200 does not change | Check the QRZ key and callsign on the logbook card; it changes only when a new contact is logged. |
 | "page NNN is a website page" (or wiki, or weather) | Two cards want the same number. Give one of them another block. |
+| A MIC subpage says "Not answering" | The unit's SNMP agent is off, the community is wrong, or a firewall stops UDP 161 from the ROCK. |
 
 The Lynx-Tx log shows each card's looks, with any problems: `journalctl -u lynx-tx -f`.
 
-# 12. Document Version History
+# 13. Document Version History
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.0 | 11 December 2026 | First edition: teletext on, page numbers and the coloured keys, the index and How to watch, the logbook, website pages, wiki pages, your own pages and the Christmas card |
+| 1.0 | 11 December 2026 | First edition: teletext on, page numbers and the coloured keys, the index and How to watch, the logbook, website pages, wiki pages, MIC (the Monitoring & Information Centre), your own pages and the Christmas card |

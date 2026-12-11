@@ -257,6 +257,10 @@ DEFAULT_CONFIG = {
     # Pages from sections of the repeater's own wiki page (tools/ttx_wiki.py):
     # map lines "610 Watch it now" (teletext page, section heading as on the wiki).
     "ttx_wiki": {"on": False, "page": "", "map": "", "every_min": 60},
+    # MIC, the Monitoring & Information Centre (tools/ttx_mic.py): every SNMP
+    # status point of this transmitter and the units listed ("ADDRESS
+    # [COMMUNITY]" a line: Lynx Deck, Lynx-Edge...), a unit to a subpage.
+    "ttx_mic": {"on": False, "page": "643", "units": "", "every_min": 1},
     # Weather pages from the Met Office (tools/ttx_weather.py): the area on
     # "first", a page for each town after it. The key is kept apart, in
     # config/metoffice_key. Two calls a town each run: eight towns every four
@@ -4140,6 +4144,9 @@ def website_watch():
                 if w.get("on") and METOFFICE_KEY_PATH.exists():
                     cmd += ["--extra", f"{w['first']} Weather: {w.get('area') or 'the area'}",
                             "--index-yellow", f"{w['first']} Weather"]
+                m = ttx_mic_settings()
+                if m.get("on"):
+                    cmd += ["--extra", f"{m['page']} MIC: Monitoring"]
                 for no, title in wiki_entries()[:1]:   # the wiki's first page only:
                     cmd += ["--extra", f"{no} {title}",  # Previous/Next lead on from it
                             "--index-green", f"{no} {title}"]
@@ -4326,6 +4333,9 @@ def api_ttx_wiki_set(req: WikiRequest):
     if w.get("on") and re.match(r"^[1-8][0-9]{2}$", str(w.get("first") or "")):
         for i in range(len([t for t in (w.get("towns") or "").splitlines() if t.strip()]) + 1):
             taken.setdefault(int(str(int(str(w["first"])) + i), 16), "a weather page")
+    mic = ttx_mic_settings()
+    if mic.get("on") and re.match(r"^[1-8][0-9A-Fa-f]{2}$", str(mic.get("page") or "")):
+        taken.setdefault(int(str(mic["page"]), 16), "the MIC page")
     lines, seen = [], set()
     for line in req.map.splitlines():
         line = line.strip()
@@ -4375,6 +4385,98 @@ def api_ttx_wiki_sections(page: str):
         if line.strip():
             out.append({"level": (len(line) - len(line.lstrip(" "))) // 2, "heading": line.strip()})
     return out
+
+
+# -- LynxFax MIC: the Monitoring & Information Centre --------------------------
+
+MIC = {"when": 0.0, "ok": None, "message": ""}
+MIC_WAKE = threading.Event()
+
+
+def ttx_mic_settings() -> dict:
+    return {**DEFAULT_CONFIG["ttx_mic"], **(config.get("ttx_mic") or {})}
+
+
+def mic_watch():
+    """Every minute or so, every Lynx unit's SNMP status points onto the MIC
+    page, this transmitter's first (tools/ttx_mic.py)."""
+    script = APP_DIR / "tools" / "ttx_mic.py"
+    while True:
+        s = ttx_mic_settings()
+        wait = max(1, int(s.get("every_min") or 1)) * 60
+        if s.get("on"):
+            cmd = [sys.executable, str(script), "--page", str(s["page"]), "--unit", "127.0.0.1",
+                   "--station", str(config.get("callsign") or ""),
+                   "--post", "http://127.0.0.1:8080"]
+            for line in (s.get("units") or "").splitlines():
+                if line.strip() and not line.strip().startswith("#"):
+                    cmd += ["--unit", line.strip()]
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=str(APP_DIR))
+                out = (r.stdout.strip().splitlines() or [""])[-1]
+                err = (r.stderr.strip().splitlines() or [""])[-1]
+                MIC.update(when=time.time(), ok=r.returncode == 0,
+                           message=out if r.returncode == 0 else (err or out))
+            except Exception as e:
+                MIC.update(when=time.time(), ok=False, message=str(e))
+            if not MIC["ok"]:
+                print(f"[mic] {MIC['message']}")
+        MIC_WAKE.wait(wait)
+        MIC_WAKE.clear()
+
+
+class MicRequest(BaseModel):
+    on: bool
+    page: str = "643"
+    units: str = ""
+    every_min: int = 1
+
+
+@app.get("/api/ttx-mic")
+def api_ttx_mic():
+    s = ttx_mic_settings()
+    return {**s, "ago_s": int(time.time() - MIC["when"]) if MIC["when"] else None,
+            "ok": MIC["ok"], "message": MIC["message"]}
+
+
+@app.post("/api/ttx-mic")
+def api_ttx_mic_set(req: MicRequest):
+    page = req.page.strip()
+    if not re.match(r"^[1-8][0-9A-Fa-f]{2}$", page):
+        raise HTTPException(400, "the page is a teletext page number, such as 643")
+    no = int(page, 16)
+    if no in (0x100, 0x200, 0x300):
+        raise HTTPException(400, f"page {page} is LynxFax's own (index, logbook, how to watch)")
+    for ref, _ in wiki_entries():
+        if int(ref, 16) == no:
+            raise HTTPException(400, f"page {page} is a wiki page: choose another")
+    web = ttx_website_settings()
+    if web.get("on"):
+        for line in (web.get("map") or "").splitlines():
+            ref = (line.split() or [""])[0]
+            if re.match(r"^[1-8][0-9A-Fa-f]{2}$", ref) and int(ref, 16) == no:
+                raise HTTPException(400, f"page {page} is a website page: choose another")
+    units = []
+    for line in req.units.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not re.match(r"^[A-Za-z0-9.-]+(:\d+)?(\s+[\x21-\x7e]{1,64})?$", line):
+            raise HTTPException(400, f"'{line}': an address, then the community if it is not lynx, "
+                                     "such as 192.168.40.103 public")
+        units.append(line)
+    config["ttx_mic"] = {"on": req.on, "page": page.upper(), "units": "\n".join(units),
+                         "every_min": max(1, min(req.every_min, 60))}
+    save_config(config)
+    MIC_WAKE.set()
+    WEBSITE_WAKE.set()          # the index lists MIC
+    return {"success": True, **api_ttx_mic()}
+
+
+@app.post("/api/ttx-mic/now")
+def api_ttx_mic_now():
+    MIC_WAKE.set()
+    return {"success": True}
 
 
 # -- LynxFax weather from the Met Office ---------------------------------------
@@ -4509,6 +4611,10 @@ def api_ttx_weather_set(req: WeatherRequest):
     for ref, _ in wiki_entries():
         if int(ref, 16) in numbers:
             raise HTTPException(400, f"page {ref} is a wiki page: start the weather elsewhere")
+    mic = ttx_mic_settings()
+    if mic.get("on") and re.match(r"^[1-8][0-9A-Fa-f]{2}$", str(mic.get("page") or "")) \
+            and int(str(mic["page"]), 16) in numbers:
+        raise HTTPException(400, f"page {mic['page']} is the MIC page: start the weather elsewhere")
     # Any printable characters, spaces and line breaks from the paste taken out:
     # keys differ in form (a new key had characters the first did not, 11 Dec 2026).
     key = re.sub(r"\s+", "", req.key)
@@ -5821,6 +5927,51 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x1F4DF; LynxFax MIC (Monitoring &amp; Information Centre)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="mic-on" onchange="saveMic()">
+                <label class="form-check-label" style="color:#e8eef9" for="mic-on">Keep the MIC page up to date</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-6">
+                  <label class="small text-muted">Page</label>
+                  <input type="text" id="mic-page" maxlength="3" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-6">
+                  <label class="small text-muted">Every (min)</label>
+                  <input type="number" min="1" max="60" id="mic-every" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <label class="small text-muted">Other units, one a line: the address, then the SNMP community if it is not lynx (Lynx-Edge's own agent uses public)</label>
+              <textarea id="mic-units" rows="4" placeholder="192.168.40.117&#10;192.168.40.103 public"
+                        class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
+                        style="font-family:monospace;color:#fff"></textarea>
+              <button class="btn btn-outline-light btn-sm" id="mic-save" onclick="saveMic()">Save</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="micNow()">Look now</button>
+              <div class="small mt-2" id="mic-status"></div>
+            </div>
+            <div class="col-md-6">
+              <div class="text-muted small">MIC, after the BBC's Monitoring &amp; Information Centre: every SNMP
+                status point of this transmitter and of the Lynx units listed (Lynx Deck, Lynx-Edge, and later
+                Lynx-Rx and the combiner), a unit to a subpage, read from the Lynx MIB in the same words and
+                units as Home Assistant's. This transmitter always comes first. A unit that does not answer
+                says so in red. Each unit needs its SNMP agent on (Lynx-Edge: Config, Monitoring) and the
+                ROCK allowed to reach it on UDP 161. The index lists the page.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F4D2; LynxFax logbook (page 200 from QRZ)</div>
         <div class="card-body">
           <div class="row g-3">
@@ -6529,6 +6680,44 @@ function wikiAdd(a) {
   document.getElementById(id).addEventListener('input', () => { wkTyped = true; }));
 wikiPoll();
 setInterval(wikiPoll, 10000);
+
+let micSaved = 0, micTyped = false;
+async function micPoll() {
+  let j;
+  try { j = await (await fetch('/api/ttx-mic')).json(); } catch (e) { return; }
+  const ids = ['mic-on', 'mic-page', 'mic-every', 'mic-units'];
+  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && !micTyped && Date.now() - micSaved > 4000) {
+    document.getElementById('mic-on').checked = !!j.on;
+    document.getElementById('mic-page').value = j.page || '643';
+    document.getElementById('mic-every').value = j.every_min || 1;
+    document.getElementById('mic-units').value = j.units || '';
+  }
+  const st = document.getElementById('mic-status');
+  const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.ago_s === null) st.innerHTML = '<span style="color:#e8a33d">Waiting for the first look</span>';
+  else st.innerHTML = '<span style="color:' + (j.ok ? '#4ade80' : '#f87171') + '">' + esc(j.message || '') +
+    '</span> <span class="text-muted">' + ago(j.ago_s) + '</span>';
+}
+
+async function saveMic() {
+  micSaved = Date.now();
+  const r = await withSaving('mic-save', () => api('POST', '/api/ttx-mic', {
+    on: document.getElementById('mic-on').checked,
+    page: document.getElementById('mic-page').value.trim() || '643',
+    units: document.getElementById('mic-units').value,
+    every_min: parseInt(document.getElementById('mic-every').value) || 1}));
+  if (r && r.success) micTyped = false;
+  setTimeout(micPoll, 1500);
+}
+
+async function micNow() { await api('POST', '/api/ttx-mic/now', {}); setTimeout(micPoll, 5000); }
+
+['mic-on', 'mic-page', 'mic-every', 'mic-units'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => { micTyped = true; }));
+micPoll();
+setInterval(micPoll, 10000);
 
 let epgTyping = false;
 async function epgPoll() {
@@ -7772,6 +7961,7 @@ if __name__ == "__main__":
     threading.Thread(target=logbook_watch, daemon=True).start()
     threading.Thread(target=website_watch, daemon=True).start()
     threading.Thread(target=wiki_watch, daemon=True).start()
+    threading.Thread(target=mic_watch, daemon=True).start()
     threading.Thread(target=weather_watch, daemon=True).start()
     threading.Thread(target=media_guide_watch, daemon=True).start()
     feed = lambda: "tx" if tx_running() else ("dry" if dry_running() else "")
