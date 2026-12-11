@@ -4,9 +4,11 @@ flashing flames, falling snow, in teletext mosaics (level 1).
 
     python3 tools/ttx_christmas.py [--station GB3OO] [--page 150] [--out folder]
 
-Writes P150.tti (teletext/seasonal/ by default). Send it to a Lynx-Tx with
+Writes P150.tti (config/seasonal/ by default: under config/, which git
+ignores, so a new card never blocks an update; teletext/seasonal/P150.tti
+in the repository is only an example). Send it to a Lynx-Tx with
 
-    curl -X POST --data-binary @teletext/seasonal/P150.tti http://ROCK:8080/api/teletext/page/P150
+    curl -X POST --data-binary @config/seasonal/P150.tti http://ROCK:8080/api/teletext/page/P150
 
 and set "First page" on the LynxFax card to 150, so a set opens on the card
 when the viewer presses TEXT (the PMT's initial page). Back to 100 in January.
@@ -177,7 +179,7 @@ def main():
     ap.add_argument("--station", default="GB3OO")
     ap.add_argument("--page", default="150")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                  "..", "teletext", "seasonal"))
+                                                  "..", "config", "seasonal"))
     a = ap.parse_args()
     no = teletext.parse_page_no(a.page)
     os.makedirs(a.out, exist_ok=True)
