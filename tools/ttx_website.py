@@ -405,26 +405,34 @@ def write_page(no, subs, numbers, description):
 
 def index_page(entries, last=None):
     """Page 100 from what is on air: the logbook, how to watch, then the
-    website's pages. entries: [(page number, title)]. Green and yellow as on
+    website's pages and the others (weather, wiki). entries: [(page number,
+    title)]. Twelve lines a screen; a longer index runs on to rotating
+    subpages (1/2, 2/2...), so nothing is cut off. Green and yellow as on
     every page: Previous goes round to the last website page, Next to the
     first page listed, so the pages make a loop through the index."""
-    rows = banner("LynxFax", f"The {STATION} pages")
-    rows[6] = YELLOW + f" Welcome to LynxFax on {STATION}"
-    rows[8] = CYAN + " INDEX"
-    r = 9
-    for no, t in sorted([(0x200, "Logbook: stations worked"), (0x300, f"How to watch {STATION}")] + entries):
-        if r > 20:
-            break
-        t = t[:30]
-        rows[r] = WHITE + " " + t + " " + "." * (33 - len(t)) + YELLOW + f"{no:03X}"
-        r += 1
-    rows[22] = WHITE + " Press the" + RED + "red" + WHITE + "button for the logbook."
-    rows[24] = teletext.fastext("Logbook", "Previous", "Next", "Index")
-    return ("DE,LynxFax index\r\nPN,10000\r\nSC,0000\r\nPS,8000\r\n" +
-            "".join("OL,%d,%s\r\n" % (n, "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c)
-                                                 for c in teletext.from_text(rows[n])[:40]))
-                    for n in sorted(rows)) +
-            "FL,200,%03X,%03X,100,100,8FF\r\n" % (last or 0x100, entries[0][0] if entries else 0x100))
+    lines = sorted([(0x200, "Logbook: stations worked"), (0x300, f"How to watch {STATION}")] + entries)
+    per = 12                                    # rows 9 to 20
+    chunks = [lines[i:i + per] for i in range(0, len(lines), per)][:MAX_SUBPAGES] or [[]]
+    many = len(chunks) > 1
+    out = ["DE,LynxFax index", f"CT,{CYCLE_S},T"]
+    for j, chunk in enumerate(chunks, 1):
+        rows = banner("LynxFax", f"The {STATION} pages")
+        rows[6] = YELLOW + f" Welcome to LynxFax on {STATION}"
+        rows[8] = CYAN + " INDEX"
+        for r, (no, t) in enumerate(chunk, 9):
+            t = t[:30]
+            rows[r] = WHITE + " " + t + " " + "." * (33 - len(t)) + YELLOW + f"{no:03X}"
+        more = f"{j}/{len(chunks)}" if many else ""
+        rows[22] = WHITE + " Press the" + RED + "red" + WHITE + "button for the logbook."
+        if more:
+            rows[23] = " " * (38 - len(more)) + YELLOW + more
+        rows[24] = teletext.fastext("Logbook", "Previous", "Next", "Index")
+        out += [f"PN,100{j if many else 0:02X}", f"SC,{j if many else 0:04X}", "PS,8000"]
+        out += ["OL,%d,%s" % (n, "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c)
+                                         for c in teletext.from_text(rows[n])[:40]))
+                for n in sorted(rows)]
+        out.append("FL,200,%03X,%03X,100,100,8FF" % (last or 0x100, entries[0][0] if entries else 0x100))
+    return "\r\n".join(out) + "\r\n"
 
 
 def _get(url):

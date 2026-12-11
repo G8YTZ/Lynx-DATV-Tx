@@ -4139,8 +4139,8 @@ def website_watch():
                 w = ttx_weather_settings()
                 if w.get("on") and METOFFICE_KEY_PATH.exists():
                     cmd += ["--extra", f"{w['first']} Weather: {w.get('area') or 'the area'}"]
-                for no, title in wiki_entries():
-                    cmd += ["--extra", f"{no} {title}"]
+                for no, title in wiki_entries()[:1]:   # the wiki's first page only:
+                    cmd += ["--extra", f"{no} {title}"]  # Previous/Next lead on from it
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
                                    cwd=str(APP_DIR))
@@ -4244,7 +4244,9 @@ def ttx_wiki_settings() -> dict:
 
 
 def wiki_entries() -> list:
-    """[(page number, title)] of the wiki pages on air, for the index."""
+    """[(page number, title)] of the wiki pages on air, in page order. The
+    index lists only the first (Justin, 11 Dec 2026); the weather card
+    checks them all for clashes."""
     s = ttx_wiki_settings()
     if not (s.get("on") and s.get("page")):
         return []
@@ -4254,7 +4256,7 @@ def wiki_entries() -> list:
         if m:
             heading, _, short = m.group(2).partition(" = ")
             out.append((m.group(1).upper(), (short or heading).strip()))
-    return out
+    return sorted(out, key=lambda e: int(e[0], 16))
 
 
 def wiki_watch():
