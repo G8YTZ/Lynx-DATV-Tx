@@ -417,7 +417,8 @@ def index_page(entries):
         rows[r] = WHITE + " " + t + " " + "." * (33 - len(t)) + YELLOW + f"{no:03X}"
         r += 1
     rows[22] = WHITE + " Press the" + RED + "red" + WHITE + "button for the logbook."
-    rows[24] = FASTEXT
+    # The index's green is how to watch (300), not Previous: it has no page before it.
+    rows[24] = teletext.fastext("Logbook", "Watch", "Next", "Index")
     return ("DE,LynxFax index\r\nPN,10000\r\nSC,0000\r\nPS,8000\r\n" +
             "".join("OL,%d,%s\r\n" % (n, "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c)
                                                  for c in teletext.from_text(rows[n])[:40]))

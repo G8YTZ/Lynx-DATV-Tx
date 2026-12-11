@@ -356,7 +356,7 @@ class Teletext:
         if not spare:
             return rows, links
         width = c - y - 1
-        new = row[:y + 1] + label.encode("latin-1", "replace")[:width].ljust(width) + row[c:]
+        new = row[:y + 1] + label.encode("latin-1", "replace")[:width].center(width) + row[c:]
         links = list(links)
         links[2] = target
         return {**rows, 24: new}, links
