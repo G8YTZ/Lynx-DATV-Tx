@@ -315,8 +315,8 @@ class Teletext:
 
     # The yellow key (11 Dec 2026, Justin: the weather on yellow): yellow.json
     # in the pages folder, {"page": "800", "label": "Weather"}, puts that page
-    # on the yellow key of every page whose yellow key is spare (blank, or
-    # the index), its label in row 24 too. Written by Lynx-Tx while the
+    # on the yellow key of every page whose yellow key is spare (blank), its
+    # label in row 24 too. The index keeps Next: the weather is listed on it. Written by Lynx-Tx while the
     # weather is on; gone, and the pages are as their files say.
     def read_yellow(self):
         path = os.path.join(self.folder, "yellow.json")
@@ -352,7 +352,7 @@ class Teletext:
         y, c = row.find(b"\x03"), row.find(b"\x06")
         if y < 0 or c < y:
             return rows, links
-        spare = not row[y + 1:c].strip() or page_no == 0x100
+        spare = not row[y + 1:c].strip()
         if not spare:
             return rows, links
         width = c - y - 1

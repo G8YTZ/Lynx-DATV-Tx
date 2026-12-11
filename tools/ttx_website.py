@@ -403,9 +403,11 @@ def write_page(no, subs, numbers, description):
     return "\r\n".join(lines) + "\r\n"
 
 
-def index_page(entries):
+def index_page(entries, last=None):
     """Page 100 from what is on air: the logbook, how to watch, then the
-    website's pages. entries: [(page number, title)]."""
+    website's pages. entries: [(page number, title)]. Green and yellow as on
+    every page: Previous goes round to the last website page, Next to the
+    first page listed, so the pages make a loop through the index."""
     rows = banner("LynxFax", f"The {STATION} pages")
     rows[6] = YELLOW + f" Welcome to LynxFax on {STATION}"
     rows[8] = CYAN + " INDEX"
@@ -417,13 +419,12 @@ def index_page(entries):
         rows[r] = WHITE + " " + t + " " + "." * (33 - len(t)) + YELLOW + f"{no:03X}"
         r += 1
     rows[22] = WHITE + " Press the" + RED + "red" + WHITE + "button for the logbook."
-    # The index's green is how to watch (300), not Previous: it has no page before it.
-    rows[24] = teletext.fastext("Logbook", "Watch", "Next", "Index")
+    rows[24] = teletext.fastext("Logbook", "Previous", "Next", "Index")
     return ("DE,LynxFax index\r\nPN,10000\r\nSC,0000\r\nPS,8000\r\n" +
             "".join("OL,%d,%s\r\n" % (n, "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c)
                                                  for c in teletext.from_text(rows[n])[:40]))
                     for n in sorted(rows)) +
-            "FL,200,300,%03X,100,100,8FF\r\n" % (entries[0][0] if entries else 0x100))
+            "FL,200,%03X,%03X,100,100,8FF\r\n" % (last or 0x100, entries[0][0] if entries else 0x100))
 
 
 def _get(url):
@@ -620,7 +621,7 @@ def main():
     files = {f"P{pno:03X}": write_page(pno, subs, numbers, de) for pno, (subs, de) in made.items()}
     if a.index:
         files["P100"] = index_page([(no, t) for no, (w, t) in sorted(pages.items())
-                                    if no in made] + extras(a.extra))
+                                    if no in made] + extras(a.extra), max(numbers) if numbers else None)
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         for name, text in files.items():

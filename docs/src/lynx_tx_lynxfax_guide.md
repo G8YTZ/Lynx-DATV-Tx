@@ -49,14 +49,14 @@ The card lists the pages on air. Each page's header row shows **LynxFax**, the p
 
 Pages run from 100 to 899. Each page made by Lynx-Tx has the four coloured keys along the bottom row, each label centred in its quarter of the row:
 
-| Key | On the website and wiki pages | On the index, logbook and how to watch |
+| Key | On the index, website and wiki pages | On the logbook and how to watch |
 |---|---|---|
 | Red | **Logbook** (200) | **Logbook** (200) |
-| Green | **Previous**: the page before (the index from the first) | **Watch**: how to watch (300) |
-| Yellow | **Next**: the page after (the index from the last) | **Next**, or **Weather** while the weather is on |
+| Green | **Previous**: the page before | **Watch**: how to watch (300) |
+| Yellow | **Next**: the page after | **Weather** while the weather is on |
 | Cyan | **Index** (100) | **Index** (100) |
 
-So green and yellow step back and forth through the pages, like turning the pages of a magazine. Inside the weather pages they step through the towns instead (the Weather Guide).
+So green and yellow step back and forth through the pages, like turning the pages of a magazine. The website pages and the index make a loop: Next from the last page goes to the index, and Previous from the index to the last page. Inside the weather pages they step through the towns instead (the Weather Guide).
 
 Choose page numbers with room between the groups, so each card has its own block: 400s for the website, 600s for the wiki, 800s for the weather. The wiki and weather cards refuse a number another card already uses, and 100, 200 and 300 are LynxFax's own.
 
