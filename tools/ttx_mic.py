@@ -317,7 +317,10 @@ def unit_screens(where, values, objects, branches):
 
 def page_rows(title, lines, station, j, n, when):
     rows = web.banner("MIC", title[:36])
-    rows[2] = rows[1]
+    # The full name in double height: 31 characters, room for 35 after the
+    # colour codes (Justin, 11 Dec 2026).
+    top = BLUE + web.NEWBG + YELLOW + web.DOUBLE + " Monitoring & Information Centre"
+    rows[1] = rows[2] = top
     for r, (label, text, colour) in enumerate(lines, 6):
         label = label[:19]
         rows[r] = CYAN + " " + label + " " * (19 - len(label)) + colour + text[:18]
