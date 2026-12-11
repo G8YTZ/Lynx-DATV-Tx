@@ -254,6 +254,11 @@ def screens(blocks):
     for i, (kind, t) in enumerate(blocks):
         ls = lines_for(kind, t)
         need = sum(n for _, n in ls) + (1 if kind in ("h", "s") else 0)
+        if kind in ("h", "s") and i + 1 < len(blocks):
+            # and what follows, as it moves whole when it fits a screen:
+            # never a heading alone at the foot of a screen
+            nxt_rows = sum(n for _, n in lines_for(*blocks[i + 1]))
+            need += 1 + (nxt_rows if nxt_rows <= BODY_LAST - BODY_FIRST + 1 else 1)
         if r > BODY_FIRST and r + need - 1 > BODY_LAST and (kind in ("h", "s") or
                                                             need <= BODY_LAST - BODY_FIRST + 1):
             pages.append(rows)

@@ -254,6 +254,9 @@ DEFAULT_CONFIG = {
     # Pages from the repeater's website (tools/ttx_website.py): map lines
     # "500 1805 Technical" (teletext page, WordPress page id, title).
     "ttx_website": {"on": False, "site": "", "map": "", "index": True, "every_min": 10},
+    # Pages from sections of the repeater's own wiki page (tools/ttx_wiki.py):
+    # map lines "610 Watch it now" (teletext page, section heading as on the wiki).
+    "ttx_wiki": {"on": False, "page": "", "map": "", "every_min": 60},
     # Weather pages from the Met Office (tools/ttx_weather.py): the area on
     # "first", a page for each town after it. The key is kept apart, in
     # config/metoffice_key. Two calls a town each run: eight towns every four
@@ -4062,6 +4065,8 @@ def website_watch():
                 w = ttx_weather_settings()
                 if w.get("on") and METOFFICE_KEY_PATH.exists():
                     cmd += ["--extra", f"{w['first']} Weather: {w.get('area') or 'the area'}"]
+                for no, title in wiki_entries():
+                    cmd += ["--extra", f"{no} {title}"]
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
                                    cwd=str(APP_DIR))
@@ -4151,6 +4156,147 @@ def api_ttx_website_pages(site: str):
     out = [{"id": p["id"], "title": _html.unescape(p["title"]["rendered"]), "modified": p["modified"],
             "link": p.get("link", "")} for p in pages]
     return [p for p in out if p["title"].strip().lower() != "restricted content"]
+
+
+# -- LynxFax pages from the repeater's wiki page --------------------------------
+
+WIKI = {"when": 0.0, "ok": None, "message": ""}
+WIKI_WAKE = threading.Event()
+WIKI_LINE = re.compile(r"^([1-8][0-9A-Fa-f]{2})\s+(.+)$")
+
+
+def ttx_wiki_settings() -> dict:
+    return {**DEFAULT_CONFIG["ttx_wiki"], **(config.get("ttx_wiki") or {})}
+
+
+def wiki_entries() -> list:
+    """[(page number, title)] of the wiki pages on air, for the index."""
+    s = ttx_wiki_settings()
+    if not (s.get("on") and s.get("page")):
+        return []
+    out = []
+    for line in (s.get("map") or "").splitlines():
+        m = WIKI_LINE.match(line.strip())
+        if m:
+            heading, _, short = m.group(2).partition(" = ")
+            out.append((m.group(1).upper(), (short or heading).strip()))
+    return out
+
+
+def wiki_watch():
+    """Every hour or so, asks the wiki for the page's revision number, and
+    rebuilds and sends the chosen sections only when the page has been
+    edited (tools/ttx_wiki.py)."""
+    script = APP_DIR / "tools" / "ttx_wiki.py"
+    while True:
+        s = ttx_wiki_settings()
+        wait = max(10, int(s.get("every_min") or 60)) * 60
+        if s.get("on") and s.get("page") and (s.get("map") or "").strip():
+            cmd = [sys.executable, str(script), "--page", s["page"], "--post", "http://127.0.0.1:8080"]
+            for line in s["map"].splitlines():
+                if line.strip():
+                    cmd += ["--map", line.strip()]
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
+                                   cwd=str(APP_DIR))
+                out = (r.stdout.strip().splitlines() or [""])[-1]
+                err = (r.stderr.strip().splitlines() or [""])[-1]
+                WIKI.update(when=time.time(), ok=r.returncode == 0,
+                            message=out if r.returncode == 0 else (err or out))
+            except Exception as e:
+                WIKI.update(when=time.time(), ok=False, message=str(e))
+            if not WIKI["ok"]:
+                print(f"[wiki] {WIKI['message']}")
+        WIKI_WAKE.wait(wait)
+        WIKI_WAKE.clear()
+
+
+class WikiRequest(BaseModel):
+    on: bool
+    page: str = ""
+    map: str = ""
+    every_min: int = 60
+
+
+@app.get("/api/ttx-wiki")
+def api_ttx_wiki():
+    s = ttx_wiki_settings()
+    return {**s, "ago_s": int(time.time() - WIKI["when"]) if WIKI["when"] else None,
+            "ok": WIKI["ok"], "message": WIKI["message"]}
+
+
+def _wiki_page_ok(page: str) -> str:
+    page = page.strip()
+    if page and "://" not in page:
+        page = "https://" + page
+    if page and not re.match(r"^https?://[A-Za-z0-9.-]+(:\d+)?/\S+$", page):
+        raise HTTPException(400, "the wiki page is an address such as https://wiki.batc.org.uk/My_Page")
+    return page
+
+
+@app.post("/api/ttx-wiki")
+def api_ttx_wiki_set(req: WikiRequest):
+    page = _wiki_page_ok(req.page)
+    taken = {}
+    web = ttx_website_settings()
+    if web.get("on"):
+        for line in (web.get("map") or "").splitlines():
+            ref = (line.split() or [""])[0]
+            if re.match(r"^[1-8][0-9A-Fa-f]{2}$", ref):
+                taken[int(ref, 16)] = "a website page"
+    w = ttx_weather_settings()
+    if w.get("on") and re.match(r"^[1-8][0-9]{2}$", str(w.get("first") or "")):
+        for i in range(len([t for t in (w.get("towns") or "").splitlines() if t.strip()]) + 1):
+            taken.setdefault(int(str(int(str(w["first"])) + i), 16), "a weather page")
+    lines, seen = [], set()
+    for line in req.map.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = WIKI_LINE.match(line)
+        if not m:
+            raise HTTPException(400, f"'{line}': a page number and a section heading, such as 610 Watch it now")
+        no = int(m.group(1), 16)
+        if no in (0x100, 0x200, 0x300):
+            raise HTTPException(400, f"page {m.group(1)} is LynxFax's own (index, logbook, how to watch)")
+        if no in taken:
+            raise HTTPException(400, f"page {m.group(1).upper()} is {taken[no]}: choose another number")
+        if no in seen:
+            raise HTTPException(400, f"page {m.group(1).upper()} is given twice")
+        seen.add(no)
+        lines.append(line)
+    if req.on and not (page and lines):
+        raise HTTPException(400, "give the wiki page and at least one section")
+    config["ttx_wiki"] = {"on": req.on, "page": page, "map": "\n".join(lines),
+                          "every_min": max(10, min(req.every_min, 1440))}
+    save_config(config)
+    WIKI_WAKE.set()
+    WEBSITE_WAKE.set()          # the index lists the wiki pages
+    return {"success": True, **api_ttx_wiki()}
+
+
+@app.post("/api/ttx-wiki/now")
+def api_ttx_wiki_now():
+    WIKI_WAKE.set()
+    return {"success": True}
+
+
+@app.get("/api/ttx-wiki/sections")
+def api_ttx_wiki_sections(page: str):
+    """The wiki page's section headings, to choose from (indented by level)."""
+    page = _wiki_page_ok(page)
+    if not page:
+        raise HTTPException(400, "enter the wiki page first")
+    r = subprocess.run([sys.executable, str(APP_DIR / "tools" / "ttx_wiki.py"), "--page", page, "--list",
+                        "--state", str(APP_DIR / "config" / "ttx_wiki_list.json")],
+                       capture_output=True, text=True, timeout=60, cwd=str(APP_DIR))
+    if r.returncode != 0:
+        raise HTTPException(502, (r.stderr.strip().splitlines() or ["the wiki did not answer"])[-1])
+    out = []
+    for line in r.stdout.splitlines():
+        if line.strip():
+            out.append({"level": (len(line) - len(line.lstrip(" "))) // 2, "heading": line.strip()})
+    return out
 
 
 # -- LynxFax weather from the Met Office ---------------------------------------
@@ -4282,6 +4428,9 @@ def api_ttx_weather_set(req: WeatherRequest):
             ref = (line.split() or [""])[0]
             if re.match(r"^[1-8][0-9A-Fa-f]{2}$", ref) and int(ref, 16) in numbers:
                 raise HTTPException(400, f"page {ref.upper()} is a website page: start the weather elsewhere")
+    for ref, _ in wiki_entries():
+        if int(ref, 16) in numbers:
+            raise HTTPException(400, f"page {ref} is a wiki page: start the weather elsewhere")
     # Any printable characters, spaces and line breaks from the paste taken out:
     # keys differ in form (a new key had characters the first did not, 11 Dec 2026).
     key = re.sub(r"\s+", "", req.key)
@@ -5546,6 +5695,54 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x1F4D6; LynxFax wiki (sections of your repeater's wiki page)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="wk-on" onchange="saveWiki()">
+                <label class="form-check-label" style="color:#e8eef9" for="wk-on">Keep the wiki pages up to date</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-8">
+                  <label class="small text-muted">Wiki page</label>
+                  <input type="text" id="wk-page" style="color:#fff" placeholder="https://wiki.batc.org.uk/My_Repeater"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Every (min)</label>
+                  <input type="number" min="10" max="1440" id="wk-every" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <label class="small text-muted">Sections, one a line: page number and the section's heading as on the wiki; add " = " and a shorter title for the banner if you like</label>
+              <textarea id="wk-map" rows="6" placeholder="610 How it all fits together = How it fits&#10;611 Watch it now"
+                        class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
+                        style="font-family:monospace;color:#fff"></textarea>
+              <button class="btn btn-outline-light btn-sm" id="wk-save" onclick="saveWiki()">Save</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="wikiNow()">Look now</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="wikiSections()">List the page's sections</button>
+              <div class="small mt-2" id="wk-status"></div>
+            </div>
+            <div class="col-md-6">
+              <div class="small mb-2" id="wk-sections"></div>
+              <div class="text-muted small">Point this at your repeater's own page on the BATC wiki, or any
+                MediaWiki wiki, and choose the sections to put on air: each becomes one teletext page, its
+                sub-sections starting new screens, long ones as rotating subpages (up to 9). Lynx-Tx asks the
+                wiki only for the page's revision number each time and rebuilds when it has been edited, so
+                editing the wiki updates the teletext. Tables become lists; diagrams are left out. A
+                sub-section given a page of its own is left out of its parent's page. The website card's
+                index (page 100) lists these pages too.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F4D2; LynxFax logbook (page 200 from QRZ)</div>
         <div class="card-body">
           <div class="row g-3">
@@ -6193,6 +6390,67 @@ function websiteAdd(a) {
   document.getElementById(id).addEventListener('input', () => { wsTyped = true; }));
 websitePoll();
 setInterval(websitePoll, 10000);
+
+let wkSaved = 0, wkTyped = false;
+async function wikiPoll() {
+  let j;
+  try { j = await (await fetch('/api/ttx-wiki')).json(); } catch (e) { return; }
+  const ids = ['wk-on', 'wk-page', 'wk-every', 'wk-map'];
+  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && !wkTyped && Date.now() - wkSaved > 4000) {
+    document.getElementById('wk-on').checked = !!j.on;
+    document.getElementById('wk-page').value = j.page || '';
+    document.getElementById('wk-every').value = j.every_min || 60;
+    document.getElementById('wk-map').value = j.map || '';
+  }
+  const st = document.getElementById('wk-status');
+  const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.ago_s === null) st.innerHTML = '<span style="color:#e8a33d">Waiting for the first look</span>';
+  else st.innerHTML = '<span style="color:' + (j.ok ? '#4ade80' : '#f87171') + '">' + esc(j.message || '') +
+    '</span> <span class="text-muted">' + ago(j.ago_s) + '</span>';
+}
+
+async function saveWiki() {
+  wkSaved = Date.now();
+  const r = await withSaving('wk-save', () => api('POST', '/api/ttx-wiki', {
+    on: document.getElementById('wk-on').checked,
+    page: document.getElementById('wk-page').value.trim(),
+    map: document.getElementById('wk-map').value,
+    every_min: parseInt(document.getElementById('wk-every').value) || 60}));
+  if (r && r.success) wkTyped = false;     // a refusal keeps what was typed
+  setTimeout(wikiPoll, 1500);
+}
+
+async function wikiNow() { await api('POST', '/api/ttx-wiki/now', {}); setTimeout(wikiPoll, 5000); }
+
+async function wikiSections() {
+  const page = document.getElementById('wk-page').value.trim();
+  const box = document.getElementById('wk-sections');
+  if (!page) { box.innerHTML = '<span style="color:#f87171">Enter the wiki page first</span>'; return; }
+  box.innerHTML = '<span class="text-muted">Asking the wiki...</span>';
+  const r = await fetch('/api/ttx-wiki/sections?page=' + encodeURIComponent(page));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { box.innerHTML = '<span style="color:#f87171">' + esc(j.detail || ('error ' + r.status)) + '</span>'; return; }
+  box.innerHTML = '<div class="text-muted mb-1">Sections: click one to add it</div>' +
+    j.map(x => '<div style="padding-left:' + (x.level * 14) + 'px"><a href="#" style="color:#facc15;text-decoration:none" ' +
+      'data-heading="' + esc(x.heading) + '" onclick="return wikiAdd(this)">' + esc(x.heading) + '</a></div>').join('');
+}
+
+function wikiAdd(a) {
+  const m = document.getElementById('wk-map');
+  const used = (m.value.match(/^\\s*([1-8][0-9A-Fa-f]{2})/gm) || []).map(x => parseInt(x, 16));
+  let no = used.length ? Math.max(...used) + 1 : 0x610;
+  while ([0x100, 0x200, 0x300].includes(no) || (no & 0xFF) > 0x99) no = (no & 0xF00) + 0x100;
+  m.value = (m.value.trim() ? m.value.trim() + '\\n' : '') + no.toString(16).toUpperCase() + ' ' + a.dataset.heading;
+  wkTyped = true;
+  return false;
+}
+
+['wk-on', 'wk-page', 'wk-every', 'wk-map'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => { wkTyped = true; }));
+wikiPoll();
+setInterval(wikiPoll, 10000);
 
 let epgTyping = false;
 async function epgPoll() {
@@ -7426,6 +7684,7 @@ if __name__ == "__main__":
     threading.Thread(target=epg_watch, daemon=True).start()
     threading.Thread(target=logbook_watch, daemon=True).start()
     threading.Thread(target=website_watch, daemon=True).start()
+    threading.Thread(target=wiki_watch, daemon=True).start()
     threading.Thread(target=weather_watch, daemon=True).start()
     threading.Thread(target=media_guide_watch, daemon=True).start()
     feed = lambda: "tx" if tx_running() else ("dry" if dry_running() else "")
