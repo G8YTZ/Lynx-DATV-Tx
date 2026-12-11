@@ -256,9 +256,9 @@ DEFAULT_CONFIG = {
     "ttx_website": {"on": False, "site": "", "map": "", "index": True, "every_min": 10},
     # Weather pages from the Met Office (tools/ttx_weather.py): the area on
     # "first", a page for each town after it. The key is kept apart, in
-    # config/metoffice_key. Two calls a town each run: eight towns every two
-    # hours is 192 a day, inside the free plan's 360.
-    "ttx_weather": {"on": False, "first": "800", "area": "", "every_min": 120,
+    # config/metoffice_key. Two calls a town each run: eight towns every four
+    # hours (the default) is 96 a day, inside the free plan's 360.
+    "ttx_weather": {"on": False, "first": "800", "area": "", "every_min": 240,
                     "towns": "", "locator": ""},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
@@ -4170,7 +4170,7 @@ def weather_watch():
     script = APP_DIR / "tools" / "ttx_weather.py"
     while True:
         s = ttx_weather_settings()
-        wait = max(30, int(s.get("every_min") or 120)) * 60
+        wait = max(30, int(s.get("every_min") or 240)) * 60
         weather_yellow(bool(s.get("on") and METOFFICE_KEY_PATH.exists()), s.get("first", "800"))
         if s.get("on") and METOFFICE_KEY_PATH.exists():
             cmd = [sys.executable, str(script), "--first", s["first"], "--area", s.get("area") or "",
@@ -4216,7 +4216,7 @@ class WeatherRequest(BaseModel):
     on: bool
     first: str = "800"
     area: str = ""
-    every_min: int = 120
+    every_min: int = 240
     towns: str = ""
     locator: str = ""
     key: str = ""               # empty: keep the key already set
@@ -5635,7 +5635,7 @@ PAGE = """<!DOCTYPE html>
                 with each town's page number; each town then has its own page (801, 802...): the next 24
                 hours three-hourly, then the next few days. Forecasts from the Met Office's Weather DataHub
                 (a free Site-specific Global Spot plan at datahub.metoffice.gov.uk), credited on every page.
-                Each look costs two calls a town: eight towns every two hours is 192 a day, inside the free
+                Each look costs two calls a town: eight towns every four hours (recommended) is 96 a day, inside the free
                 plan's 360, and Lynx-Tx stops short of the limit by itself. Use a key of its own, not one
                 Home Assistant uses, so neither runs the other out. The key is kept on the ROCK in
                 config/metoffice_key, readable by this user only, is hidden here unless you press the eye,
@@ -6058,7 +6058,7 @@ async function weatherPoll() {
     document.getElementById('wx-first').value = j.first || '800';
     document.getElementById('wx-area').value = j.area || '';
     document.getElementById('wx-locator').value = j.locator || '';
-    document.getElementById('wx-every').value = j.every_min || 120;
+    document.getElementById('wx-every').value = j.every_min || 240;
     document.getElementById('wx-towns').value = j.towns || '';
     document.getElementById('wx-key').value = j.key || '';
     document.getElementById('wx-key').placeholder = 'Not set';
@@ -6078,7 +6078,7 @@ async function saveWeather(extra) {
     first: document.getElementById('wx-first').value.trim() || '800',
     area: document.getElementById('wx-area').value.trim(),
     locator: document.getElementById('wx-locator').value.trim(),
-    every_min: parseInt(document.getElementById('wx-every').value) || 120,
+    every_min: parseInt(document.getElementById('wx-every').value) || 240,
     towns: document.getElementById('wx-towns').value,
     key: document.getElementById('wx-key').value.trim()}, extra || {})));
   if (r && r.success) wxTyped = false;     // a refusal keeps what was typed
