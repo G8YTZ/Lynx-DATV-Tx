@@ -4127,6 +4127,29 @@ def ttx_website_settings() -> dict:
     return {**DEFAULT_CONFIG["ttx_website"], **(config.get("ttx_website") or {})}
 
 
+def own_index_entries() -> list:
+    """[(page number, title)] of the pages in config/teletext/ that ask to
+    be on the index: a DE line starting "Index:" (the clock cracker, the
+    Christmas card, your own pages). The rest of the line is the title."""
+    out = []
+    for f in sorted(TTX_DIR.glob("*.tti")) if TTX_DIR.is_dir() else []:
+        de = pn = None
+        try:
+            with open(f, encoding="latin-1") as fh:
+                for line in fh:
+                    if line.startswith("DE,") and de is None:
+                        de = line[3:].strip()
+                    elif line.startswith("PN,"):
+                        n = int(line[3:].strip(), 16)
+                        pn = n >> 8 if n > 0xFFF else n
+                        break
+        except (OSError, ValueError):
+            continue
+        if pn and de and de.lower().startswith("index:"):
+            out.append((f"{pn:03X}", de[6:].strip() or f"Page {pn:03X}"))
+    return out
+
+
 def website_watch():
     """Every few minutes, asks the website when each chosen page last
     changed, and rebuilds and sends only the pages that have
@@ -4150,6 +4173,11 @@ def website_watch():
                 for no, title in wiki_entries()[:1]:   # the wiki's first page only:
                     cmd += ["--extra", f"{no} {title}",  # Previous/Next lead on from it
                             "--index-green", f"{no} {title}"]
+                listed = {e.split(" ")[0].upper() for e in cmd[cmd.index("--index"):]
+                          if e[:3].isalnum() and " " in e}
+                for no, title in own_index_entries():
+                    if no not in listed and no not in ("100", "200", "300"):
+                        cmd += ["--extra", f"{no} {title}"]
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
                                    cwd=str(APP_DIR))
@@ -4715,6 +4743,8 @@ async def api_teletext_page(name: str, request: Request):
         tmp.unlink(missing_ok=True)
         raise HTTPException(400, "not a TTI page: " + str(e).replace(str(tmp), name))
     os.replace(tmp, TTX_DIR / f"{name}.tti")
+    if body[:200].lower().find(b"de,index:") >= 0:
+        WEBSITE_WAKE.set()                        # onto the index straight away
     return {"success": True, "page": f"{no:03X}", "subpages": len(subs)}
 
 
@@ -4726,6 +4756,7 @@ def api_teletext_page_delete(name: str):
     if not f.exists():
         raise HTTPException(404, "no such page")
     f.unlink()
+    WEBSITE_WAKE.set()                            # off the index too, if it was on it
     return {"success": True}
 
 

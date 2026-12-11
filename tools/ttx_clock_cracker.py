@@ -16,6 +16,9 @@ Writes P123.tti (config/seasonal/ by default: under config/, which git
 ignores). Send it to a Lynx-Tx with
 
     curl -X POST --data-binary @config/seasonal/P123.tti http://ROCK:8080/api/teletext/page/P123
+
+Its DE line starts "Index:", so Lynx-Tx lists it on the index (when the
+website card writes the index).
 """
 import argparse
 import os
@@ -49,7 +52,7 @@ def main():
             raise SystemExit(f"row {r}: {len(t)} characters, 40 wanted")
     # Raw codes, not teletext.write_tti: the English set's mapping would
     # turn 0x7E and 0x7F into something else.
-    lines = ["DE,Clock cracker (Ceefax engineering test page)", f"PN,{no:03X}00",
+    lines = ["DE,Index: Clock cracker", f"PN,{no:03X}00",
              "SC,0000", "PS,8000"]
     for r in sorted(rows):
         lines.append("OL,%d,%s" % (r, rows[r].decode("latin-1")))

@@ -65,7 +65,7 @@ Choose page numbers with room between the groups, so each card has its own block
 
 The first time teletext is turned on, Lynx-Tx copies its **starter pages** into `config/teletext/` on the ROCK: an index (100) and a How to watch page (300). From then on they are yours: an update never overwrites a page there. Deleting a starter page from `config/teletext/` brings the original back at the next TX On.
 
-- **The index:** Tick **Write the index (page 100) from these** on the LynxFax website card, and Lynx-Tx keeps page 100 up to date: the logbook, how to watch, the website pages, the wiki and the weather, each with its page number. The wiki has one line, its first page: Previous and Next lead on from there. An index longer than twelve lines runs on to rotating subpages (1/2, 2/2), so nothing is left off. Its green and yellow keys lead to the wiki and the weather (Section 3).
+- **The index:** Tick **Write the index (page 100) from these** on the LynxFax website card, and Lynx-Tx keeps page 100 up to date: the logbook, how to watch, the website pages, the wiki, the weather and your own pages marked for it (Section 10.1), each with its page number. The wiki has one line, its first page: Previous and Next lead on from there. An index longer than twelve lines runs on to rotating subpages (1/2, 2/2), so nothing is left off. Its green and yellow keys lead to the wiki and the weather (Section 3).
 - **How to watch:** Edit `config/teletext/P300.tti` for your repeater: draw it in edit.tf (Section 10.1) and save it over the starter page.
 
 # 5. The Logbook (Page 200)
@@ -193,6 +193,8 @@ curl -X POST --data-binary @P450.tti http://ROCK:8080/api/teletext/page/P450
 
 To take a page off air, empty it of rows, or give it a page number you never use.
 
+**On the index:** A page of your own goes on the index when its description (the `DE` line at the top of the TTI file) starts **Index:**, followed by the title to show. `DE,Index: Club nights` lists it as "Club nights" with its page number. The clock cracker and the Christmas card do this already. Sent through the API, it is on the index within a minute; dropped into the folder by hand, at the website card's next look (or press **Look now**).
+
 ## 10.2 A Seasonal Card
 
 `tools/ttx_christmas.py` draws a Christmas card in teletext mosaics: a tree with a flashing star, candles and falling snow, from the repeater's callsign:
@@ -228,7 +230,7 @@ curl -X POST --data-binary @config/seasonal/P123.tti http://127.0.0.1:8080/api/t
 | What you see | What to do |
 |---|---|
 | No teletext at all on a receiver | Check **Send teletext** is on, the receiver's teletext or TEXT key, and that the mode is DVB-S2, not ATSC 3.0. |
-| A page missing from the index | The index is written by the website card: tick **Write the index** and press **Look now**. |
+| A page missing from the index | The index is written by the website card: tick **Write the index** and press **Look now**. A page of your own needs `DE,Index: <title>` (Section 10.1). |
 | "left out: 612 (no section 'Lynx DATV Receiver')" | The heading on the wiki has changed. Change the card's line to match. |
 | "wiki not reached: the wiki's API was not found" | The wiki keeps its API somewhere unusual. Check the page's address, or ask its administrator where api.php is. |
 | "last N screens: too long for one page" | The section runs past nine screens. Give one of its sub-sections a page of its own (Section 7.1). |
@@ -244,4 +246,4 @@ The Lynx-Tx log shows each card's looks, with any problems: `journalctl -u lynx-
 | Version | Date | Changes |
 |---|---|---|
 | 1.0 | 11 December 2026 | First edition: teletext on, page numbers and the coloured keys, the index and How to watch, the logbook, website pages, wiki pages, MIC (the Monitoring & Information Centre), your own pages and the Christmas card |
-| 1.1 | 11 December 2026 | The clock cracker on P123 (Section 10.3) |
+| 1.1 | 11 December 2026 | The clock cracker on P123 (Section 10.3); your own pages on the index with `DE,Index:` (Section 10.1) |

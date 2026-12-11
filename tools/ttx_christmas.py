@@ -191,7 +191,7 @@ def main():
     # Written here, not by teletext.write_tti: mosaics are raw codes, and
     # the English set's mapping would turn the mosaic "#" into 0x5F and
     # drop the solid block (0x7F).
-    lines = [f"DE,Merry Christmas from {a.station.upper()}", f"PN,{no:03X}00", "SC,0000", "PS,8000"]
+    lines = ["DE,Index: Merry Christmas", f"PN,{no:03X}00", "SC,0000", "PS,8000"]
     for r in sorted(rows):
         codes = rows[r] if isinstance(rows[r], bytes) else teletext.from_text(rows[r])
         text = "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c) for c in codes[:40])
