@@ -4,7 +4,7 @@ A 4K DATV transmitter you drive from a web page. A Radxa ROCK 5T mixes, encodes 
 
 Companion to the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receiver): same family, opposite direction.
 
-**Status: Beta.** In use on the bench and on air. Feedback and bug reports welcome.
+**Status: Stable.** In service on the GB3OO and GB3JT repeaters. Feedback and bug reports welcome.
 
 ![Lynx-Tx wiring](docs/wiring.svg)
 
