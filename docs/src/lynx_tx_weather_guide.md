@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Weather Guide: LynxFax Weather from the Met Office
-version: Version 1.0  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.1  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Overview
 
@@ -9,7 +9,7 @@ LynxFax, Lynx-Tx's teletext service, can carry a full weather service from the M
 
 - **The area page (800):** Today and tomorrow, alternating every 15 seconds, one town a line: the weather, the high, the low and the chance of rain, coloured as Ceefax did (yellow for sun, green for rain, cyan for snow, magenta for thunder). Below them, each town's page number.
 - **A page for each town (801, 802...):** The next 24 hours in three-hour steps (weather, temperature, chance of rain, wind in mph with gusts when they are strong), then the next five days.
-- **The yellow key:** Every LynxFax page whose yellow key is spare (the index, the logbook, how to watch) gets **Weather** on yellow. Inside the weather pages, yellow steps through the towns and cyan goes back to the area page.
+- **The yellow key:** Every LynxFax page whose yellow key is spare (the index, the logbook, how to watch) gets **Weather** on yellow. Inside the weather pages, yellow steps on to the next town (**Next town**), green back to the one before (**Prev town**, the first town's going back to the area page), and cyan goes back to the area page.
 
 ![The area page, 800, on GB3JT](img/weather_area_page.jpg){5.5}
 
@@ -104,3 +104,10 @@ With the **LynxFax website** card writing the index (page 100), the index lists 
 | Weather pages missing on a receiver | Check that **LynxFax** teletext is on in the Teletext card, and that the weather's pages do not clash with a website page. |
 
 The Lynx-Tx log shows any problem with a look, on lines beginning **[weather]**.
+
+# 8. Document Version History
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.0 | December 2026 | First edition |
+| 1.1 | 11 December 2026 | Green steps back through the towns (Prev town); the coloured-key labels centred; the LynxFax Guide covers the other pages |

@@ -1,0 +1,215 @@
+title: Lynx
+subtitle: DATV Transmitter (Lynx-Tx)
+tagline: LynxFax Guide: Teletext on Your Repeater
+version: Version 1.0  ·  G8YTZ / EI3IOB  ·  December 2026
+
+# 1. Overview
+
+**LynxFax** is Lynx-Tx's teletext service: real EBU teletext, our own Ceefax, carried in the DVB stream to the standard (EN 300 472). Viewers press TEXT, or the red button, and get pages of news about the repeater: who has been on, how to watch, the weather, and anything else you care to publish.
+
+It is received by:
+
+- **Lynx for Enigma2** (a Zgemma or similar), with Lynx's own LynxFax viewer, on air and over SRT.
+- **Lynx for Apple TV, iPhone and iPad**, on the arrow keys and centre button.
+- **VLC**, from its teletext track.
+- **TVs and set-top boxes with a DVB tuner** and a TEXT key, where they can receive the repeater.
+
+Because SRT viewing through Lynx-Edge carries the transmission bit for bit, the teletext reaches internet viewers as well as those on air.
+
+Most pages make themselves. Lynx-Tx builds them from places you already keep up to date and refreshes them when those change:
+
+| Pages | Made from | Card on the page |
+|---|---|---|
+| 100 | The index, listing every page on air | LynxFax website (Write the index) |
+| 200 | The repeater's QRZ logbook | LynxFax logbook |
+| 300 | How to watch: a starter page, yours to edit | (a file) |
+| 400 onwards | Pages of the repeater's website (WordPress) | LynxFax website |
+| Your choice (610 onwards suggested) | Sections of the repeater's wiki page (MediaWiki) | LynxFax wiki |
+| 800 onwards | Met Office weather: see the Weather Guide | LynxFax weather |
+| 150 | A seasonal card, such as Christmas | (a tool) |
+
+# 2. Turning Teletext On
+
+Open the **LynxFax teletext (press the red button)** card.
+
+| Setting | What it does |
+|---|---|
+| Send teletext | Puts LynxFax in programme 1. |
+| Rate (kb/s) | Taken off the picture while teletext is on. **50** is plenty: it sends a page about every quarter of a second. |
+| PID | The stream's teletext PID. Leave it at its default unless it clashes with something of your own. |
+| First page | The page a receiver opens on when the viewer presses TEXT. **100**, the index, except for a seasonal card (Section 9.2). |
+
+Press **Save**. Changing these settings restarts the transmission for a moment.
+
+> Teletext needs **sound priority** on (Encoder tweaks), as it is by default. It is not sent in ATSC 3.0.
+
+The card lists the pages on air. Each page's header row shows **LynxFax**, the page number, the date and a running clock, as Ceefax did.
+
+# 3. Page Numbers and the Coloured Keys
+
+Pages run from 100 to 899. Each page made by Lynx-Tx has the four coloured keys along the bottom row, each label centred in its quarter of the row:
+
+| Key | On the website and wiki pages | On the index, logbook and how to watch |
+|---|---|---|
+| Red | **Logbook** (200) | **Logbook** (200) |
+| Green | **Previous**: the page before (the index from the first) | **Watch**: how to watch (300) |
+| Yellow | **Next**: the page after (the index from the last) | **Next**, or **Weather** while the weather is on |
+| Cyan | **Index** (100) | **Index** (100) |
+
+So green and yellow step back and forth through the pages, like turning the pages of a magazine. Inside the weather pages they step through the towns instead (the Weather Guide).
+
+Choose page numbers with room between the groups, so each card has its own block: 400s for the website, 600s for the wiki, 800s for the weather. The wiki and weather cards refuse a number another card already uses, and 100, 200 and 300 are LynxFax's own.
+
+# 4. The Index and How to Watch (100 and 300)
+
+The first time teletext is turned on, Lynx-Tx copies its **starter pages** into `config/teletext/` on the ROCK: an index (100) and a How to watch page (300). From then on they are yours: an update never overwrites a page there. Deleting a starter page from `config/teletext/` brings the original back at the next TX On.
+
+- **The index:** Tick **Write the index (page 100) from these** on the LynxFax website card, and Lynx-Tx keeps page 100 up to date: the logbook, how to watch, the website pages, the wiki pages and the weather, each with its page number.
+- **How to watch:** Edit `config/teletext/P300.tti` for your repeater: draw it in edit.tf (Section 9.1) and save it over the starter page.
+
+# 5. The Logbook (Page 200)
+
+Page 200 shows the latest stations in the repeater's QRZ logbook, as fresh as QRZ's own logbook page. Every few minutes Lynx-Tx asks QRZ only for the contacts logged since it last looked, and changes the page only when there is something new.
+
+Open the **LynxFax logbook (page 200 from QRZ)** card:
+
+| Setting | What it does |
+|---|---|
+| Keep page 200 up to date | Turns the logbook on. |
+| Logbook callsign | The repeater's callsign, such as **GB3JT**. |
+| Every (min) | How often Lynx-Tx asks QRZ. **5** is the default. |
+| QRZ logbook API key | Under **Logbook, Settings** on QRZ.com: the repeater's logbook, not your own. |
+
+The key is kept on the ROCK in `config/qrz_logbook_key`, readable by the Lynx-Tx user only. It is hidden on the page unless you press the eye, and sent nowhere but QRZ. **Forget key** removes it.
+
+# 6. Pages from the Repeater's Website
+
+If the repeater's website runs on WordPress, Lynx-Tx can carry its pages. It reads them through WordPress's own API, so a new theme on the site does not break them, keeps the English, and fits them to teletext's 40 columns.
+
+Open the **LynxFax website (pages from the repeater's website)** card:
+
+| Setting | What it does |
+|---|---|
+| Keep the website pages up to date | Turns the website pages on. |
+| Website | The site's address, such as **https://gb3jt.co.uk**. |
+| Every (min) | How often Lynx-Tx asks the site what has changed. **10** is the default. |
+| Pages | One a line: the page's address, numbered from 400 in turn, or a page number, the address and a title: **500 https://gb3jt.co.uk/technical/ Technical**. |
+| Write the index | Lynx-Tx writes page 100 (Section 4). |
+
+**List the website's pages** shows the site's public pages: click one to add it. Each look asks WordPress only when each page last changed, and fetches a page only when that has moved.
+
+## 6.1 Deciding What Goes on Air
+
+A website page is usually written for a browser, not a television. Two ways to control what LynxFax makes of it:
+
+- **The whole page:** A page without a LynxFax block is converted whole. A long one runs on to the next page numbers (500, 501, 502...), each section starting a new page.
+- **A LynxFax block:** Add a hidden block to the page, `<div class="lynxfax" style="display:none">`, holding `<h2>` (a new screen, its text on the banner), `<h3>`, `<p>` and `<ul>`. Visitors never see it, and LynxFax uses only that: one teletext page, its screens as rotating subpages.
+
+> Pages that need a log-in are never sent.
+
+# 7. Pages from the Repeater's Wiki
+
+The **LynxFax wiki** card puts sections of the repeater's own wiki page on air: on the BATC wiki, or any wiki that runs MediaWiki. Each section you choose becomes one teletext page, its sub-sections starting new screens, long ones as rotating subpages (up to 9). Edit the wiki, and the teletext follows.
+
+Open the **LynxFax wiki (sections of your repeater's wiki page)** card:
+
+| Setting | What it does |
+|---|---|
+| Keep the wiki pages up to date | Turns the wiki pages on. |
+| Wiki page | The page's address, as it appears in your browser, such as **https://wiki.batc.org.uk/My_Repeater**. |
+| Every (min) | How often Lynx-Tx asks the wiki whether the page has been edited. **60** is the default. |
+| Sections | One a line: a page number and the section's heading as it is on the wiki: **611 Watch it now**. Add " = " and a shorter title for the banner: **618 Lynx for Apple TV, iPhone and iPad = Lynx Apple TV**. |
+
+**List the page's sections** shows the page's headings, indented under their parents: click one to add it with the next free page number. Then switch the card on, **Save**, and press **Look now**. The line under the buttons reports what was made, for example:
+
+```
+11 pages (P610 P611 P612 ...), 11 sent, page fetched
+```
+
+## 7.1 How the Wiki Page Is Read
+
+- **Through the wiki's own API,** not the page as a browser sees it: no menus or sidebars, and a new look for the wiki does not break it. Lynx-Tx finds the API from the page's address by itself.
+- **Only when it has changed:** Each look asks only for the page's revision number. The page is fetched and the teletext rebuilt only after an edit, so it costs the wiki almost nothing.
+- **Tables become lists,** each row a line with its first column in bold. A column that is only a link (GitHub, Download page) is left out.
+- **Diagrams are left out:** Teletext cannot draw a diagram in a `<pre>` block, so it is dropped, with the line introducing it.
+- **A sub-section on a page of its own** is left out of its parent's page. Give a long section's sub-section its own number and both stay short.
+- **Headings must match:** If you rename a section on the wiki, change its line on the card too. Otherwise that page is left out, and the status line names the section it could not find. Case and punctuation do not matter.
+
+## 7.2 An Example: The Lynx Family on GB3JT
+
+GB3JT carries the Lynx page on the BATC wiki, `https://wiki.batc.org.uk/Lynx_RPi5_Dual_RX`, with these sections:
+
+```
+610 The family at a glance = Lynx family
+611 How it all fits together = How it fits
+612 Lynx DATV Receiver = Lynx Receiver
+613 Lynx-Tx
+614 Roadmap: a complete DATV repeater = Lynx-Tx roadmap
+615 Lynx-Edge
+616 Lynx Deck
+617 Lynx for Enigma2
+618 Lynx for Apple TV, iPhone and iPad = Lynx Apple TV
+619 Knobler
+620 Watch it now
+```
+
+Eleven pages of two to seven screens each. The roadmap has its own page, so the Lynx-Tx page stays inside its nine screens.
+
+# 8. The Weather
+
+Met Office forecasts for the towns around the repeater, an area page and a page for each town, are covered by their own guide: the **Weather Guide**. While the weather is on, it takes the yellow key on the pages where yellow is spare.
+
+# 9. Your Own Pages
+
+## 9.1 Drawing a Page
+
+Pages are **TTI files** in `config/teletext/` on the ROCK, one file a page (`P300.tti` is page 300). Draw them in **edit.tf** ([https://edit.tf](https://edit.tf)), a teletext editor in the browser, and export them as TTI. A changed file is on air within a couple of seconds.
+
+Other machines can send pages too:
+
+```
+curl -X POST --data-binary @P450.tti http://ROCK:8080/api/teletext/page/P450
+```
+
+To take a page off air, empty it of rows, or give it a page number you never use.
+
+## 9.2 A Seasonal Card
+
+`tools/ttx_christmas.py` draws a Christmas card in teletext mosaics: a tree with a flashing star, candles and falling snow, from the repeater's callsign:
+
+```
+cd ~/lynx-tx
+python3 tools/ttx_christmas.py --station GB3JT
+curl -X POST --data-binary @config/seasonal/P150.tti http://127.0.0.1:8080/api/teletext/page/P150
+```
+
+Then set **First page** on the teletext card to **150**, so a set opens on the card when the viewer presses TEXT. Back to **100** in January.
+
+> The card is written under `config/`, which updates leave alone. Before December 2026 it was written into a file the repository tracks, and a changed copy stopped the installer updating: if that happens, see the Installation Guide, Section 11.14.
+
+# 10. What Goes on Air
+
+- **Public pages only:** Never a page that needs a log-in, from the website or anywhere else.
+- **The site's name:** Some site owners ask that their site is never named on air, so that nobody turns up and bothers them. Respect that in every page you make, the weather towns included.
+- **Your licence:** LynxFax is part of the repeater's transmission, and the same rules apply to it as to the pictures.
+
+# 11. If Something Goes Wrong
+
+| What you see | What to do |
+|---|---|
+| No teletext at all on a receiver | Check **Send teletext** is on, the receiver's teletext or TEXT key, and that the mode is DVB-S2, not ATSC 3.0. |
+| A page missing from the index | The index is written by the website card: tick **Write the index** and press **Look now**. |
+| "left out: 612 (no section 'Lynx DATV Receiver')" | The heading on the wiki has changed. Change the card's line to match. |
+| "wiki not reached: the wiki's API was not found" | The wiki keeps its API somewhere unusual. Check the page's address, or ask its administrator where api.php is. |
+| "last N screens: too long for one page" | The section runs past nine screens. Give one of its sub-sections a page of its own (Section 7.1). |
+| A website page needs a log-in | It is never sent. Make it public, or leave it out. |
+| Page 200 does not change | Check the QRZ key and callsign on the logbook card; it changes only when a new contact is logged. |
+| "page NNN is a website page" (or wiki, or weather) | Two cards want the same number. Give one of them another block. |
+
+The Lynx-Tx log shows each card's looks, with any problems: `journalctl -u lynx-tx -f`.
+
+# 12. Document Version History
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.0 | 11 December 2026 | First edition: teletext on, page numbers and the coloured keys, the index and How to watch, the logbook, website pages, wiki pages, your own pages and the Christmas card |

@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Installation Guide: From Blank SD Card to Working Transmitter
-version: Version 1.4  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.5  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Before You Start
 
@@ -262,11 +262,17 @@ WantedBy=multi-user.target
 
 `KillMode=mixed` matters: Lynx-Tx stops first and mutes the SDR while IQ is still flowing, and only then the pipeline, so the SDR is never left radiating a stale buffer.
 
+**Back on air by itself:** If Lynx-Tx was on air when it stopped (a crash, a reboot, a power cut), it goes back on air when it starts again, through the usual PA sequencing and forward power check. After TX Off, a lockout or a PA fault it stays off. The Monitoring Guide, Section 3.1, has the details.
+
 ```
 sudo systemctl daemon-reload && sudo systemctl enable --now lynx-tx
 ```
 
-**Updating:** Run the installer's one command again. For the code alone: `cd ~/lynx-tx && git pull && sudo systemctl restart lynx-tx`. Re-run the installer when the release notes say so: it also puts the network helper (below) and the SNMP agent in place.
+**Updating:** Run the installer's one command again, or press **Update** on the page (it asks for TX Off first, and the transmitter then waits for TX On). For the code alone: `cd ~/lynx-tx && git pull && sudo systemctl restart lynx-tx`. Re-run the installer when the release notes say so, or when the page shows **SNMP agent out of date**: it also puts the network helper (below) and the SNMP agent in place.
+
+**Branches:** `main` is the stable release and the one to deploy. `beta` has the newest features, for testing first: install it with `bash -s -- --branch beta` on the end of the install command, and go back by running the plain command again.
+
+**The system log** is capped at 500 MB by the installer (`/etc/systemd/journald.conf.d/lynx-tx.conf`), so a flood of messages can never fill the drive.
 
 ## 7.1 A Fixed LAN Address
 
@@ -380,6 +386,14 @@ Or run the installer again, which does the same. Afterwards no `System RAM` line
 
 A microSD card left in the slot is started in preference to the NVMe drive. If `findmnt /` shows `mmcblk1`, the ROCK is running from the card: power off, remove it and power on.
 
+## 11.13 The log fills with one message a second
+
+`mpp_hevc_decode_nal_sei error` once a second comes from the hardware decoder, choking on extra data in a clip loaded in the media player, even while the camera is on air. Load a still in the media list, then delete or re-make the clip. The 500 MB cap keeps the log from filling the drive meanwhile. To clear it: `sudo journalctl --rotate && sudo journalctl --vacuum-size=200M`.
+
+## 11.14 "Your local changes would be overwritten" when installing
+
+A file the repository tracks was changed on the ROCK, so git will not switch branch or update over it. If it is something a tool wrote (as the Christmas card did before December 2026), put it back: `cd ~/lynx-tx && git checkout -- PATH`, then run the installer again. `git status` lists what has changed.
+
 # 12. What's Not Yet Covered By This Guide
 
 - DVB-T2 mode (coming soon).
@@ -395,6 +409,7 @@ A microSD card left in the slot is started in preference to the NVMe drive. If `
 | 1.2 | 25 November 2026 | A fixed LAN address (7.1); PA sequencing in Safety; wiring diagram with the Modbus relay board and the drive control loop |
 | 1.3 | 30 November 2026 | `mem=4G` on boards over 4 GB (11.11); a card left in the slot starts before NVMe (11.12, A.5) |
 | 1.4 | 1 December 2026 | `mem=3584M` replaces `mem=4G`, which still left 258 MB above 4 GB (11.11) |
+| 1.5 | 11 December 2026 | Back on air by itself after a restart (7); the Update button, the main and beta branches and the 500 MB log cap (7); a log filling with decoder messages (11.13); local changes stopping an install (11.14) |
 
 # Appendix A. Moving from a microSD Card to NVMe
 

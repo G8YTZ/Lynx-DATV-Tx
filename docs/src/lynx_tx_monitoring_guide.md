@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Monitoring Guide: Alarms, SNMP and Home Assistant
-version: Version 1.4  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.5  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Overview
 
@@ -72,9 +72,26 @@ auto_recover:
   window_min: 60
 ```
 
+## 3.1 Back on Air After a Restart
+
+Auto-recover looks after the transmitter while Lynx-Tx is running. If Lynx-Tx itself restarts (a crash, the ROCK rebooting, a power cut at the site), it remembers whether it was on air and, if it was, goes back on air by itself:
+
+- **What it remembers:** Every TX On and TX Off, a lockout and a PA fault, in `config/tx_state.json`.
+- **What it does:** It waits for the SDR to answer (up to 3 minutes, as after a power cut it may still be starting), then 10 seconds more for the mixer and the reference to settle, then goes on air through the same path as pressing **TX On**: PA sequencing, and the forward power check at key-up.
+- **When it stays off:** After **TX Off**, a lockout or a PA fault. The **Update** button asks for TX Off first, so after an update from the page the transmitter waits for TX On: a manual operation stays manual.
+- **If the SDR never answers,** or the key-up fails, it is left to auto-recover, with its usual limits.
+
+Pressing TX On or TX Off while it is waiting cancels it. The log shows what it decided on lines beginning **[resume]**: `journalctl -u lynx-tx | grep resume`. To turn it off, in `config/lynx_tx.yaml`:
+
+```yaml
+resume_tx: false
+```
+
+> The first restart after updating to a version with this feature stays off: nothing has been remembered yet. Press TX On once, and from then on it is covered.
+
 # 4. Checking It from the ROCK
 
-**After an update:** The installer copies the agent and the MIB into place, so a `git pull` alone does not bring new objects. Run the installer again, or just:
+**After an update:** The installer copies the agent and the MIB into place, so a `git pull`, or the **Update** button on the page, does not bring a new agent. When the agent has changed, the page shows **SNMP agent out of date**. Run the installer again, or just:
 
 ```
 cd ~/lynx-tx
@@ -158,3 +175,4 @@ The tiles and alarms work from words rather than numbers. Each SNMP number is tu
 | 1.2 | 25 November 2026 | PA control and Automatic Drive Control (objects 19 to 24); Home Assistant as one ready-made package, `docs/home-assistant/lynx_tx.yaml`, with PA, drive control and in-service forward power alarms; updating the agent |
 | 1.3 | 27 November 2026 | Home Assistant from GB3OO's working set-up: the configuration, a complete dashboard page and the alarms, as three files with `CHANGE-ME` marking every value to change |
 | 1.4 | 1 December 2026 | One MIB for the Lynx family: the branches for Lynx-Tx, Lynx-Rx, Lynx Deck and Lynx-Edge |
+| 1.5 | 11 December 2026 | Back on air after a restart (3.1); the agent measures free space itself, so a restart no longer reads as 0 GB; the free space alarm waits 5 minutes; the SNMP agent out of date badge |

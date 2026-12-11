@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Media Guide: Preparing Media in DaVinci Resolve
-version: Version 1.1  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.2  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. The House Standard
 
@@ -164,6 +164,12 @@ Now and Next change within a minute. Some receivers refresh the full listing ahe
 
 > Name each clip's file as you want viewers to see it in the guide.
 
+## 9.1 Loading and Deleting Clips
+
+Clicking a clip in the **Media player** list on the Source card loads it into the media player. With **Camera** on air, nothing on air changes: the clip waits in the background, ready for a cut to **Media**.
+
+**Manage media** refuses to delete the clip that is actually on air, that is the one in the media player while **Media** is taken. A clip loaded in the background while Camera is on air may be deleted. The media player keeps decoding its loaded clip in the background, so to stop it, load a still first, then delete the clip.
+
 # 10. Glossary
 
 The terms behind the settings above, and some you will meet in camera menus, TV specifications and other people's files. Grouped by topic, so it can be read straight through.
@@ -252,3 +258,4 @@ The terms behind the settings above, and some you will meet in camera menus, TV 
 |---|---|---|
 | 1.0 | October 2026 | First edition, from the Markdown page |
 | 1.1 | December 2026 | The programme guide follows the Media player while it is on air |
+| 1.2 | 11 December 2026 | Loading and deleting clips (9.1) |
