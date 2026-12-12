@@ -986,9 +986,13 @@ AUDIO_BRANCH = {"audio/mpeg4": "aacparse ! avdec_aac", "audio/mpeg2": "aacparse 
                 "audio/x-ac3": "ac3parse ! avdec_ac3", "audio/x-eac3": "ac3parse ! avdec_eac3"}
 
 
+DECK_KLV_KEY = bytes.fromhex("060E2B34020B01010E01030101000000")   # lynxdeck/srt_player.py
+
+
 class SrtInput:
     def __init__(self, cfg):
         self.cfg, self.id = cfg, cfg["id"]
+        self.cue = {}
         self.pipe = None
         self.video = self.audio = ""
         self.size = ""
@@ -1010,6 +1014,7 @@ class SrtInput:
             self.pipe.set_state(Gst.State.NULL)
         self.video = self.audio = self.size = ""
         self.since = self.frame = 0.0
+        self.cue = {}
         p = Gst.Pipeline.new(self.id)
         src = Gst.ElementFactory.make("srtsrc")
         src.set_property("uri", self.uri())
@@ -1024,6 +1029,7 @@ class SrtInput:
         src.link(q)
         q.link(demux)
         demux.connect("pad-added", self.on_pad)
+        demux.connect("pad-removed", self.on_pad_gone)
         p.use_clock(SYSCLOCK)
         self.pipe = pipes[self.id] = p
         watch(p, self.id)
@@ -1039,27 +1045,51 @@ class SrtInput:
         caps = pad.get_current_caps() or pad.query_caps(None)
         st = caps.get_structure(0)
         kind = st.get_name()
+        if kind == "meta/x-klv" or "klv" in caps.to_string():
+            # Cues from a Lynx Deck (lynxdeck/srt_player.py): the clip, and
+            # whether it wants the DOG and the station clock, timed with
+            # its pictures. Read here; acted on as the keyer arrives.
+            sink = Gst.ElementFactory.make("appsink")
+            sink.set_property("emit-signals", True)
+            sink.set_property("sync", False)
+            sink.set_property("async", False)
+            sink.connect("new-sample", self.on_cue)
+            self.pipe.add(sink)
+            sink.sync_state_with_parent()
+            pad.link(sink.get_static_pad("sink"))
+            return
         if kind.startswith("video/") and not self.video and kind in VIDEO_BRANCH:
             if a.sim:
                 dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! videorate ! {VCAPS}"
             else:
                 dec = (f"mppvideodec format=NV16 width={W} height={H} ! videorate ! videoscale ! "
                        f"{VCAPS},pixel-aspect-ratio=1/1")
-            desc = f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! intervideosink channel={self.id}"
+            # sync=false: SRT already delivers at the sender's pace.
+            # async=false: a sink added to a running pipeline otherwise waits
+            # to preroll and nothing flows (a Lynx Deck's stream, bench
+            # 12 Dec 2026; an ffmpeg caller had got through by luck).
+            desc = f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! intervideosink channel={self.id} sync=false async=false"
             self.video = {"video/x-h265": "H.265", "video/x-h264": "H.264"}.get(kind, "MPEG-2")
-        elif kind.startswith("audio/") and not self.audio:
-            key = kind
-            if kind == "audio/mpeg":
-                key = f"audio/mpeg{st.get_value('mpegversion') or 1}"
-            if key not in AUDIO_BRANCH:
-                return
+        elif kind.startswith("audio/") and not self.audio and (
+                (f"audio/mpeg{st.get_value('mpegversion') or 1}" if kind == "audio/mpeg" else kind)
+                in AUDIO_BRANCH):
+            key = f"audio/mpeg{st.get_value('mpegversion') or 1}" if kind == "audio/mpeg" else kind
             # In 5.1 a stereo source goes to the fronts only; AC-3 keeps its six.
             up = "audioconvert ! " if "ac3" in key else UP2
             desc = (f"{Q} ! {AUDIO_BRANCH[key]} ! {up}audioresample ! {ACAPS} ! "
-                    + ASINK.format(ch=self.id))
+                    + ASINK.format(ch=self.id).replace("sync=true", "sync=false async=false"))
             self.audio = {"audio/mpeg4": "AAC", "audio/mpeg2": "AAC", "audio/mpeg1": "MPEG",
                           "audio/x-ac3": "AC-3", "audio/x-eac3": "E-AC-3"}[key]
         else:
+            # Anything else (a second programme, teletext, a stream it
+            # cannot decode) goes to a fakesink: an unlinked pad makes
+            # tsdemux stop the whole stream, pictures included.
+            fs = Gst.ElementFactory.make("fakesink")
+            fs.set_property("sync", False)
+            fs.set_property("async", False)
+            self.pipe.add(fs)
+            fs.sync_state_with_parent()
+            pad.link(fs.get_static_pad("sink"))
             return
         try:
             branch = Gst.parse_bin_from_description(desc, True)
@@ -1082,6 +1112,50 @@ class SrtInput:
         pad.link(branch.get_static_pad("sink"))
         log(f"{self.id} ({self.cfg['name']}): {self.video or '-'} / {self.audio or '-'}")
         GLib.idle_add(self.report)
+
+    def on_pad_gone(self, demux, pad):
+        """The caller changed its programme (a new PMT: a Lynx Deck adding its
+        cue track, a new clip's codecs): the old branch goes, and the new
+        pads get fresh ones instead of a fakesink (bench, 12 Dec 2026)."""
+        peer = pad.get_peer()
+        el = peer.get_parent_element() if peer else None
+        if el is None or self.pipe is None:
+            return
+        name = pad.get_name()
+        if name.startswith("video"):
+            self.video = ""
+        elif name.startswith("audio"):
+            self.audio = ""
+
+        def drop():
+            el.set_state(Gst.State.NULL)
+            if self.pipe is not None and el.get_parent() is self.pipe:
+                self.pipe.remove(el)
+            return False
+        GLib.idle_add(drop)
+
+    def on_cue(self, sink):
+        smp = sink.emit("pull-sample")
+        buf = smp.get_buffer() if smp else None
+        if buf is not None:
+            ok, mi = buf.map(Gst.MapFlags.READ)
+            if ok:
+                data = bytes(mi.data)
+                buf.unmap(mi)
+                if data[:16] == DECK_KLV_KEY:
+                    n, i = data[16], 17
+                    if n & 0x80:
+                        k = n & 0x7F
+                        n, i = int.from_bytes(data[17:17 + k], "big"), 17 + k
+                    try:
+                        cue = json.loads(data[i:i + n].decode())
+                    except ValueError:
+                        cue = None
+                    if isinstance(cue, dict) and cue != self.cue:
+                        self.cue = cue
+                        log(f"{self.id}: cue {cue}")
+                        GLib.idle_add(self.report)
+        return Gst.FlowReturn.OK
 
     def on_frame(self, pad, info):
         now = time.monotonic()
@@ -1118,7 +1192,7 @@ class SrtInput:
             "state": "live" if self.live() else "waiting",
             "video": self.video, "audio": self.audio,
             "up_s": int(time.monotonic() - self.since) if self.live() else 0,
-            "restarts": self.restarts, "last": self.why}
+            "restarts": self.restarts, "last": self.why, "cue": self.cue}
         return False
 
 
