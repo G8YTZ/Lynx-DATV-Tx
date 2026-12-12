@@ -442,6 +442,11 @@ def unit_screens(where, values, objects, branches):
                     entry, idx = oid[:k - 1], oid[k:]
                     tables.setdefault(entry, {}).setdefault(idx, []).append((col, v))
                     break
+            else:
+                # Not in this copy of the MIB (a unit newer than this
+                # transmitter): show it by number rather than leave a blank
+                # subpage (G8YTZ, 12 Dec 2026).
+                lines.append(("Object " + ".".join(map(str, oid[len(b):])), str(v)[:18], WHITE))
         for entry, rows in sorted(tables.items()):
             table = objects.get(entry[:-1])
             head = label_for(table[0], bname) if table else "Table"
