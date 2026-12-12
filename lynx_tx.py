@@ -3077,9 +3077,10 @@ def snmp_agent_state() -> str:
     if not SNMP_AGENT_INSTALLED.exists():
         return "absent"
     try:
+        # The agent only: the installed MIB is just names for snmpwalk and the
+        # like, and it changes whenever any Lynx gains an object, which lit
+        # the badge for nothing (G8YTZ, 12 Dec 2026).
         same = SNMP_AGENT_INSTALLED.read_bytes() == (APP_DIR / "tools/lynx-snmp-agent.py").read_bytes()
-        if same and SNMP_MIB_INSTALLED.exists():
-            same = SNMP_MIB_INSTALLED.read_bytes() == (APP_DIR / "mibs/LYNX-MIB.txt").read_bytes()
     except OSError:
         return "current"
     return "current" if same else "stale"
