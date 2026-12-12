@@ -261,6 +261,11 @@ DEFAULT_CONFIG = {
     # status point of this transmitter and the units listed ("ADDRESS
     # [COMMUNITY]" a line: Lynx Deck, Lynx-Edge...), a unit to a subpage.
     "ttx_mic": {"on": False, "page": "643", "units": "", "every_min": 1},
+    # SRT inputs to the switcher (switcher.py, s1 to s4): each listens on its
+    # port for a Lynx Rx, a Remote Rx, a Lynx Deck or any SRT transport
+    # stream, decoded all the time and ready to cut to (G8YTZ, 12 Dec 2026).
+    "srt_inputs": [{"enabled": False, "name": f"SRT {i}", "port": 9100 + i,
+                    "latency": 500, "passphrase": ""} for i in range(1, 5)],
     # Weather pages from the Met Office (tools/ttx_weather.py): the area on
     # "first", a page for each town after it. The key is kept apart, in
     # config/metoffice_key. Two calls a town each run: eight towns every four
@@ -269,6 +274,36 @@ DEFAULT_CONFIG = {
                     "towns": "", "locator": ""},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
+SRT_INPUTS_FILE = APP_DIR / "config" / "srt_inputs.json"
+
+
+def srt_inputs_cfg() -> list:
+    """The four SRT inputs' settings, always four, in order (s1 to s4)."""
+    have = list(config.get("srt_inputs") or [])
+    out = []
+    for i in range(1, 5):
+        d = {"enabled": False, "name": f"SRT {i}", "port": 9100 + i, "latency": 500, "passphrase": ""}
+        if i <= len(have) and isinstance(have[i - 1], dict):
+            d.update({k: have[i - 1][k] for k in d if k in have[i - 1]})
+        out.append(d)
+    return out
+
+
+def srt_inputs_enabled() -> list:
+    """ids (s1 to s4) of the SRT inputs switched on."""
+    return [f"s{i}" for i, x in enumerate(srt_inputs_cfg(), 1) if x["enabled"]]
+
+
+def write_srt_inputs() -> str:
+    """The switcher's --srt-config file; returns a short signature of it, so
+    a change rebuilds the mixer and nothing else does."""
+    import hashlib
+    body = json.dumps(srt_inputs_cfg(), sort_keys=True)
+    SRT_INPUTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if not SRT_INPUTS_FILE.exists() or SRT_INPUTS_FILE.read_text() != body:
+        SRT_INPUTS_FILE.write_text(body)
+        os.chmod(SRT_INPUTS_FILE, 0o600)              # it can hold passphrases
+    return hashlib.sha1(body.encode()).hexdigest()[:10]
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
 # EPG_CACHE keeps the last programmes fetched, so a Companion that does not
 # answer leaves the guide as it was, never blank.
@@ -2165,7 +2200,10 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--rc-target {float(enc.get('rc_target', 0.3))} "
                 f"--width {w} --height {h} "
                 f"--video-device {shlex.quote(config['video_device'])} "
-                f"--audio-device {shlex.quote(config['audio_device'])}")
+                f"--audio-device {shlex.quote(config['audio_device'])} "
+                f"--srt-config {shlex.quote(str(SRT_INPUTS_FILE))} --srt-sig {write_srt_inputs()}")
+        if start not in ("cam", "med") and start not in srt_inputs_enabled():
+            start = "cam"
         # The chat room is not part of what the mixer is built with: it
         # changes on the fly (POST /chat), never rebuilding the mixer.
         room = chat_room()
@@ -4789,8 +4827,8 @@ class TakeRequest(BaseModel):
 @app.post("/api/switcher/take")
 def api_switcher_take(req: TakeRequest):
     """The programme bus. On air: a clean cut. Off air: what starts."""
-    if req.src not in ("cam", "med"):
-        raise HTTPException(400, "src must be cam or med")
+    if req.src not in ("cam", "med") + tuple(srt_inputs_enabled()):
+        raise HTTPException(400, "src must be cam, med or an SRT input switched on (s1 to s4)")
     config["source"]["program"] = req.src
     save_config(config)
     live = mixer_running() and switcher_call("POST", f"/take?src={req.src}") is not None
@@ -4812,6 +4850,60 @@ def api_switcher_load(req: LoadRequest):
     from urllib.parse import quote
     live = mixer_running() and switcher_call("POST", f"/load?file={quote(n)}") is not None
     return {"success": True, "live": live}
+
+
+class SrtInputsRequest(BaseModel):
+    inputs: list
+
+
+@app.get("/api/srt-inputs")
+def api_srt_inputs():
+    """The SRT inputs: settings (passphrases left out) and, with the mixer
+    running, what each is receiving."""
+    live = (switcher_call("GET", "/status") or {}) if mixer_running() else {}
+    ins = live.get("inputs") or {}
+    out = []
+    for i, x in enumerate(srt_inputs_cfg(), 1):
+        d = {k: v for k, v in x.items() if k != "passphrase"}
+        d.update(id=f"s{i}", encrypted=bool(x["passphrase"]), live=ins.get(f"s{i}"))
+        out.append(d)
+    return {"inputs": out, "on": live.get("on") or (config.get("source") or {}).get("program"),
+            "camera": live.get("camera"), "media": live.get("media"), "running": bool(live)}
+
+
+@app.post("/api/srt-inputs")
+def api_srt_inputs_set(req: SrtInputsRequest):
+    """Save the SRT inputs. A change rebuilds the switcher (a second or two of
+    programme), so press Save off air or between overs."""
+    old = srt_inputs_cfg()
+    new, ports = [], set()
+    for i in range(4):
+        x = req.inputs[i] if i < len(req.inputs) and isinstance(req.inputs[i], dict) else {}
+        port = int(x.get("port") or old[i]["port"])
+        if not 1024 <= port <= 65535:
+            raise HTTPException(400, f"SRT {i + 1}: the port must be 1024 to 65535")
+        if bool(x.get("enabled")) and port in ports:
+            raise HTTPException(400, f"SRT {i + 1}: port {port} is already used by another input")
+        if bool(x.get("enabled")):
+            ports.add(port)
+        lat = int(x.get("latency") or old[i]["latency"])
+        if not 20 <= lat <= 8000:
+            raise HTTPException(400, f"SRT {i + 1}: latency 20 to 8000 ms")
+        pp = x.get("passphrase")
+        pp = old[i]["passphrase"] if pp is None else str(pp)
+        if pp and not 10 <= len(pp) <= 79:
+            raise HTTPException(400, f"SRT {i + 1}: a passphrase is 10 to 79 characters (or none)")
+        name = (str(x.get("name") or "").strip() or f"SRT {i + 1}")[:24]
+        new.append({"enabled": bool(x.get("enabled")), "name": name, "port": port,
+                    "latency": lat, "passphrase": pp})
+    config["srt_inputs"] = new
+    if (config.get("source") or {}).get("program") not in ("cam", "med", *srt_inputs_enabled()):
+        config["source"]["program"] = "cam"
+    save_config(config)
+    with mixer_lock:
+        mixer_plan.clear()                        # replanned with the new inputs
+    threading.Thread(target=ensure_mixer, daemon=True).start()
+    return {"success": True, **api_srt_inputs()}
 
 
 @app.post("/api/source")
@@ -5218,6 +5310,7 @@ PAGE = """<!DOCTYPE html>
           <div class="small text-muted mb-1">Media player &mdash; click a clip to load it</div>
           <div id="media-list"></div>
           <a href="/media" class="btn btn-sm btn-outline-light w-100 mt-2">&#x1F4C1; Manage media &mdash; upload, check, delete</a>
+          <a href="/switch" class="btn btn-sm btn-outline-light w-100 mt-2">&#x1F39B;&#xFE0F; Switching &mdash; Camera, Media and the SRT inputs</a>
           <div class="text-muted small mt-2">
             Cuts are clean &mdash; the carrier stays up. Loading a clip while
             Media is on air changes the picture straight away, like a HyperDeck
@@ -7704,6 +7797,142 @@ api('GET', '/api/update/status').then(renderUpdate);
 """
 
 
+SWITCH_PAGE = """<!DOCTYPE html>
+<html><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lynx-Tx - Switching</title>
+<link href="/static/bootstrap.min.css" rel="stylesheet">
+<style>
+  body { background: #1a1a2e; color: #e0e0e0; }
+  .card { background: #16213e; border: 1px solid #0f3460; }
+  .card-header { background: #0f3460; color: #fff; font-weight: 600; }
+  .text-muted { color: #9fb3d1 !important; }
+  .bus { display: grid; grid-template-columns: repeat(auto-fill, minmax(10.5em, 1fr)); gap: .6em; }
+  .src { background: #0b1226; border: 3px solid #3a4a63; border-radius: 12px; padding: .9em .7em;
+         color: #e0e0e0; text-align: left; min-height: 6.6em; }
+  .src:disabled { opacity: .45; }
+  .src.on { border-color: #e53935; background: #4a1010; }
+  .src .nm { font-size: 1.25em; font-weight: 700; }
+  .src .st { font-size: .85em; color: #9fb3d1; margin-top: .3em; }
+  .dot { display: inline-block; width: .7em; height: .7em; border-radius: 50%; margin-right: .35em; background: #555; }
+  .dot.live { background: #4ade80; } .dot.wait { background: #e8a33d; }
+  .form-control, .form-control:focus { background: #0b1226; color: #fff; border-color: #3a4a63; }
+  .form-control::placeholder { color: #6b7fa3; }
+  .table { --bs-table-bg: transparent; --bs-table-color: #e0e0e0; }
+  td { vertical-align: middle; }
+  .key { font-size: .75em; color: #9fb3d1; }
+</style>
+</head><body>
+<div class="container-fluid py-3">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <h4 class="mb-0 me-3">&#x1F39B;&#xFE0F; Lynx-Tx &mdash; Switching</h4>
+    <a href="/" class="btn btn-sm btn-outline-light">&larr; Back to the transmitter</a>
+    <span class="ms-auto small" id="run">&mdash;</span>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-header">Programme</div>
+    <div class="card-body">
+      <div class="bus" id="bus"></div>
+      <div class="key mt-2">The number keys cut to each source in turn. Red is on air. A cut is clean: one encoder, never stopped.</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">SRT inputs</div>
+    <div class="card-body">
+      <div class="text-muted small mb-2">Each input waits on its port for a caller: a Lynx Rx, a Remote Rx, a Lynx Deck,
+        or anything sending a transport stream over SRT (H.265, H.264 or MPEG-2; AAC, MPEG, AC-3 or E-AC-3).
+        It is decoded all the time, so a cut to it is instant. The caller sends to
+        <span class="font-monospace">srt://&lt;this transmitter&gt;:&lt;port&gt;</span>.
+        Saving rebuilds the switcher, a second or two of programme, so save between overs.</div>
+      <div class="table-responsive">
+      <table class="table table-sm table-borderless mb-2" style="color:#e0e0e0">
+        <thead><tr class="text-muted small"><th></th><th>On</th><th>Name</th><th>Port</th><th>Latency (ms)</th><th>Passphrase</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      </div>
+      <button class="btn btn-outline-light btn-sm" onclick="save()">Save</button>
+      <span class="small ms-2" id="msg"></span>
+    </div>
+  </div>
+</div>
+<script>
+let last = null, built = false;
+async function api(m, u, b) {
+  const r = await fetch(u, {method: m, headers: {'Content-Type': 'application/json'}, body: b ? JSON.stringify(b) : undefined});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
+function esc(t) { return String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function sources(j) {
+  const s = [{id: 'cam', name: 'Camera', st: 'HDMI: ' + (j.camera || '-'), ok: true, live: j.camera === 'live'},
+             {id: 'med', name: 'Media', st: j.media || 'nothing loaded', ok: true, live: !!j.media}];
+  for (const x of j.inputs) {
+    if (!x.enabled) continue;
+    const l = x.live || {};
+    const live = l.state === 'live';
+    s.push({id: x.id, name: x.name, ok: true, live: live, wait: !live,
+            st: live ? ((l.video || '') + (l.audio ? ' / ' + l.audio : '')) : 'waiting on port ' + x.port});
+  }
+  return s;
+}
+function draw(j) {
+  last = j;
+  document.getElementById('run').innerHTML = j.running ? '<span class="dot live"></span>switcher running'
+                                                       : '<span class="dot wait"></span>switcher not running';
+  const bus = document.getElementById('bus');
+  bus.innerHTML = '';
+  sources(j).forEach((x, n) => {
+    const b = document.createElement('button');
+    b.className = 'src' + (j.on === x.id ? ' on' : '');
+    b.innerHTML = '<div class="nm">' + esc(x.name) + '</div><div class="st"><span class="dot ' +
+                  (x.live ? 'live' : x.wait ? 'wait' : '') + '"></span>' + esc(x.st) + '</div><div class="key">' + (n + 1) + '</div>';
+    b.onclick = () => take(x.id);
+    bus.appendChild(b);
+  });
+  if (!built) {
+    const rows = document.getElementById('rows');
+    rows.innerHTML = j.inputs.map((x, i) => '<tr><td class="text-muted">' + x.id.toUpperCase() + '</td>' +
+      '<td><input class="form-check-input" type="checkbox" id="en' + i + '"' + (x.enabled ? ' checked' : '') + '></td>' +
+      '<td><input class="form-control form-control-sm" maxlength="24" id="nm' + i + '" value="' + esc(x.name) + '"></td>' +
+      '<td><input class="form-control form-control-sm" type="number" min="1024" max="65535" style="width:7em" id="pt' + i + '" value="' + x.port + '"></td>' +
+      '<td><input class="form-control form-control-sm" type="number" min="20" max="8000" style="width:7em" id="lt' + i + '" value="' + x.latency + '"></td>' +
+      '<td><input class="form-control form-control-sm" type="password" autocomplete="new-password" id="pp' + i + '" placeholder="' +
+      (x.encrypted ? 'set (leave empty to keep)' : 'none') + '"></td></tr>').join('');
+    built = true;
+  }
+}
+async function poll() { try { draw(await api('GET', '/api/srt-inputs')); } catch (e) {} }
+async function take(id) {
+  try { await api('POST', '/api/switcher/take', {src: id}); } catch (e) { alert(e.message); }
+  setTimeout(poll, 200);
+}
+async function save() {
+  const inputs = last.inputs.map((x, i) => {
+    const pp = document.getElementById('pp' + i).value;
+    return {enabled: document.getElementById('en' + i).checked, name: document.getElementById('nm' + i).value,
+            port: +document.getElementById('pt' + i).value, latency: +document.getElementById('lt' + i).value,
+            passphrase: pp === '' ? null : pp};
+  });
+  const m = document.getElementById('msg');
+  try { built = false; draw(await api('POST', '/api/srt-inputs', {inputs})); m.textContent = 'Saved: the switcher is rebuilding.'; m.className = 'small ms-2 text-success'; }
+  catch (e) { m.textContent = e.message; m.className = 'small ms-2 text-warning'; }
+}
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || !last) return;
+  const n = parseInt(e.key, 10);
+  const s = sources(last);
+  if (n >= 1 && n <= s.length) take(s[n - 1].id);
+});
+poll(); setInterval(poll, 1000);
+</script>
+</body></html>
+"""
+
+
 MEDIA_PAGE = """<!DOCTYPE html>
 <html><head>
 <meta charset="utf-8">
@@ -7948,6 +8177,11 @@ def api_media_delete(name: str):
 @app.get("/media", response_class=HTMLResponse)
 def media_page():
     return MEDIA_PAGE
+
+
+@app.get("/switch", response_class=HTMLResponse)
+def switch_page():
+    return SWITCH_PAGE
 
 
 # The TX monitor: a live spectrum from the LibreSDR's own receiver

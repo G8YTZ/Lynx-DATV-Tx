@@ -72,6 +72,7 @@ ap.add_argument("--start", default="cam", help="cam, med or an SRT input's id (s
 ap.add_argument("--srt-config", default="",
                 help="JSON list of SRT inputs: [{id, name, port, latency, passphrase}]; each "
                      "listens on its port and decodes whatever arrives, ready to cut to")
+ap.add_argument("--srt-sig", default="", help="ignored: lets Lynx-Tx see a change of inputs")
 ap.add_argument("--out", default="", help="file; default is stdout")
 ap.add_argument("--udp", default="",
                 help="HOST:PORT - send the programme there instead of stdout. Lynx-Tx runs the "
