@@ -170,7 +170,13 @@ if a.srt_config:
                     SRT_INPUTS.append({"id": f"s{i}", "name": str(x.get("name") or f"SRT {i}"),
                                        "port": int(x["port"]),
                                        "latency": int(x.get("latency") or 500),
-                                       "passphrase": str(x.get("passphrase") or "")})
+                                       "passphrase": str(x.get("passphrase") or ""),
+                                       # listener: the source calls us on port;
+                                       # caller: we dial host:port (a hub, a
+                                       # remote receiver), with a stream id
+                                       "mode": "caller" if x.get("mode") == "caller" else "listener",
+                                       "host": str(x.get("host") or ""),
+                                       "streamid": str(x.get("streamid") or "")})
     except Exception as e:
         print(f"[switcher] SRT inputs: cannot read {a.srt_config}: {e}", file=sys.stderr)
 CHANNELS = ["cam", "med"] + [x["id"] for x in SRT_INPUTS]
@@ -1004,7 +1010,12 @@ class SrtInput:
 
     def uri(self):
         c = self.cfg
-        u = f"srt://:{c['port']}?mode=listener&latency={c['latency']}"
+        if c["mode"] == "caller":
+            u = f"srt://{c['host']}:{c['port']}?mode=caller&latency={c['latency']}"
+            if c["streamid"]:
+                u += f"&streamid={c['streamid']}"
+        else:
+            u = f"srt://:{c['port']}?mode=listener&latency={c['latency']}"
         if c["passphrase"]:
             u += f"&passphrase={c['passphrase']}&pbkeylen=16"
         return u
@@ -1167,9 +1178,10 @@ class SrtInput:
     def restart(self, why):
         self.why = why
         if self.since:
-            log(f"{self.id} ({self.cfg['name']}): {why} - waiting for a caller again")
+            log(f"{self.id} ({self.cfg['name']}): {why} - "
+                + ("redialling" if self.cfg["mode"] == "caller" else "waiting for a caller again"))
         self.restarts += 1
-        GLib.timeout_add(1000, self.start)
+        GLib.timeout_add(1000 if self.cfg["mode"] == "listener" else 3000, self.start)
         if self.pipe:
             self.pipe.set_state(Gst.State.NULL)
             self.pipe = pipes[self.id] = None
@@ -1188,7 +1200,8 @@ class SrtInput:
 
     def report(self):
         state["inputs"][self.id] = {
-            "name": self.cfg["name"], "port": self.cfg["port"],
+            "name": self.cfg["name"], "port": self.cfg["port"], "mode": self.cfg["mode"],
+            "host": self.cfg["host"], "streamid": self.cfg["streamid"],
             "state": "live" if self.live() else "waiting",
             "video": self.video, "audio": self.audio,
             "up_s": int(time.monotonic() - self.since) if self.live() else 0,
