@@ -311,16 +311,22 @@ UPS_POINTS = {"model": (1, 1, 1), "status": (4, 1, 1), "capacity": (2, 2, 1), "r
 
 def ups_read(host, port, community):
     """{point: value} by GET, v1; a point the card lacks is left out."""
-    out = {}
+    out, answers = {}, 0
     for key, tail in UPS_POINTS.items():
         try:
-            got = getnext(host, port, community, APC + tail + (0,), version=0, op=0xA0)
+            # An APC card can be slow to answer while it is busy (its web
+            # page, Home Assistant's own polls): 3 s, three tries.
+            got = getnext(host, port, community, APC + tail + (0,), timeout=3.0, retries=2,
+                          version=0, op=0xA0)
         except TimeoutError:
-            if not out:
-                raise
+            if not answers:
+                raise TimeoutError("no SNMP v1 reply")
             continue
+        answers += 1
         if got is not None and got[1] is not None:
             out[key] = got[1]
+    if answers and not out:
+        raise ValueError("replied, no APC data")
     return out
 
 
@@ -510,7 +516,7 @@ def main():
                 points = ups_read(host, port, community if given else "public")
             except (OSError, TimeoutError, ValueError, IndexError) as e:
                 points = None
-                why = why or str(e)
+                why = str(e)
             if points:
                 answered += 1
                 screens.append((f"UPS {where}", ups_lines(points)))
