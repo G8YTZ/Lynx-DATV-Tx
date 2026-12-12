@@ -15,7 +15,8 @@ change to this file.
 
 A unit is "ADDRESS[:PORT] [COMMUNITY]"; the community defaults to --community
 (lynx, as Lynx-Tx and Lynx Deck use; Lynx-Edge's own agent uses public
-unless set otherwise).
+unless set otherwise). "ups ADDRESS [COMMUNITY]" is an APC UPS's network
+card (PowerNet MIB, SNMP v1, community public unless given).
 """
 import argparse
 import os
@@ -99,12 +100,13 @@ def _value(tag, b):
     return None                                     # NULL, noSuchObject, endOfMibView
 
 
-def getnext(host, port, community, oid, timeout=2.0, retries=1):
-    """One GETNEXT: (next oid, value), or None at the end of the MIB view."""
+def getnext(host, port, community, oid, timeout=2.0, retries=1, version=1, op=0xA1):
+    """One GETNEXT: (next oid, value), or None at the end of the MIB view.
+    version 1 is SNMP v2c, 0 is v1 (an APC UPS card); op 0xA0 is a GET."""
     rid = int(time.time() * 1000) & 0x7FFFFFFF
     vb = _tlv(0x30, _oid(oid) + b"\x05\x00")
-    pdu = _tlv(0xA1, _int(rid) + _int(0) + _int(0) + _tlv(0x30, vb))
-    msg = _tlv(0x30, _int(1) + _tlv(0x04, community.encode()) + pdu)
+    pdu = _tlv(op, _int(rid) + _int(0) + _int(0) + _tlv(0x30, vb))
+    msg = _tlv(0x30, _int(version) + _tlv(0x04, community.encode()) + pdu)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.settimeout(timeout)
         for _ in range(retries + 1):
@@ -130,7 +132,7 @@ def getnext(host, port, community, oid, timeout=2.0, retries=1):
             _, one, _ = _read(vbl, 0)
             _, oid_b, k = _read(one, 0)
             tag, val, _ = _read(one, k)
-            if tag == 0x82:                         # endOfMibView
+            if tag in (0x80, 0x81, 0x82):           # noSuchObject, noSuchInstance, endOfMibView
                 return None
             return _parse_oid(oid_b), _value(tag, val)
     raise TimeoutError("not answering")
@@ -277,6 +279,97 @@ def render(syntax, units, v):
     return str(v), WHITE
 
 
+# ── A UPS (APC PowerNet MIB, SNMP v1) ─────────────────────────
+# Justin, 12 Dec 2026: GB3OO's APC Smart-UPS 2200 (network card at
+# 192.168.60.11, v1, community public), the same points Home Assistant
+# reads (docs/home-assistant/lynx_tx_configuration.yaml). A unit line
+# "ups ADDRESS [COMMUNITY]" puts it on a subpage of its own.
+
+APC = (1, 3, 6, 1, 4, 1, 318, 1, 1, 1)
+UPS_STATUS = {1: ("Unknown", YELLOW), 2: ("On line", GREEN), 3: ("ON BATTERY", RED),
+              4: ("On line, boost", YELLOW), 5: ("Timed sleep", RED), 6: ("Software bypass", YELLOW),
+              7: ("OFF", RED), 8: ("Rebooting", YELLOW), 9: ("Switched bypass", YELLOW),
+              10: ("Bypass: fault", RED), 11: ("Asleep, no mains", RED),
+              12: ("On line, trim", YELLOW), 13: ("Eco mode", GREEN), 14: ("Hot standby", YELLOW),
+              15: ("Battery test", YELLOW), 16: ("Static bypass", RED),
+              17: ("Bypass standby", YELLOW), 18: ("Power saving", GREEN),
+              20: ("eConversion", GREEN), 28: ("Self-test", YELLOW)}
+UPS_BATTERY = {1: ("Unknown", YELLOW), 2: ("Normal", GREEN), 3: ("LOW", RED), 4: ("FAULT", RED)}
+UPS_REPLACE = {1: ("No", GREEN), 2: ("YES", RED)}
+UPS_CAUSE = {1: "None", 2: "High mains", 3: "Brownout", 4: "Blackout", 5: "Small sag",
+             6: "Deep sag", 7: "Small spike", 8: "Large spike", 9: "Self-test",
+             10: "Mains changing"}
+UPS_TEST = {1: ("Passed", GREEN), 2: ("FAILED", RED), 3: ("Invalid test", YELLOW),
+            4: ("In progress", YELLOW)}
+UPS_POINTS = {"model": (1, 1, 1), "status": (4, 1, 1), "capacity": (2, 2, 1), "runtime": (2, 2, 3),
+              "battery": (2, 1, 1), "replace": (2, 2, 4), "temp": (2, 2, 2), "bvolts": (2, 2, 8),
+              "onbatt": (2, 1, 2), "vin": (3, 2, 1), "vmax": (3, 2, 2), "vmin": (3, 2, 3),
+              "fin": (3, 2, 4), "cause": (3, 2, 5), "vout": (4, 2, 1), "fout": (4, 2, 2),
+              "load": (4, 2, 3), "amps": (4, 2, 4), "test": (7, 2, 3), "testdate": (7, 2, 4)}
+
+
+def ups_read(host, port, community):
+    """{point: value} by GET, v1; a point the card lacks is left out."""
+    out = {}
+    for key, tail in UPS_POINTS.items():
+        try:
+            got = getnext(host, port, community, APC + tail + (0,), version=0, op=0xA0)
+        except TimeoutError:
+            if not out:
+                raise
+            continue
+        if got is not None and got[1] is not None:
+            out[key] = got[1]
+    return out
+
+
+def ups_lines(v):
+    """The UPS's lines, in Home Assistant's words, worst news in red."""
+    def mins(ticks):
+        m = int(ticks // 6000)
+        return f"{m // 60} h {m % 60:02d} min" if m >= 120 else f"{m} min"
+    lines = []
+    if "model" in v:
+        lines.append(("Model", str(v["model"]).strip() or "-", WHITE))
+    if "status" in v:
+        lines.append(("Status",) + UPS_STATUS.get(v["status"], (str(v["status"]), WHITE)))
+    if "capacity" in v:
+        c = v["capacity"]
+        lines.append(("Battery charge", f"{c}%", GREEN if c >= 90 else YELLOW if c >= 50 else RED))
+    if "runtime" in v:
+        m = v["runtime"] / 6000
+        lines.append(("Runtime", mins(v["runtime"]), GREEN if m >= 15 else YELLOW if m >= 5 else RED))
+    if "battery" in v:
+        lines.append(("Battery",) + UPS_BATTERY.get(v["battery"], (str(v["battery"]), WHITE)))
+    if "replace" in v:
+        lines.append(("Replace battery",) + UPS_REPLACE.get(v["replace"], (str(v["replace"]), WHITE)))
+    if "temp" in v:
+        t = v["temp"]
+        lines.append(("Battery temperature", f"{t} C", WHITE if t < 35 else YELLOW if t < 45 else RED))
+    if "bvolts" in v:
+        lines.append(("Battery voltage", f"{v['bvolts']} V", WHITE))
+    if v.get("onbatt"):
+        lines.append(("Time on battery", uptime(v["onbatt"] / 100), RED if v.get("status") == 3 else WHITE))
+    if "vin" in v:
+        lines.append(("Mains in", f"{v['vin']} V" + (f" {v['fin']} Hz" if "fin" in v else ""),
+                      RED if v["vin"] < 100 else WHITE))
+    if "vmin" in v and "vmax" in v:
+        lines.append(("Mains min/max", f"{v['vmin']}/{v['vmax']} V", WHITE))
+    if "vout" in v:
+        lines.append(("Output", f"{v['vout']} V" + (f" {v['fout']} Hz" if "fout" in v else ""), WHITE))
+    if "load" in v:
+        ld = v["load"]
+        lines.append(("Load", f"{ld}%" + (f" {v['amps']} A" if "amps" in v else ""),
+                      WHITE if ld < 80 else YELLOW if ld < 95 else RED))
+    if "cause" in v:
+        lines.append(("Last transfer", UPS_CAUSE.get(v["cause"], str(v["cause"])), WHITE))
+    if "test" in v:
+        word, colour = UPS_TEST.get(v["test"], (str(v["test"]), WHITE))
+        date = str(v.get("testdate") or "").strip()
+        lines.append(("Self-test", (word + " " + date).strip(), colour))
+    return lines[:ROWS]
+
+
 # ── The pages ─────────────────────────────────────────────────
 
 def _col(cols, *ends, skip=()):
@@ -376,6 +469,8 @@ def tti(no, subs):
 
 def parse_unit(s, community):
     parts = s.split()
+    if parts and parts[0].lower() == "ups":
+        parts = parts[1:]
     host, _, port = parts[0].partition(":")
     return host, int(port or 161), (parts[1] if len(parts) > 1 else community)
 
@@ -395,8 +490,22 @@ def main():
     when = time.strftime("%H:%M %d %b")
     screens, answered = [], 0
     for u in a.unit or ["127.0.0.1"]:
-        host, port, community = parse_unit(u, a.community)
+        is_ups = u.split()[0].lower() == "ups"
+        host, port, community = parse_unit(u, "public" if is_ups else a.community)
         where = "" if host in ("127.0.0.1", "localhost") else host if port == 161 else f"{host}:{port}"
+        if is_ups:
+            try:
+                points = ups_read(host, port, community)
+            except (OSError, TimeoutError, ValueError, IndexError) as e:
+                points, err = None, str(e)
+            if not points:
+                screens.append((f"UPS {host}", [("Status", "Not answering", RED),
+                                                ("Address", f"{host}:{port}", WHITE),
+                                                ("Community", community, WHITE)]))
+                continue
+            answered += 1
+            screens.append((f"UPS {where}", ups_lines(points)))
+            continue
         try:
             values = walk(host, port, community)
         except (OSError, TimeoutError, ValueError, IndexError) as e:

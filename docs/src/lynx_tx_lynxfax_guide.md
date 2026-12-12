@@ -169,7 +169,7 @@ Open the **LynxFax MIC (Monitoring & Information Centre)** card:
 | Keep the MIC page up to date | Turns MIC on. |
 | Page | **643** by default. |
 | Every (min) | How often the units are read. **1** is the default. |
-| Other units | One a line: the unit's address, then its SNMP community if it is not **lynx**. Lynx-Tx and Lynx Deck use **lynx**; Lynx-Edge's own agent uses **public** unless you have changed it: **192.168.40.103 public**. |
+| Other units | One a line: the unit's address, then its SNMP community if it is not **lynx**. Lynx-Tx and Lynx Deck use **lynx**; Lynx-Edge's own agent uses **public** unless you have changed it: **192.168.40.103 public**. An APC UPS with a network card: **ups**, then its address: **ups 192.168.60.11** (SNMP v1, community **public** unless you add another). It gets a subpage of its own: Status, charge, runtime, battery, mains in and out, load, last transfer and self-test, with the bad news in red. |
 
 Each unit needs its SNMP agent on (Lynx-Edge: **Config, Monitoring (SNMP), On**), and the ROCK must be able to reach it on UDP port 161: across a firewall or the SD-WAN, allow the ROCK's address. The index lists the page as **MIC: Monitoring**.
 

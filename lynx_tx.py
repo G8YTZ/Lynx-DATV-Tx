@@ -4489,9 +4489,9 @@ def api_ttx_mic_set(req: MicRequest):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        if not re.match(r"^[A-Za-z0-9.-]+(:\d+)?(\s+[\x21-\x7e]{1,64})?$", line):
+        if not re.match(r"^(?i:ups\s+)?[A-Za-z0-9.-]+(:\d+)?(\s+[\x21-\x7e]{1,64})?$", line):
             raise HTTPException(400, f"'{line}': an address, then the community if it is not lynx, "
-                                     "such as 192.168.40.103 public")
+                                     "such as 192.168.40.103 public; ups before an APC UPS's address")
         units.append(line)
     config["ttx_mic"] = {"on": req.on, "page": page.upper(), "units": "\n".join(units),
                          "every_min": max(1, min(req.every_min, 60))}
@@ -5978,8 +5978,8 @@ PAGE = """<!DOCTYPE html>
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
-              <label class="small text-muted">Other units, one a line: the address, then the SNMP community if it is not lynx (Lynx-Edge's own agent uses public)</label>
-              <textarea id="mic-units" rows="4" placeholder="192.168.40.117&#10;192.168.40.103 public"
+              <label class="small text-muted">Other units, one a line: the address, then the SNMP community if it is not lynx (Lynx-Edge's own agent uses public). An APC UPS: ups, then its network card's address (SNMP v1, community public unless given)</label>
+              <textarea id="mic-units" rows="4" placeholder="192.168.40.117&#10;192.168.40.103 public&#10;ups 192.168.60.11"
                         class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
                         style="font-family:monospace;color:#fff"></textarea>
               <button class="btn btn-outline-light btn-sm" id="mic-save" onclick="saveMic()">Save</button>
