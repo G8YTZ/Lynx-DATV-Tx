@@ -191,12 +191,17 @@ LABELS = {"lynxCpuTemp": "Temperature", "lynxDeckCpuTemp": "Temperature",
           "lynxFwdPower": "Forward power", "lynxMemAnonMB": "Memory used",
           "lynxDeckState": "Deck", "lynxDeckTimeSynced": "Clock synced",
           "lynxRefState": "10 MHz reference", "lynxFanPercent": "Fan", "lynxCameraState": "Camera",
-          "lynxDriveState": "Drive control", "lynxEdgeInputState": "Input"}
+          "lynxDriveState": "Drive control", "lynxEdgeInputState": "Input",
+          "lynxRxState": "Receiver", "lynxRxCpuTemp": "Temperature", "lynxRxFanPercent": "Fan",
+          "lynxRxTunerOnline": "Picotuner online", "lynxRxRemotesDown": "Remote Rx down",
+          "lynxRxRemotes": "Remote Rx", "lynxRxBatcOnline": "BATC reachable",
+          "lynxRxTriWatch": "Tri-Watch", "lynxRxModcod": "MODCOD"}
 BAD = {"fault", "lockout", "mutedBySdr", "notAnswering", "playerFault", "stalled", "absent",
-       "partlyOn"}
+       "partlyOn", "tunerOffline"}
 WARN = {"holdover", "acquire", "retrying", "restarting", "settling", "bars", "unstable",
-        "unknown", "waiting", "held"}
-GOOD = {"onAir", "locked", "live", "playing", "ok", "on", "onTarget", "tracking", "none"}
+        "unknown", "waiting", "held", "searching"}
+GOOD = {"onAir", "locked", "live", "playing", "ok", "on", "onTarget", "tracking", "none",
+        "receiving"}
 
 
 def camel_words(s):
@@ -211,6 +216,8 @@ def label_for(name, branch):
     if b and s.startswith(b) and len(s) > len(b):
         s = s[len(b):]
     s = re.sub(r"(MB|DeciC|DeciW|CentiDb|Pct|KHz|Percent)$", "", s)
+    if s.startswith("Rem") and not s.startswith("Remote"):
+        s = s[3:]
     return sentence(camel_words(s)) or name
 
 
@@ -261,7 +268,8 @@ def render(syntax, units, v):
         return v or "-", WHITE
     u = units.lower()
     if "tenth" in u or u.startswith("0.1"):
-        unit = "C" if ("degree" in u or "celsius" in u) else "W" if "watt" in u else ""
+        unit = ("C" if ("degree" in u or "celsius" in u) else "W" if "watt" in u
+                else "dBm" if "dbm" in u else "")
         return f"{v / 10:.1f} {unit}".strip(), WHITE
     if "hundredth" in u:
         return f"{v / 100:.2f} dB", WHITE
@@ -273,6 +281,8 @@ def render(syntax, units, v):
         return (f"{v / 1000:.2f} Mb/s" if v >= 1000 else f"{v} kb/s"), WHITE
     if u == "khz":
         return f"{v / 1000:.3f} MHz", WHITE
+    if u == "ks/s":
+        return f"{v} kS/s", WHITE
     if u == "percent":
         return f"{v}%", WHITE
     if u == "milliseconds":
