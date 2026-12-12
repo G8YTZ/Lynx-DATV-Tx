@@ -195,7 +195,11 @@ LABELS = {"lynxCpuTemp": "Temperature", "lynxDeckCpuTemp": "Temperature",
           "lynxRxState": "Receiver", "lynxRxCpuTemp": "Temperature", "lynxRxFanPercent": "Fan",
           "lynxRxTunerOnline": "Picotuner online", "lynxRxRemotesDown": "Remote Rx down",
           "lynxRxRemotes": "Remote Rx", "lynxRxBatcOnline": "BATC reachable",
-          "lynxRxTriWatch": "Tri-Watch", "lynxRxModcod": "MODCOD"}
+          "lynxRxTriWatch": "Tri-Watch", "lynxRxModcod": "MODCOD",
+          "lynxRxTunedFrequency": "Tuned to", "lynxRxFrequency": "Locked on"}
+# A receiver's signal figures read 0 while it searches: shown as "-".
+ZERO_IS_NONE = {"lynxRxFrequency", "lynxRxTunedFrequency", "lynxRxSymbolRate", "lynxRxMer",
+                "lynxRxMargin", "lynxRxLevel", "lynxRxRemFrequency"}
 BAD = {"fault", "lockout", "mutedBySdr", "notAnswering", "playerFault", "stalled", "absent",
        "partlyOn", "tunerOffline"}
 WARN = {"holdover", "acquire", "retrying", "restarting", "settling", "bars", "unstable",
@@ -433,7 +437,7 @@ def unit_screens(where, values, objects, branches):
         for oid, v in items:
             if oid[-1] == 0 and oid[:-1] in objects:            # a scalar
                 name, syntax, units = objects[oid[:-1]]
-                text, colour = render(syntax, units, v)
+                text, colour = ("-", WHITE) if name in ZERO_IS_NONE and v == 0 else render(syntax, units, v)
                 lines.append((label_for(name, bname), text, colour))
                 continue
             for k in range(len(oid) - 1, len(b), -1):           # a table cell: column + index
