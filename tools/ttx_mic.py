@@ -196,11 +196,9 @@ LABELS = {"lynxCpuTemp": "Temperature", "lynxDeckCpuTemp": "Temperature",
           "lynxRxTunerOnline": "Picotuner online", "lynxRxRemotesDown": "Remote Rx down",
           "lynxRxRemotes": "Remote Rx", "lynxRxBatcOnline": "BATC reachable",
           "lynxRxTriWatch": "Tri-Watch", "lynxRxModcod": "MODCOD",
-          "lynxRxTunedFrequency": "Tuned to", "lynxRxFrequency": "Locked on",
-          "lynxRxTunedSymbolRate": "Symbol rate set", "lynxRxSymbolRate": "Symbol rate locked"}
+          }
 # A receiver's signal figures read 0 while it searches: shown as "-".
-ZERO_IS_NONE = {"lynxRxFrequency", "lynxRxTunedFrequency", "lynxRxSymbolRate", "lynxRxMer",
-                "lynxRxTunedSymbolRate",
+ZERO_IS_NONE = {"lynxRxFrequency", "lynxRxSymbolRate", "lynxRxMer",
                 "lynxRxMargin", "lynxRxLevel", "lynxRxRemFrequency"}
 BAD = {"fault", "lockout", "mutedBySdr", "notAnswering", "playerFault", "stalled", "absent",
        "partlyOn", "tunerOffline"}
