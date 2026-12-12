@@ -36,6 +36,7 @@ BASE = (1, 3, 6, 1, 4, 1, 8072, 9999, 1)          # lynx
 MIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mibs", "LYNX-MIB.txt")
 ROWS = 16                                          # rows 6 to 21
 CYCLE_S = 15
+MAX_SCREENS = 20
 
 # ── SNMP v2c, just enough: GETNEXT walks ──────────────────────
 
@@ -484,7 +485,10 @@ def tti(no, subs):
     lines = ["DE,MIC: Monitoring & Information Centre", f"CT,{CYCLE_S},T"]
     many = len(subs) > 1
     for j, rows in enumerate(subs, 1):
-        lines += [f"PN,{no:03X}{j if many else 0:02X}", f"SC,{j if many else 0:04X}", "PS,8000"]
+        # Subcodes in BCD, as broadcasters number them (subpage 10 is 0x10,
+        # which a TV shows as 10, not 0A).
+        bcd = int(str(j), 16) if many else 0
+        lines += [f"PN,{no:03X}{bcd:02X}", f"SC,{bcd:04X}", "PS,8000"]
         for r in sorted(rows):
             codes = teletext.from_text(rows[r])[:40]
             lines.append(f"OL,{r}," + "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c)
@@ -553,7 +557,11 @@ def main():
             continue
         answered += 1
         screens += unit_screens(where, values, objects, branches)
-    screens = screens[:web.MAX_SUBPAGES]
+    # More than the website's nine: a unit to a subpage, and a repeater site
+    # soon has ten (GB3JT, 12 Dec 2026: the UPS fell off the end as the
+    # tenth). Twenty at 15 s each is a five-minute round; the Fastext keys
+    # and the subpage number let a viewer step through instead of waiting.
+    screens = screens[:MAX_SCREENS]
     subs = [page_rows(t, lines, a.station.upper(), j, len(screens), when)
             for j, (t, lines) in enumerate(screens, 1)]
     text = tti(no, subs)
