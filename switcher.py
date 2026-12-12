@@ -37,7 +37,7 @@ of --slack it eases back 5% every 3 s. Fast down, slow up - attack and release -
 With no reading for 5 s it drifts back to normal.
 
 Control (Lynx-Tx calls these; the page at / is for stand-alone use):
-  POST /take?src=cam|med        a clean cut
+  POST /take?src=cam|med|s1..s4 a clean cut (s1 to s4: the SRT inputs, --srt-config)
   POST /load?file=<name>        play <name> from --media-dir in the Media player
   POST /keyframe                a keyframe now (Lynx-Tx asks at every key-up)
   GET  /status                  JSON: on air, media, camera state
@@ -68,7 +68,10 @@ from gi.repository import GLib, Gst, GstVideo  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("--media-dir", default="/srv/lynxdeck/media")
 ap.add_argument("--media", default="", help="clip to load at start (name in --media-dir)")
-ap.add_argument("--start", choices=("cam", "med"), default="cam")
+ap.add_argument("--start", default="cam", help="cam, med or an SRT input's id (s1 to s4)")
+ap.add_argument("--srt-config", default="",
+                help="JSON list of SRT inputs: [{id, name, port, latency, passphrase}]; each "
+                     "listens on its port and decodes whatever arrives, ready to cut to")
 ap.add_argument("--out", default="", help="file; default is stdout")
 ap.add_argument("--udp", default="",
                 help="HOST:PORT - send the programme there instead of stdout. Lynx-Tx runs the "
@@ -151,7 +154,25 @@ Q = "queue max-size-time=3000000000 max-size-bytes=0 max-size-buffers=0"
 MEDIA_DIR = Path(a.media_dir)
 loop = GLib.MainLoop()
 state = {"on": None, "media": "", "kind": "", "camera": "starting",
-         "media_state": "empty", "cuts": 0, "trim": 0}
+         "media_state": "empty", "cuts": 0, "trim": 0, "inputs": {}}
+
+# The SRT inputs (G8YTZ, 12 Dec 2026): up to four, s1 to s4, each a
+# listener that a Lynx Rx, a Remote Rx, a Lynx Deck or anything sending a
+# transport stream over SRT calls. Each is decoded all the time, like the
+# camera and the Media player, so a cut to one is instant.
+SRT_INPUTS = []
+if a.srt_config:
+    try:
+        with open(a.srt_config) as fh:
+            for i, x in enumerate(json.load(fh)[:4], 1):
+                if x.get("enabled", True) and int(x.get("port") or 0):
+                    SRT_INPUTS.append({"id": f"s{i}", "name": str(x.get("name") or f"SRT {i}"),
+                                       "port": int(x["port"]),
+                                       "latency": int(x.get("latency") or 500),
+                                       "passphrase": str(x.get("passphrase") or "")})
+    except Exception as e:
+        print(f"[switcher] SRT inputs: cannot read {a.srt_config}: {e}", file=sys.stderr)
+CHANNELS = ["cam", "med"] + [x["id"] for x in SRT_INPUTS]
 
 
 # ---- inputs -------------------------------------------------------------
@@ -358,12 +379,14 @@ prog = Gst.parse_launch(
     f"mpegtsmux name=mux{' alignment=7' if a.udp else ''} ! {sink} "
     f"intervideosrc name=src_cam channel=cam timeout=10000000000 ! {VCAPS} ! vsel. "
     f"intervideosrc name=src_med channel=med timeout=10000000000 ! {VCAPS} ! vsel. "
-    + ASRC.format(ch="cam", caps=ACAPS) + f" ! {ACAPS} ! amix.sink_0 "
-    + ASRC.format(ch="med", caps=ACAPS) + f" ! {ACAPS} ! amix.sink_1")
+    + "".join(f"intervideosrc name=src_{ch} channel={ch} timeout=1000000000 ! {VCAPS} ! vsel. "
+              for ch in CHANNELS[2:])
+    + "".join(ASRC.format(ch=ch, caps=ACAPS) + f" ! {ACAPS} ! amix.sink_{n} "
+              for n, ch in enumerate(CHANNELS)))
 prog.use_clock(SYSCLOCK)
 vsel, amix, enc = (prog.get_by_name(n) for n in ("vsel", "amix", "enc"))
-asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in ("cam", "med")}
-a_next = {"cam": None, "med": None}
+asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in CHANNELS}
+a_next = {ch: None for ch in CHANNELS}
 
 
 def on_audio(sink, data):
@@ -381,6 +404,14 @@ def on_audio(sink, data):
     if rt < 0 or rt == Gst.CLOCK_TIME_NONE:
         return Gst.FlowReturn.OK
     pts = p.get_base_time() + rt - pb + A_LEAD
+    if ch not in ("cam", "med"):
+        # An SRT input's sinks play a whole pipeline latency (the SRT
+        # latency and the decoder's) after its running time, which the sum
+        # above leaves out: its sound was stamped a second early, the mixer
+        # dropped it as late, and the programme was silent (bench, 12 Dec
+        # 2026). The sink has just played it, so stamp it with the clock now;
+        # its pictures are held back by the same latency, so they still match.
+        pts = SYSCLOCK.get_time() - pb + A_LEAD
     if pts < 0:
         return Gst.FlowReturn.OK                     # from before the programme started
     nxt = a_next[ch]
@@ -398,11 +429,11 @@ def on_audio(sink, data):
 def launch_input(desc):
     """Build an input pipeline (camera or media player): on the system clock,
     its sound handed over by on_audio."""
-    for ch in ("cam", "med"):
+    for ch in CHANNELS:
         desc = desc.replace(f"interaudiosink channel={ch}_a", ASINK.format(ch=ch))
     p = Gst.parse_launch(desc)
     p.use_clock(SYSCLOCK)
-    for ch in ("cam", "med"):
+    for ch in CHANNELS:
         sink = p.get_by_name(f"ab_{ch}")
         if sink is not None:
             sink.connect("new-sample", on_audio, (p, ch))
@@ -727,17 +758,17 @@ def selector_pads(sel):
     for p in sel.sinkpads:
         caps = p.get_peer().get_parent_element()
         src = caps.get_static_pad("sink").get_peer().get_parent_element().get_name()
-        out["cam" if src.endswith("cam") else "med"] = p
+        out[src[len("src_"):]] = p
     return out
 
 
 vpads = selector_pads(vsel)
-apads = {"cam": amix.get_static_pad("sink_0"), "med": amix.get_static_pad("sink_1")}
+apads = {ch: amix.get_static_pad(f"sink_{n}") for n, ch in enumerate(CHANNELS)}
 for pad in apads.values():
     pad.set_property("mute", True)            # nothing heard until the first take
 
 # ---- running the inputs ----------------------------------------------------
-pipes = {"cam": None, "med": None}
+pipes = {ch: None for ch in CHANNELS}
 
 
 def watch(p, name):
@@ -935,6 +966,173 @@ def load_black():
     return False
 
 
+# ---- the SRT inputs -----------------------------------------------------------
+# Each is its own pipeline: srtsrc (listener) ! tsdemux, and when the
+# demuxer finds the first picture and the first sound, a decoding branch
+# for each, built for the codec that arrived (H.265, H.264 or MPEG-2;
+# AAC, MPEG audio, AC-3 or E-AC-3). Pictures leave through intervideosink
+# at programme size, sound through the same clock-stamped hand-over as the
+# camera's and the Media player's. A caller hanging up, an error, or no
+# pictures for 3 s after they started: the pipeline is rebuilt and waits
+# for the next caller, so a new caller with another picture size or codec
+# is decoded afresh.
+VIDEO_BRANCH = {"video/x-h265": "h265parse", "video/x-h264": "h264parse",
+                "video/mpeg": "mpegvideoparse"}
+SIM_VDEC = {"video/x-h265": "avdec_h265", "video/x-h264": "avdec_h264",
+            "video/mpeg": "avdec_mpeg2video"}
+AUDIO_BRANCH = {"audio/mpeg4": "aacparse ! avdec_aac", "audio/mpeg2": "aacparse ! avdec_aac",
+                "audio/mpeg1": "mpegaudioparse ! avdec_mp2float",
+                "audio/x-ac3": "ac3parse ! avdec_ac3", "audio/x-eac3": "ac3parse ! avdec_eac3"}
+
+
+class SrtInput:
+    def __init__(self, cfg):
+        self.cfg, self.id = cfg, cfg["id"]
+        self.pipe = None
+        self.video = self.audio = ""
+        self.size = ""
+        self.since = 0.0                 # when its pictures started
+        self.frame = 0.0                 # the last picture's time
+        self.restarts = 0
+        self.why = ""
+        self.report()
+
+    def uri(self):
+        c = self.cfg
+        u = f"srt://:{c['port']}?mode=listener&latency={c['latency']}"
+        if c["passphrase"]:
+            u += f"&passphrase={c['passphrase']}&pbkeylen=16"
+        return u
+
+    def start(self):
+        if self.pipe:
+            self.pipe.set_state(Gst.State.NULL)
+        self.video = self.audio = self.size = ""
+        self.since = self.frame = 0.0
+        p = Gst.Pipeline.new(self.id)
+        src = Gst.ElementFactory.make("srtsrc")
+        src.set_property("uri", self.uri())
+        src.set_property("wait-for-connection", True)
+        demux = Gst.ElementFactory.make("tsdemux")
+        q = Gst.ElementFactory.make("queue")
+        q.set_property("max-size-time", 3 * Gst.SECOND)
+        q.set_property("max-size-bytes", 0)
+        q.set_property("max-size-buffers", 0)
+        for e in (src, q, demux):
+            p.add(e)
+        src.link(q)
+        q.link(demux)
+        demux.connect("pad-added", self.on_pad)
+        p.use_clock(SYSCLOCK)
+        self.pipe = pipes[self.id] = p
+        watch(p, self.id)
+        p.set_state(Gst.State.PLAYING)
+        self.report()
+        return False
+
+    def on_pad(self, demux, pad):
+        """The demuxer found a stream: decode the first picture and the
+        first sound; ignore the rest (a second programme, teletext)."""
+        if self.pipe is None:
+            return
+        caps = pad.get_current_caps() or pad.query_caps(None)
+        st = caps.get_structure(0)
+        kind = st.get_name()
+        if kind.startswith("video/") and not self.video and kind in VIDEO_BRANCH:
+            if a.sim:
+                dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! videorate ! {VCAPS}"
+            else:
+                dec = (f"mppvideodec format=NV16 width={W} height={H} ! videorate ! videoscale ! "
+                       f"{VCAPS},pixel-aspect-ratio=1/1")
+            desc = f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! intervideosink channel={self.id}"
+            self.video = {"video/x-h265": "H.265", "video/x-h264": "H.264"}.get(kind, "MPEG-2")
+        elif kind.startswith("audio/") and not self.audio:
+            key = kind
+            if kind == "audio/mpeg":
+                key = f"audio/mpeg{st.get_value('mpegversion') or 1}"
+            if key not in AUDIO_BRANCH:
+                return
+            # In 5.1 a stereo source goes to the fronts only; AC-3 keeps its six.
+            up = "audioconvert ! " if "ac3" in key else UP2
+            desc = (f"{Q} ! {AUDIO_BRANCH[key]} ! {up}audioresample ! {ACAPS} ! "
+                    + ASINK.format(ch=self.id))
+            self.audio = {"audio/mpeg4": "AAC", "audio/mpeg2": "AAC", "audio/mpeg1": "MPEG",
+                          "audio/x-ac3": "AC-3", "audio/x-eac3": "E-AC-3"}[key]
+        else:
+            return
+        try:
+            branch = Gst.parse_bin_from_description(desc, True)
+        except GLib.Error as e:
+            log(f"{self.id}: cannot decode {kind}: {e.message}")
+            return
+        self.pipe.add(branch)
+        sink = branch.get_by_name(f"ab_{self.id}")
+        if sink is not None:
+            sink.connect("new-sample", on_audio, (self.pipe, self.id))
+        else:
+            it = branch.iterate_recurse()
+            while True:
+                ok, el = it.next()
+                if ok != Gst.IteratorResult.OK:
+                    break
+                if el.get_factory() and el.get_factory().get_name() == "intervideosink":
+                    el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
+        branch.sync_state_with_parent()
+        pad.link(branch.get_static_pad("sink"))
+        log(f"{self.id} ({self.cfg['name']}): {self.video or '-'} / {self.audio or '-'}")
+        GLib.idle_add(self.report)
+
+    def on_frame(self, pad, info):
+        now = time.monotonic()
+        if not self.since:
+            self.since = now
+        self.frame = now
+        return Gst.PadProbeReturn.OK
+
+    def restart(self, why):
+        self.why = why
+        if self.since:
+            log(f"{self.id} ({self.cfg['name']}): {why} - waiting for a caller again")
+        self.restarts += 1
+        GLib.timeout_add(1000, self.start)
+        if self.pipe:
+            self.pipe.set_state(Gst.State.NULL)
+            self.pipe = pipes[self.id] = None
+        self.report()
+        return False
+
+    def live(self):
+        return bool(self.since) and time.monotonic() - self.frame < 2
+
+    def supervise(self):
+        if self.since and self.pipe and time.monotonic() - self.frame > 3:
+            self.restart("no pictures for 3 s")
+        else:
+            self.report()
+        return True
+
+    def report(self):
+        state["inputs"][self.id] = {
+            "name": self.cfg["name"], "port": self.cfg["port"],
+            "state": "live" if self.live() else "waiting",
+            "video": self.video, "audio": self.audio,
+            "up_s": int(time.monotonic() - self.since) if self.live() else 0,
+            "restarts": self.restarts, "last": self.why}
+        return False
+
+
+srt_inputs = {x["id"]: SrtInput(x) for x in SRT_INPUTS}
+
+
+def supervise_srt():
+    for s in srt_inputs.values():
+        s.supervise()
+    return True
+
+
+GLib.timeout_add(1000, supervise_srt)
+
+
 def take(which):
     if which not in vpads or which == state["on"]:
         return False
@@ -977,6 +1175,10 @@ def on_msg(bus, msg, name, pipe):
         elif name == "med":
             state["media_state"] = f"error: {err.message}"
             GLib.idle_add(load_black)
+        elif name in srt_inputs:
+            GLib.idle_add(srt_inputs[name].restart, err.message)
+    elif msg.type == Gst.MessageType.EOS and name in srt_inputs:
+        GLib.idle_add(srt_inputs[name].restart, "the caller went")
     elif msg.type == Gst.MessageType.EOS and name == "med":
         if pipes["med"]:
             pipes["med"].seek_simple(Gst.Format.TIME,
@@ -1050,11 +1252,14 @@ PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
 button{font-size:1.6em;padding:1.2em;margin:.3em;border-radius:12px;border:3px solid #3a4a63;
 background:#16213e;color:#e0e0e0;min-width:8em}button.on{border-color:#e53935;background:#7f1d1d}</style>
 </head><body><h2>Lynx-Tx switcher</h2>
-<button id="cam" onclick="t('cam')">Camera</button><button id="med" onclick="t('med')">Media</button>
+<div id="b"></div>
 <p id="i"></p><script>
 async function t(s){await fetch('/take?src='+s,{method:'POST'});setTimeout(p,150)}
 async function p(){try{const j=await(await fetch('/status')).json();
-for(const b of['cam','med'])document.getElementById(b).classList.toggle('on',j.on===b);
+const ids=['cam','med'].concat(Object.keys(j.inputs||{}));const bx=document.getElementById('b');
+if(bx.childElementCount!==ids.length){bx.innerHTML='';ids.forEach(id=>{const e=document.createElement('button');
+e.id=id;e.onclick=()=>t(id);e.textContent=id==='cam'?'Camera':id==='med'?'Media':j.inputs[id].name;bx.appendChild(e)})}
+ids.forEach(id=>document.getElementById(id).classList.toggle('on',j.on===id));
 document.getElementById('i').textContent='Media: '+(j.media||'none')+' - camera: '+j.camera}
 catch(e){document.getElementById('i').textContent='not running'}}
 document.addEventListener('keydown',e=>{if(e.key==='1')t('cam');if(e.key==='2')t('med')});
@@ -1090,8 +1295,8 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if u.path == "/take":
             src = (q.get("src") or [""])[0]
-            if src not in ("cam", "med"):
-                return self._send(400, '{"error":"src must be cam or med"}')
+            if src not in CHANNELS:
+                return self._send(400, json.dumps({"error": "src must be one of " + ", ".join(CHANNELS)}))
             GLib.idle_add(take, src)
             return self._send(200, json.dumps({"taking": src}))
         if u.path in ("/chat", "/chat/hide", "/chat/show"):
@@ -1140,6 +1345,8 @@ threading.Thread(target=serve, daemon=True).start()
 
 # ---- go --------------------------------------------------------------------
 start_camera(bars=False)
+for _s in srt_inputs.values():
+    _s.start()
 if a.media:
     load(a.media)
 else:
