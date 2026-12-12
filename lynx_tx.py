@@ -5978,8 +5978,8 @@ PAGE = """<!DOCTYPE html>
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
-              <label class="small text-muted">Other units, one a line: the address, then the SNMP community if it is not lynx (Lynx-Edge's own agent uses public). An APC UPS: ups, then its network card's address (SNMP v1, community public unless given)</label>
-              <textarea id="mic-units" rows="4" placeholder="192.168.40.117&#10;192.168.40.103 public&#10;ups 192.168.60.11"
+              <label class="small text-muted">Other units, one a line: the address, then the SNMP community if it is not lynx (Lynx-Edge's own agent uses public). An APC UPS's network card is found by itself (SNMP v1, community public unless given)</label>
+              <textarea id="mic-units" rows="4" placeholder="192.168.40.117&#10;192.168.40.103 public&#10;192.168.60.11"
                         class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
                         style="font-family:monospace;color:#fff"></textarea>
               <button class="btn btn-outline-light btn-sm" id="mic-save" onclick="saveMic()">Save</button>

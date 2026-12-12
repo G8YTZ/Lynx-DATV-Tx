@@ -16,7 +16,8 @@ change to this file.
 A unit is "ADDRESS[:PORT] [COMMUNITY]"; the community defaults to --community
 (lynx, as Lynx-Tx and Lynx Deck use; Lynx-Edge's own agent uses public
 unless set otherwise). "ups ADDRESS [COMMUNITY]" is an APC UPS's network
-card (PowerNet MIB, SNMP v1, community public unless given).
+card (PowerNet MIB, SNMP v1, community public unless given); a plain address
+that is not a Lynx unit is tried as a UPS too, so "ups" is optional.
 """
 import argparse
 import os
@@ -490,28 +491,35 @@ def main():
     when = time.strftime("%H:%M %d %b")
     screens, answered = [], 0
     for u in a.unit or ["127.0.0.1"]:
-        is_ups = u.split()[0].lower() == "ups"
+        words = u.split()
+        is_ups = words[0].lower() == "ups"
+        given = len(words) > (2 if is_ups else 1)            # a community on the line
         host, port, community = parse_unit(u, "public" if is_ups else a.community)
         where = "" if host in ("127.0.0.1", "localhost") else host if port == 161 else f"{host}:{port}"
-        if is_ups:
+        values, why = {}, ""
+        if not is_ups:
             try:
-                points = ups_read(host, port, community)
+                values = walk(host, port, community)
             except (OSError, TimeoutError, ValueError, IndexError) as e:
-                points, err = None, str(e)
-            if not points:
-                screens.append((f"UPS {host}", [("Status", "Not answering", RED),
-                                                ("Address", f"{host}:{port}", WHITE),
-                                                ("Community", community, WHITE)]))
+                why = str(e)
+        if not values and host not in ("127.0.0.1", "localhost"):
+            # Not a Lynx unit (or no answer to v2c): an APC UPS card answers
+            # v1 only, so it is tried that way, "ups" before the address or
+            # not (Justin, 12 Dec 2026: "nothing else has this").
+            try:
+                points = ups_read(host, port, community if given else "public")
+            except (OSError, TimeoutError, ValueError, IndexError) as e:
+                points = None
+                why = why or str(e)
+            if points:
+                answered += 1
+                screens.append((f"UPS {where}", ups_lines(points)))
                 continue
-            answered += 1
-            screens.append((f"UPS {where}", ups_lines(points)))
-            continue
-        try:
-            values = walk(host, port, community)
-        except (OSError, TimeoutError, ValueError, IndexError) as e:
+        if why or is_ups:
             screens.append((f"Unit {host}", [("Status", "Not answering", RED),
                                              ("Address", f"{host}:{port}", WHITE),
-                                             ("Reason", str(e)[:18], WHITE)]))
+                                             ("Tried", "Lynx v2c, UPS v1" if not is_ups else "UPS, SNMP v1", WHITE),
+                                             ("Reason", (why or "no reply")[:18], WHITE)]))
             continue
         if not values:
             screens.append((f"Unit {host}", [("Status", "No Lynx objects", RED),
