@@ -1099,7 +1099,14 @@ class SrtInput:
             if a.sim:
                 dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! videorate ! {VCAPS}"
             else:
-                dec = (f"mppvideodec format=NV16 width={W} height={H} ! videorate ! videoscale ! "
+                # The decoder's converter (RGA) writes NV16 at programme
+                # size, free; videoconvert then passes it straight through.
+                # It cannot take 10-bit (H.265 Main 10, as many Lynx Deck
+                # clips are): no picture, sound only (GB3JT, 13 Dec 2026).
+                # For those on_vcaps turns the converter off and the CPU
+                # converts and scales instead.
+                dec = (f"mppvideodec name=vd_{self.id} format=NV16 width={W} height={H} ! "
+                       f"videoconvert n-threads=4 ! videoscale ! videorate ! "
                        f"{VCAPS},pixel-aspect-ratio=1/1")
             # sync=true, each frame on its own time: with sync=false they left
             # as the decoder finished them, in bursts, and moving pictures
@@ -1149,11 +1156,38 @@ class SrtInput:
                     break
                 if el.get_factory() and el.get_factory().get_name() == "intervideosink":
                     el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
+        vd = branch.get_by_name(f"vd_{self.id}")
+        if vd is not None:
+            parse = vd.get_static_pad("sink").get_peer()
+            if parse is not None:
+                parse.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.on_vcaps, vd)
         branch.sync_state_with_parent()
         pad.link(branch.get_static_pad("sink"))
         self.branches["video" if kind.startswith("video/") else "audio"] = (pad, branch)
         log(f"{self.id} ({self.cfg['name']}): {self.video or '-'} / {self.audio or '-'}")
         GLib.idle_add(self.report)
+
+    def on_vcaps(self, pad, info, vd):
+        """The parser has read the stream's headers, before the decoder
+        starts: 10-bit goes round the RGA converter (see on_pad)."""
+        ev = info.get_event()
+        if ev.type != Gst.EventType.CAPS:
+            return Gst.PadProbeReturn.OK
+        st = ev.parse_caps().get_structure(0)
+        profile = st.get_string("profile") or ""
+        depth = st.get_value("bit-depth-luma") if st.has_field("bit-depth-luma") else 8
+        if "10" in profile or (depth or 8) > 8:
+            vd.set_property("width", 0)
+            vd.set_property("height", 0)
+            try:
+                vd.set_property("format", 0)              # the decoder's own format
+            except (TypeError, ValueError):
+                Gst.util_set_object_arg(vd, "format", "auto")
+            if "10-bit" not in self.video:
+                self.video += " 10-bit"
+            log(f"{self.id}: 10-bit ({profile or depth}): converted by the CPU")
+            GLib.idle_add(self.report)
+        return Gst.PadProbeReturn.REMOVE
 
     def _drop_branch(self, which, pad=None):
         """Retire the picture or sound branch in use (a new programme brings
