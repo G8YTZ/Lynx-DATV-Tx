@@ -1003,6 +1003,9 @@ AUDIO_BRANCH = {"audio/mpeg4": "aacparse ! avdec_aac", "audio/mpeg2": "aacparse 
 DECK_KLV_KEY = bytes.fromhex("060E2B34020B01010E01030101000000")   # lynxdeck/srt_player.py
 
 
+SRT_HEADROOM = 800 * Gst.MSECOND
+
+
 class SrtInput:
     def __init__(self, cfg):
         self.cfg, self.id = cfg, cfg["id"]
@@ -1039,6 +1042,12 @@ class SrtInput:
         src.set_property("uri", self.uri())
         src.set_property("wait-for-connection", True)
         demux = Gst.ElementFactory.make("tsdemux")
+        # Time by the pictures' own timestamps, not the PCR against arrival:
+        # a transmitter's tap (GB3OO through the hub) or a Lynx Deck sends in
+        # clumps, and SRT keeps the clumps, so PCR timing jerked the pictures
+        # and dropped sound. With the headroom below, clumps up to that size
+        # are taken up and the frames leave evenly.
+        demux.set_property("ignore-pcr", True)
         q = Gst.ElementFactory.make("queue")
         q.set_property("max-size-time", 3 * Gst.SECOND)
         q.set_property("max-size-bytes", 0)
@@ -1050,6 +1059,12 @@ class SrtInput:
         demux.connect("pad-added", self.on_pad)
         demux.connect("pad-removed", self.on_pad_gone)
         p.use_clock(SYSCLOCK)
+        # Headroom after the decoder: SRT hands each frame on just in time,
+        # and the decoder then holds a few back, so every frame reached the
+        # sinks already late and went out as it came, in bursts (GB3OO's
+        # feed on GB3JT: moving pictures hitched, music broke up, 13 Dec
+        # 2026). Half a second makes every frame early, so it leaves on time.
+        p.set_latency(SRT_HEADROOM)
         self.pipe = pipes[self.id] = p
         watch(p, self.id)
         p.set_state(Gst.State.PLAYING)
