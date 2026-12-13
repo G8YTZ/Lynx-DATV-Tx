@@ -1225,6 +1225,18 @@ class SrtInput:
         if st["at"] is None or (abs(drift) > 2 * Gst.SECOND and mono - st["at"] > 2):
             if st["at"] is not None:
                 log(f"{self.id}: picture timing {drift / Gst.SECOND:+.1f} s out: set again")
+            # Half way between the programme's ticks. intervideosrc takes
+            # whichever frame is newest at each tick; a frame due right on a
+            # tick lands before it one time and after it the next (a few ms
+            # of scheduling either way), so frames were shown twice or not
+            # at all: all 250 a second on time, and still a picture that was
+            # not smooth, from a clip change until the next (GB3JT, 13 Dec
+            # 2026; where the timing fell against the ticks was chance).
+            # Up to a frame later than "due now" puts each frame 20 ms clear
+            # of a tick either side.
+            due = self.pipe.get_base_time() + rt + off + self.pipe.get_latency()
+            target = (prog.get_base_time() + FRAME // 2) % FRAME
+            off += (target - due) % FRAME
             pad.set_offset(off)
             st["at"] = mono
         return Gst.PadProbeReturn.OK
