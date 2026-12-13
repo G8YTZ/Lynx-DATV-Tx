@@ -65,7 +65,11 @@ def main():
         except OSError:
             sock = None
     while True:
-        chunk = stdin.read(188 * 512)
+        # read1: whatever has arrived, not a full 96 kB. read() waited for
+        # 512 packets, so the copies for stream out left in clumps (a third
+        # to half a second apart) and a player at the far end of SRT ran
+        # short of sound between them (GB3JT stream, 13 Dec 2026).
+        chunk = stdin.read1(188 * 512)
         if not chunk:
             break
         buf += chunk
