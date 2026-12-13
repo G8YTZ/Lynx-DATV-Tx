@@ -1105,8 +1105,13 @@ class SrtInput:
                 # clips are): no picture, sound only (GB3JT, 13 Dec 2026).
                 # For those on_vcaps turns the converter off and the CPU
                 # converts and scales instead.
+                # videorate first, so a 30 fps clip loses its spare frames
+                # before the CPU converts them; the queue gives the
+                # conversion its own thread, so it never holds up the
+                # demuxer, and with it the sound (13 Dec 2026).
                 dec = (f"mppvideodec name=vd_{self.id} format=NV16 width={W} height={H} ! "
-                       f"videoconvert n-threads=4 ! videoscale ! videorate ! "
+                       f"videorate ! video/x-raw,framerate=25/1 ! queue max-size-buffers=10 ! "
+                       f"videoconvert n-threads=6 ! videoscale ! "
                        f"{VCAPS},pixel-aspect-ratio=1/1")
             # sync=true, each frame on its own time: with sync=false they left
             # as the decoder finished them, in bursts, and moving pictures
