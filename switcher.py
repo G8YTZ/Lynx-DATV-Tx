@@ -910,7 +910,7 @@ smooth = {"med": {"n": 0, "slow": 0, "worst": 0.0, "t": None},
 
 
 def _tick(key):
-    s = smooth[key]
+    s = smooth.setdefault(key, {"n": 0, "slow": 0, "worst": 0.0, "t": None})
     now = time.monotonic()
     if s["t"] is not None:
         gap = now - s["t"]
@@ -939,7 +939,14 @@ def report_smooth():
         log(f"smooth: media decoded {m['n']} frames in 10 s, gaps >60 ms {m['slow']} "
             f"(longest {m['worst'] * 1000:.0f} ms)  |  to encoder {g['n']}, gaps {g['slow']} "
             f"(longest {g['worst'] * 1000:.0f} ms)")
-    for s in (m, g):
+    for k, s in smooth.items():
+        if k.startswith("s") and s["n"]:
+            # An SRT input's pictures as they leave its decoder: 250 in 10 s
+            # and no gaps is smooth; gaps here are late or missing frames
+            # from the caller or the decoder, not the programme chain.
+            log(f"smooth: {k} decoded {s['n']} frames in 10 s, gaps >60 ms {s['slow']} "
+                f"(longest {s['worst'] * 1000:.0f} ms)  |  to encoder {g['n']}, gaps {g['slow']}")
+    for s in smooth.values():
         s.update(n=0, slow=0, worst=0.0)
     return True
 
@@ -1254,6 +1261,7 @@ class SrtInput:
         if not self.since:
             self.since = now
         self.frame = now
+        _tick(self.id)
         return Gst.PadProbeReturn.OK
 
     def restart(self, why):
