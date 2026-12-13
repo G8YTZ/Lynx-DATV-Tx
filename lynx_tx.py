@@ -2342,7 +2342,10 @@ def build_pipeline(dry: bool = False) -> str:
     tap_cmd = (("env LYNX_BUFFER_JSON=/tmp/lynx-buffer-dry.json " if dry else "")
                + f"python3 {monitor} {ident['video_pid']} --udp 127.0.0.1:{streamout.UDP_PORT}"
                f" --udp 127.0.0.1:{streamout.SRT_UDP_PORT}")
-    tap = f"-P fork {shlex.quote(tap_cmd)} " if monitor.exists() else ""
+    # --buffered-packets 14 (two UDP datagrams): fork's own default holds
+    # 500 packets before passing them on, which clumped stream out too.
+    tap = (f"-P fork --buffered-packets 14 {shlex.quote(tap_cmd)} "
+           if monitor.exists() else "")
     if dry:
         parts.append(
             f" | tsp --realtime --buffer-size-mb 0.05 -I file - "
