@@ -419,6 +419,14 @@ def on_audio(sink, data):
         # 2026). The sink has just played it, so stamp it with the clock now;
         # its pictures are held back by the same latency, so they still match.
         pts = SYSCLOCK.get_time() - pb + A_LEAD
+        # Sound that reaches us in a clump must not be stamped all at the
+        # same moment: each piece follows the last unless the two have
+        # drifted more than 150 ms apart (then it starts afresh). Stamped
+        # all at once, most of each clump was dropped below as "behind",
+        # and music broke up (GB3OO's feed on GB3JT, 12 Dec 2026).
+        nxt = a_next[ch]
+        if nxt is not None and abs(pts - nxt) < 150 * Gst.MSECOND:
+            pts = nxt
     if pts < 0:
         return Gst.FlowReturn.OK                     # from before the programme started
     nxt = a_next[ch]
@@ -1075,11 +1083,14 @@ class SrtInput:
             else:
                 dec = (f"mppvideodec format=NV16 width={W} height={H} ! videorate ! videoscale ! "
                        f"{VCAPS},pixel-aspect-ratio=1/1")
-            # sync=false: SRT already delivers at the sender's pace.
+            # sync=true, each frame on its own time: with sync=false they left
+            # as the decoder finished them, in bursts, and moving pictures
+            # juddered and ran slow on GB3JT (12 Dec 2026). max-lateness=-1
+            # and qos=false: a late frame is shown, not dropped.
             # async=false: a sink added to a running pipeline otherwise waits
-            # to preroll and nothing flows (a Lynx Deck's stream, bench
-            # 12 Dec 2026; an ffmpeg caller had got through by luck).
-            desc = f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! intervideosink channel={self.id} sync=false async=false"
+            # to preroll and nothing flows (a Lynx Deck's stream, bench).
+            desc = (f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! intervideosink channel={self.id} "
+                    f"sync=true async=false max-lateness=-1 qos=false")
             self.video = {"video/x-h265": "H.265", "video/x-h264": "H.264"}.get(kind, "MPEG-2")
         elif kind.startswith("audio/") and not self.audio and (
                 (f"audio/mpeg{st.get_value('mpegversion') or 1}" if kind == "audio/mpeg" else kind)
@@ -1088,7 +1099,7 @@ class SrtInput:
             # In 5.1 a stereo source goes to the fronts only; AC-3 keeps its six.
             up = "audioconvert ! " if "ac3" in key else UP2
             desc = (f"{Q} ! {AUDIO_BRANCH[key]} ! {up}audioresample ! {ACAPS} ! "
-                    + ASINK.format(ch=self.id).replace("sync=true", "sync=false async=false"))
+                    + ASINK.format(ch=self.id).replace("sync=true", "sync=true async=false"))
             self.audio = {"audio/mpeg4": "AAC", "audio/mpeg2": "AAC", "audio/mpeg1": "MPEG",
                           "audio/x-ac3": "AC-3", "audio/x-eac3": "E-AC-3"}[key]
         else:
