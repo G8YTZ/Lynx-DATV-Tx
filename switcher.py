@@ -1010,6 +1010,7 @@ class SrtInput:
     def __init__(self, cfg):
         self.cfg, self.id = cfg, cfg["id"]
         self.cue = {}
+        self.branches = {}
         self.pipe = None
         self.video = self.audio = ""
         self.size = ""
@@ -1037,6 +1038,7 @@ class SrtInput:
         self.video = self.audio = self.size = ""
         self.since = self.frame = 0.0
         self.cue = {}
+        self.branches = {}
         p = Gst.Pipeline.new(self.id)
         src = Gst.ElementFactory.make("srtsrc")
         src.set_property("uri", self.uri())
@@ -1092,7 +1094,8 @@ class SrtInput:
             sink.sync_state_with_parent()
             pad.link(sink.get_static_pad("sink"))
             return
-        if kind.startswith("video/") and not self.video and kind in VIDEO_BRANCH:
+        if kind.startswith("video/") and kind in VIDEO_BRANCH:
+            self._drop_branch("video")
             if a.sim:
                 dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! videorate ! {VCAPS}"
             else:
@@ -1107,9 +1110,10 @@ class SrtInput:
             desc = (f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! intervideosink channel={self.id} "
                     f"sync=true async=false max-lateness=-1 qos=false")
             self.video = {"video/x-h265": "H.265", "video/x-h264": "H.264"}.get(kind, "MPEG-2")
-        elif kind.startswith("audio/") and not self.audio and (
+        elif kind.startswith("audio/") and (
                 (f"audio/mpeg{st.get_value('mpegversion') or 1}" if kind == "audio/mpeg" else kind)
                 in AUDIO_BRANCH):
+            self._drop_branch("audio")
             key = f"audio/mpeg{st.get_value('mpegversion') or 1}" if kind == "audio/mpeg" else kind
             # In 5.1 a stereo source goes to the fronts only; AC-3 keeps its six.
             up = "audioconvert ! " if "ac3" in key else UP2
@@ -1147,22 +1151,26 @@ class SrtInput:
                     el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
         branch.sync_state_with_parent()
         pad.link(branch.get_static_pad("sink"))
+        self.branches["video" if kind.startswith("video/") else "audio"] = (pad, branch)
         log(f"{self.id} ({self.cfg['name']}): {self.video or '-'} / {self.audio or '-'}")
         GLib.idle_add(self.report)
 
-    def on_pad_gone(self, demux, pad):
-        """The caller changed its programme (a new PMT: a Lynx Deck adding its
-        cue track, a new clip's codecs): the old branch goes, and the new
-        pads get fresh ones instead of a fakesink (bench, 12 Dec 2026)."""
-        peer = pad.get_peer()
-        el = peer.get_parent_element() if peer else None
-        if el is None or self.pipe is None:
+    def _drop_branch(self, which, pad=None):
+        """Retire the picture or sound branch in use (a new programme brings
+        its own: tsdemux adds the new pad before it removes the old one, so
+        the new one replaces it here). With pad, only if it is that one."""
+        old = self.branches.get(which)
+        if old is None or (pad is not None and old[0] is not pad):
             return
-        name = pad.get_name()
-        if name.startswith("video"):
+        del self.branches[which]
+        if which == "video":
             self.video = ""
-        elif name.startswith("audio"):
+        else:
             self.audio = ""
+        opad, el = old
+        peer = opad.get_peer()
+        if peer is not None:
+            opad.unlink(peer)
 
         def drop():
             el.set_state(Gst.State.NULL)
@@ -1170,6 +1178,12 @@ class SrtInput:
                 self.pipe.remove(el)
             return False
         GLib.idle_add(drop)
+
+    def on_pad_gone(self, demux, pad):
+        """The caller changed its programme (a new PMT: a Lynx Deck's next
+        clip, another codec): the branch on that pad goes."""
+        for which in ("video", "audio"):
+            self._drop_branch(which, pad)
 
     def on_cue(self, sink):
         smp = sink.emit("pull-sample")
