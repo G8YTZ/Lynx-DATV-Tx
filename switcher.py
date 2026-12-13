@@ -396,6 +396,16 @@ asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in CHANNELS}
 a_next = {ch: None for ch in CHANNELS}
 
 
+def cma_free():
+    """Free CMA, the contiguous memory the hardware decoder draws on."""
+    try:
+        with open("/proc/meminfo") as f:
+            m = dict(line.split(":", 1) for line in f)
+        return f"CMA free {int(m['CmaFree'].split()[0]) // 1024} of {int(m['CmaTotal'].split()[0]) // 1024} MB"
+    except (OSError, KeyError, ValueError):
+        return "CMA not known"
+
+
 def on_audio(sink, data):
     """An input's sound, just played out on the system clock: stamp it with
     that clock time, in the programme's running time, and hand it over."""
@@ -1322,6 +1332,21 @@ class SrtInput:
             log(f"{self.id} ({self.cfg['name']}): {why} - "
                 + ("redialling" if self.cfg["mode"] == "caller" else "waiting for a caller again"))
         self.restarts += 1
+        # On the Rock, an input restarted after its caller dropped out (a
+        # Lynx Deck restarting) could come back to 19-38 pictures and then
+        # nothing, over and over, until the whole mixer was restarted; never
+        # on the bench (software decoders). Cause not yet known: the free
+        # CMA (the decoder's memory) goes in the log to tell. On air and
+        # three restarts in two minutes, the mixer itself restarts (Lynx-Tx
+        # brings it straight back, on the same source): a few seconds off
+        # air, not minutes of gaps (GB3JT, 13 Dec 2026).
+        now = time.monotonic()
+        self.recent = [t for t in getattr(self, "recent", []) if now - t < 120] + [now]
+        if self.since:
+            log(f"{self.id}: restart {len(self.recent)} in 2 min; {cma_free()}")
+        if len(self.recent) >= 3 and state["on"] == self.id and not a.sim:
+            log(f"{self.id}: on air and not recovering: restarting the mixer")
+            GLib.timeout_add(300, lambda: os._exit(75))
         GLib.timeout_add(1000 if self.cfg["mode"] == "listener" else 3000, self.start)
         if self.pipe:
             self.pipe.set_state(Gst.State.NULL)

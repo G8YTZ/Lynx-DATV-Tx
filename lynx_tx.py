@@ -1921,7 +1921,8 @@ def ensure_mixer() -> bool:
         mixer_core = mixer_plan["core"]
         mixer_proc = subprocess.Popen(
             mixer_plan["start"], shell=True, preexec_fn=os.setsid,
-            stdout=subprocess.DEVNULL, stderr=open("/tmp/lynx-mixer.log", "wb"))
+            # Appended, so a mixer restart keeps what led up to it.
+            stdout=subprocess.DEVNULL, stderr=open("/tmp/lynx-mixer.log", "ab"))
         print(f"[mixer] started: {mixer_core[:100]}...")
         return True
 
