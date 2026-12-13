@@ -1041,6 +1041,9 @@ class SrtInput:
         self.frame = 0.0                 # the last picture's time
         self.new_video = 0.0             # when the picture branch was last built
         self.first = {}                  # the new clip's first seconds: [frames, late]
+        self.voff = None                 # the pictures' timing offset, shared with the sound
+        self.vfeed = self.afeed = None   # the pads feeding the picture and sound sinks
+        self.skew_told = True
         self.restarts = 0
         self.why = ""
         self.report()
@@ -1064,6 +1067,7 @@ class SrtInput:
         self.since = self.frame = 0.0
         self.cue = {}
         self.branches = {}
+        self.voff, self.vfeed, self.afeed = None, None, None
         p = Gst.Pipeline.new(self.id)
         src = Gst.ElementFactory.make("srtsrc")
         src.set_property("uri", self.uri())
@@ -1121,7 +1125,7 @@ class SrtInput:
             return
         if kind.startswith("video/") and kind in VIDEO_BRANCH:
             self._drop_branch("video")
-            self.new_video = time.monotonic()
+            self.new_video, self.first = time.monotonic(), {}
             if a.sim:
                 dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! videorate ! {VCAPS}"
             else:
@@ -1179,6 +1183,12 @@ class SrtInput:
         sink = branch.get_by_name(f"ab_{self.id}")
         if sink is not None:
             sink.connect("new-sample", on_audio, (self.pipe, self.id))
+            afeed = sink.get_static_pad("sink").get_peer()
+            if afeed is not None:
+                self.afeed = afeed
+                afeed.add_probe(Gst.PadProbeType.BUFFER, self.on_sound_time)
+                if self.voff is not None:
+                    afeed.set_offset(self.voff)
         else:
             it = branch.iterate_recurse()
             while True:
@@ -1240,6 +1250,61 @@ class SrtInput:
             off += (target - due) % FRAME
             pad.set_offset(off)
             st["at"] = mono
+            # The sound on the same timing, so the two stay as they were
+            # sent: with the pictures timed from the decoder's first output
+            # and the sound from the stream, sound ran 400 ms ahead (GB3JT,
+            # 13 Dec 2026). Sound that came before this waits for it.
+            self.voff, self.vfeed, self.skew_told = off, pad, False
+            if self.afeed is not None:
+                self.afeed.set_offset(off)
+            # This frame still carries the old timing (an offset applies from
+            # the next buffer). After a clip change or a rejoin that timing
+            # can be far ahead, and the sink held it, waiting: the queues
+            # filled behind it and the input stalled (GB3JT, 13 Dec 2026:
+            # video queue full, frames waiting at the sink). One frame less.
+            if abs(drift) > 100 * Gst.MSECOND:
+                return Gst.PadProbeReturn.DROP
+        return Gst.PadProbeReturn.OK
+
+    def on_sound_time(self, pad, info):
+        """The sound's timing. Once the pictures have set the programme's
+        timing (on_time), the sound takes the same offset. Before that, a
+        sound buffer whose timing is more than a second away from now (the
+        old clip's, after a clip change or a rejoin) is retimed to now and
+        dropped: held, it filled the queues and stalled the whole input,
+        pictures included (GB3JT, 13 Dec 2026: no sound for 6.7 s, video
+        queue full). And once a clip, a few seconds in, the lip-sync check:
+        where this sound is due against its pictures."""
+        buf = info.get_buffer()
+        clock = self.pipe.get_clock() if self.pipe else None
+        ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
+        if buf.pts == Gst.CLOCK_TIME_NONE or clock is None or ev is None:
+            return Gst.PadProbeReturn.OK
+        rt = ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
+        if rt == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        now = clock.get_time() - self.pipe.get_base_time()
+        want = self.voff if self.voff is not None else now - rt
+        if abs(rt + pad.get_offset() - (rt + want)) > Gst.SECOND or (
+                self.voff is None and abs(rt + pad.get_offset() - now) > Gst.SECOND):
+            pad.set_offset(want)
+            return Gst.PadProbeReturn.DROP
+        if self.voff is not None and pad.get_offset() != self.voff:
+            pad.set_offset(self.voff)
+        if self.skew_told or self.vfeed is None or time.monotonic() - self.new_video < 3:
+            return Gst.PadProbeReturn.OK
+        a_ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
+        v_ev = self.vfeed.get_sticky_event(Gst.EventType.SEGMENT, 0)
+        if buf.pts == Gst.CLOCK_TIME_NONE or a_ev is None or v_ev is None:
+            return Gst.PadProbeReturn.OK
+        a = a_ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
+        v = v_ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
+        if a == Gst.CLOCK_TIME_NONE or v == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        ahead = (v + self.vfeed.get_offset()) - (a + pad.get_offset())
+        log(f"{self.id}: sound due {ahead / Gst.MSECOND:+.0f} ms against its pictures "
+            "(+ is sound ahead)")
+        self.skew_told = True
         return Gst.PadProbeReturn.OK
 
     def on_vcaps(self, pad, info, vd):
