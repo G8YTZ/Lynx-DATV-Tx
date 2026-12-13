@@ -1040,6 +1040,7 @@ class SrtInput:
         self.since = 0.0                 # when its pictures started
         self.frame = 0.0                 # the last picture's time
         self.new_video = 0.0             # when the picture branch was last built
+        self.first = {}                  # the new clip's first seconds: [frames, late]
         self.restarts = 0
         self.why = ""
         self.report()
@@ -1322,6 +1323,17 @@ class SrtInput:
             self.since = now
         self.frame = now
         _tick(self.id)
+        # The first 6 s of each new clip, second by second: frames, and how
+        # many reached the sink after their time (a clip starting at half
+        # speed, GB3JT, 13 Dec 2026). Logged once, at 6 s.
+        age = now - self.new_video
+        if self.new_video and age < 6:
+            b = self.first.setdefault(int(age), [0, 0])
+            b[0] += 1
+        elif self.first:
+            log(f"{self.id}: new clip, frames each second (late): "
+                + "  ".join(f"{n} ({l})" for _, (n, l) in sorted(self.first.items())))
+            self.first = {}
         # Late: the frame reached the sink after its time to be shown (so it
         # goes out late and the picture stutters); arriving in bursts but on
         # time is harmless, the sink evens it out.
@@ -1337,6 +1349,9 @@ class SrtInput:
                 sm = smooth[self.id]
                 if late > 0:
                     sm["late"] = sm.get("late", 0) + 1
+                    age = time.monotonic() - self.new_video
+                    if self.new_video and age < 6:
+                        self.first.setdefault(int(age), [0, 0])[1] += 1
                 sm["most_late"] = max(sm.get("most_late", 0), late)
         except Exception:
             pass
