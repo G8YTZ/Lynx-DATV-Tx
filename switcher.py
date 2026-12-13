@@ -910,7 +910,7 @@ smooth = {"med": {"n": 0, "slow": 0, "worst": 0.0, "t": None},
 
 
 def _tick(key):
-    s = smooth.setdefault(key, {"n": 0, "slow": 0, "worst": 0.0, "t": None})
+    s = smooth.setdefault(key, {"n": 0, "slow": 0, "worst": 0.0, "t": None, "late": 0, "most_late": -10 ** 12})
     now = time.monotonic()
     if s["t"] is not None:
         gap = now - s["t"]
@@ -945,9 +945,11 @@ def report_smooth():
             # and no gaps is smooth; gaps here are late or missing frames
             # from the caller or the decoder, not the programme chain.
             log(f"smooth: {k} decoded {s['n']} frames in 10 s, gaps >60 ms {s['slow']} "
-                f"(longest {s['worst'] * 1000:.0f} ms)  |  to encoder {g['n']}, gaps {g['slow']}")
+                f"(longest {s['worst'] * 1000:.0f} ms), late {s.get('late', 0)} "
+                f"(spare {-s.get('most_late', 0) // Gst.MSECOND} ms at worst)  |  "
+                f"to encoder {g['n']}, gaps {g['slow']}")
     for s in smooth.values():
-        s.update(n=0, slow=0, worst=0.0)
+        s.update(n=0, slow=0, worst=0.0, late=0, most_late=-10 ** 12)
     return True
 
 
@@ -1175,11 +1177,36 @@ class SrtInput:
             parse = vd.get_static_pad("sink").get_peer()
             if parse is not None:
                 parse.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.on_vcaps, vd)
+        if kind.startswith("video/"):
+            pad.add_probe(Gst.PadProbeType.BUFFER, self.on_first_picture)
         branch.sync_state_with_parent()
         pad.link(branch.get_static_pad("sink"))
         self.branches["video" if kind.startswith("video/") else "audio"] = (pad, branch)
         log(f"{self.id} ({self.cfg['name']}): {self.video or '-'} / {self.audio or '-'}")
         GLib.idle_add(self.report)
+
+    def on_first_picture(self, pad, info):
+        """A new programme's first picture is timed from now. tsdemux kept
+        the old clip's timing for the next: a Lynx Deck's clip starts its
+        clock again near zero, so every frame of the second clip on was
+        due seconds ago and went out as it arrived, unpaced, and moving
+        pictures stuttered while the sound (timed as it comes, on_audio)
+        was fine (GB3JT, 13 Dec 2026; 15 s late on the bench)."""
+        buf = info.get_buffer()
+        if buf.pts == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
+        clock = self.pipe.get_clock() if self.pipe else None
+        if ev and clock:
+            # From the segment's start, not this buffer: the first buffer
+            # out (decode order, B-frames) can be seconds after the clip's
+            # first picture, which then came out late (bench: 3.7 s).
+            seg = ev.parse_segment()
+            rt = seg.to_running_time(Gst.Format.TIME, seg.start)
+            if rt != Gst.CLOCK_TIME_NONE:
+                now = clock.get_time() - self.pipe.get_base_time()
+                pad.set_offset(now - rt)
+        return Gst.PadProbeReturn.REMOVE
 
     def on_vcaps(self, pad, info, vd):
         """The parser has read the stream's headers, before the decoder
@@ -1262,6 +1289,24 @@ class SrtInput:
             self.since = now
         self.frame = now
         _tick(self.id)
+        # Late: the frame reached the sink after its time to be shown (so it
+        # goes out late and the picture stutters); arriving in bursts but on
+        # time is harmless, the sink evens it out.
+        try:
+            el = pad.get_parent_element()
+            clock = el.get_clock()
+            ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
+            pts = info.get_buffer().pts
+            if clock and ev and pts != Gst.CLOCK_TIME_NONE:
+                seg = ev.parse_segment()
+                due = seg.to_running_time(Gst.Format.TIME, pts) + self.pipe.get_latency()
+                late = clock.get_time() - el.get_base_time() - due
+                sm = smooth[self.id]
+                if late > 0:
+                    sm["late"] = sm.get("late", 0) + 1
+                sm["most_late"] = max(sm.get("most_late", 0), late)
+        except Exception:
+            pass
         return Gst.PadProbeReturn.OK
 
     def restart(self, why):
