@@ -393,7 +393,7 @@ prog = Gst.parse_launch(
     f"intervideosrc name=src_cam channel=cam timeout=10000000000 ! {VCAPS} ! vsel. "
     f"intervideosrc name=src_med channel=med timeout=10000000000 ! {VCAPS} ! vsel. "
     + "".join(f'appsrc name=vsrc_{ch} is-live=true format=time do-timestamp=false block=false '
-              f'max-buffers=3 max-bytes=0 max-time=0{LEAKY} '
+              f'max-buffers=2 max-bytes=0 max-time=0{LEAKY} '
               f'caps="{VCAPS},pixel-aspect-ratio=1/1" ! {VCAPS} ! vsel. '
               for ch in CHANNELS[2:])
     + "".join(ASRC.format(ch=ch, caps=ACAPS, leaky=LEAKY) + f" ! {ACAPS} ! amix.sink_{n} "
@@ -425,6 +425,11 @@ a_seen = {}                      # input -> when its sound last reached on_audio
 # to AC-3, stereo to 5.1, a decoder being rebuilt: none of it reaches the
 # bus, which never stops. Sound is taken by the picture's own time, so it
 # stays in step with its picture whatever the input does.
+# The bus's sound goes this much after its pictures' stamp. The bench
+# measured the sound 35 to 75 ms early with none, but on two slow cores it
+# wanders when loaded (115-235 ms with 80 ms added): set it from the sync
+# test clip on the Rock.
+BUS_AV = 0                       # to be set from a measurement on the Rock (the bench cannot say)
 BUS_DELAY = 600 * Gst.MSECOND    # each input runs this far behind the bus: room for its bursts
 V_MAX = 25                       # pictures held at most: one second, a hard limit (memory)
 BUS_BYTES = 2 * (6 if "channels=6" in ACAPS else 2)   # S16LE, one sample per channel
@@ -438,6 +443,37 @@ def _black():
 
 
 BLACK = _black()
+
+
+cam_lead = deque(maxlen=50)          # camera picture time minus the running time it was taken at
+bus_lead = {"v": None}
+
+
+def on_cam(pad, info):
+    pts = info.get_buffer().pts
+    base = prog.get_base_time()
+    if pts != Gst.CLOCK_TIME_NONE and base:
+        cam_lead.append(pts - (SYSCLOCK.get_time() - base))
+    return Gst.PadProbeReturn.OK
+
+
+def bus_stamp(t):
+    """The time to stamp on a bus picture taken at tick t: on the camera and
+    Media sources' timeline, which stamps each picture about a tick ahead of
+    when it is taken. Stamped t itself, a bus picture after a cut looked 40
+    ms behind the last; the re-stamper threw such pictures away for up to a
+    second, the encoder starved and RF dropped (GB3JT, 13 Dec 2026). The
+    lead is the median of the last two seconds, so the bus still steps an
+    even 40 ms (taken per tick it jittered and half the pictures collided)."""
+    if bus_lead["v"] is None:
+        if len(cam_lead) < cam_lead.maxlen:
+            return t + FRAME
+        # Measured once (the median of two seconds) and kept: re-measured all
+        # the time, it followed the camera's own wobble under load and the
+        # bus stepped back 80 ms now and then (bench).
+        bus_lead["v"] = sorted(cam_lead)[len(cam_lead) // 2]
+        log(f"bus: on the camera's timeline, {bus_lead['v'] / Gst.MSECOND:+.0f} ms")
+    return t + bus_lead["v"]
 
 
 def bus_clock():
@@ -682,9 +718,19 @@ def vstamp(pad, info):
     pts = buf.pts
     if pts == Gst.CLOCK_TIME_NONE:
         pts = stamp["v_next"] or 0
+    elif stamp["v_next"] is not None and state.get("on") in srt_inputs and \
+            0 < stamp["v_next"] - pts <= 3 * FRAME // 2:
+        # From the bus, a little behind (bus and camera ticks land a few ms
+        # either side of each other): one picture per tick, never a
+        # duplicate, so it takes the next slot instead of being thrown away.
+        # Further behind is the hand-over's backlog at a cut: dropped below.
+        pts = stamp["v_next"]
     elif stamp["v_next"] is not None and pts < stamp["v_next"]:
         if stamp["v_next"] - pts > FRAME // 2 and stamp["dropped"] < 25:
             stamp["dropped"] += 1
+            if stamp["dropped"] in (1, 5, 25):
+                log(f"vstamp: picture {(stamp['v_next'] - pts) / Gst.MSECOND:.0f} ms behind "
+                    f"on {state.get('on')}: dropped ({stamp['dropped']})")
             return Gst.PadProbeReturn.DROP            # behind: let it go
         pts = stamp["v_next"]                         # a hair behind: nudge
     stamp["dropped"] = 0
@@ -1439,12 +1485,13 @@ class SrtInput:
             pic = self.last if self.last is not None else BLACK
             sound = (self._sound_at(t + self.shift) if self.shift is not None
                      else bytes(BUS_SAMPLES * BUS_BYTES))
+        stamp_t = bus_stamp(t)
         out = pic.copy()
-        out.pts, out.dts, out.duration = t, Gst.CLOCK_TIME_NONE, FRAME
+        out.pts, out.dts, out.duration = stamp_t, Gst.CLOCK_TIME_NONE, FRAME
         vsrc.emit("push-buffer", out)
         if asrc is not None:
             ab = Gst.Buffer.new_wrapped(sound)
-            ab.pts, ab.duration = t, FRAME
+            ab.pts, ab.duration = stamp_t + BUS_AV, FRAME
             asrc.emit("push-buffer", ab)
 
     def on_vcaps(self, pad, info, vd):
@@ -1619,6 +1666,7 @@ class SrtInput:
 
 
 srt_inputs = {x["id"]: SrtInput(x) for x in SRT_INPUTS}
+prog.get_by_name("src_cam").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, on_cam)
 threading.Thread(target=bus_clock, daemon=True).start()
 
 
