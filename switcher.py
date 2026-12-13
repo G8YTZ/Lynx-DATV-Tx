@@ -129,6 +129,7 @@ Gst.init(None)
 FRAME = Gst.SECOND // 25
 W, H = a.width, a.height
 VCAPS = f"video/x-raw,format=NV16,width={W},height={H},framerate=25/1"
+VCAPS_ANY_RATE = f"video/x-raw,format=NV16,width={W},height={H}"   # an input before the bus
 # The sound bus. In 5.1 every source is converted to six channels on the
 # way in (FL FR FC LFE SL SR, mask 0xc0f: side surrounds, the 5.1 layout the
 # AC-3 encoder expects): stereo sources (the camera's HDMI
@@ -1199,8 +1200,7 @@ class SrtInput:
             self._drop_branch("video")
             self.new_video, self.first = time.monotonic(), {}
             if a.sim:
-                dec = (f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! videorate drop-only=true ! "
-                       f"{VCAPS}")
+                dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! {VCAPS_ANY_RATE}"
             else:
                 # The decoder's converter (RGA) writes NV16 at programme
                 # size, free; videoconvert then passes it straight through.
@@ -1208,17 +1208,17 @@ class SrtInput:
                 # clips are): no picture, sound only (GB3JT, 13 Dec 2026).
                 # For those on_vcaps turns the converter off and the CPU
                 # converts and scales instead.
-                # videorate drop-only: it only thins a faster clip to 25; a gap
-                # in the times (a clip change) is not filled with copies, as
-                # the bus repeats a picture itself when it has to.
-                # videorate first, so a 30 fps clip loses its spare frames
+                # No videorate: the bus takes the picture due at each of its
+                # ticks by time, so a 30 or 50 fps clip comes down to 25 there.
+                # (videorate drop-only starved the bus on GB3JT: 25 pictures in
+                # 10 s from a 10-bit clip, a still erratic, 13 Dec 2026.)
+                # Was: videorate first, so a 30 fps clip loses its spare frames
                 # before the CPU converts them; the queue gives the
                 # conversion its own thread, so it never holds up the
                 # demuxer, and with it the sound (13 Dec 2026).
                 dec = (f"mppvideodec name=vd_{self.id} format=NV16 width={W} height={H} ! "
-                       f"videorate drop-only=true ! video/x-raw,framerate=25/1 ! queue max-size-buffers=10 ! "
-                       f"videoconvert n-threads=6 ! videoscale ! "
-                       f"{VCAPS},pixel-aspect-ratio=1/1")
+                       f"queue max-size-buffers=10 ! videoconvert n-threads=6 ! videoscale ! "
+                       f"{VCAPS_ANY_RATE},pixel-aspect-ratio=1/1")
             # sync=true, each frame on its own time: with sync=false they left
             # as the decoder finished them, in bursts, and moving pictures
             # juddered and ran slow on GB3JT (12 Dec 2026). max-lateness=-1
