@@ -431,7 +431,8 @@ a_seen = {}                      # input -> when its sound last reached on_audio
 # test clip on the Rock.
 BUS_AV = 0                       # to be set from a measurement on the Rock (the bench cannot say)
 BUS_DELAY = 600 * Gst.MSECOND    # each input runs this far behind the bus: room for its bursts
-V_MAX = 25                       # pictures held at most: one second, a hard limit (memory)
+BUS_EXTRA_MAX = 900 * Gst.MSECOND  # an input's delay may grow this much beyond BUS_DELAY
+V_MAX = 40                       # pictures held at most: 1.6 s, a hard limit (memory: 165 MB at 1080p)
 BUS_BYTES = 2 * (6 if "channels=6" in ACAPS else 2)   # S16LE, one sample per channel
 BUS_SAMPLES = 48000 // 25        # sound per tick
 
@@ -1104,10 +1105,11 @@ def report_smooth():
             log(f"smooth: {k} decoded {s['n']} frames in 10 s, gaps >60 ms {s['slow']} "
                 f"(longest {s['worst'] * 1000:.0f} ms)  |  bus: {b.get('ticks', 0)} ticks, "
                 f"repeated {b.get('repeats', 0)}, dropped {b.get('drops', 0)}, "
+                f"widened {b.get('widened', 0)}x to {(BUS_DELAY + (inp.extra if inp else 0)) // Gst.MSECOND} ms, "
                 f"held {len(inp.vfifo) if inp else 0}, locked {inp.relocks if inp else 0}x  |  "
                 f"to encoder {g['n']}, gaps {g['slow']}")
             if inp:
-                inp.bus.update(ticks=0, repeats=0, drops=0)
+                inp.bus.update(ticks=0, repeats=0, drops=0, widened=0)
     for s in smooth.values():
         s.update(n=0, slow=0, worst=0.0)
     return True
@@ -1193,7 +1195,8 @@ class SrtInput:
         self.shift = None                # input time = bus time + shift (locked at the first picture)
         self.relocks = 0
         self.aruns = []                  # decoded sound: [input time of its first byte, bytes]
-        self.bus = {"ticks": 0, "repeats": 0, "drops": 0}
+        self.bus = {"ticks": 0, "repeats": 0, "drops": 0, "widened": 0}
+        self.extra = 0                   # delay added since the lock, for a late-arriving feed
         self.restarts = 0
         self.why = ""
         self.report()
@@ -1470,14 +1473,31 @@ class SrtInput:
             if q and (self.shift is None or abs(q[0].pts - (t + self.shift)) > 2 * Gst.SECOND):
                 # lock (or lock again) the input's times to the bus's
                 self.shift = q[0].pts - t - BUS_DELAY
+                self.extra = 0
                 self.relocks += 1
             fresh = None
             if self.shift is not None:
                 due = t + self.shift + FRAME // 2
+                ready = []
                 while q and q[0].pts <= due:
-                    if fresh is not None:
-                        self.bus["drops"] += 1
-                    fresh = q.popleft()
+                    ready.append(q.popleft())
+                if len(ready) > 1 and self.extra < BUS_EXTRA_MAX:
+                    # Pictures that came late (a feed that arrives in clumps,
+                    # GB3OO's on GB3JT: gaps up to 650 ms against 600 allowed,
+                    # 13 Dec 2026): rather than drop the extra and slip again
+                    # at the next clump, this input runs that much later from
+                    # now on, up to BUS_EXTRA_MAX, as a frame synchroniser
+                    # widens its window for a jittery feed.
+                    more = (len(ready) - 1) * FRAME
+                    self.shift -= more
+                    self.extra += more
+                    self.bus["widened"] += 1
+                    for f in reversed(ready[1:]):
+                        q.appendleft(f)
+                    ready = ready[:1]
+                for f in ready[:-1]:
+                    self.bus["drops"] += 1
+                fresh = ready[-1] if ready else None
             if fresh is not None:
                 self.last = fresh
             elif self.last is not None:
