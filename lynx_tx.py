@@ -265,8 +265,7 @@ DEFAULT_CONFIG = {
     # port for a Lynx Rx, a Remote Rx, a Lynx Deck or any SRT transport
     # stream, decoded all the time and ready to cut to (G8YTZ, 12 Dec 2026).
     "srt_inputs": [{"enabled": False, "name": f"SRT {i}", "port": 9100 + i,
-                    "latency": 500, "passphrase": "", "mode": "listener", "host": "",
-                    "streamid": ""} for i in range(1, 5)],
+                    "latency": 500, "passphrase": ""} for i in range(1, 5)],
     # Weather pages from the Met Office (tools/ttx_weather.py): the area on
     # "first", a page for each town after it. The key is kept apart, in
     # config/metoffice_key. Two calls a town each run: eight towns every four
@@ -283,8 +282,7 @@ def srt_inputs_cfg() -> list:
     have = list(config.get("srt_inputs") or [])
     out = []
     for i in range(1, 5):
-        d = {"enabled": False, "name": f"SRT {i}", "port": 9100 + i, "latency": 500, "passphrase": "",
-             "mode": "listener", "host": "", "streamid": ""}
+        d = {"enabled": False, "name": f"SRT {i}", "port": 9100 + i, "latency": 500, "passphrase": ""}
         if i <= len(have) and isinstance(have[i - 1], dict):
             d.update({k: have[i - 1][k] for k in d if k in have[i - 1]})
         out.append(d)
@@ -1921,8 +1919,7 @@ def ensure_mixer() -> bool:
         mixer_core = mixer_plan["core"]
         mixer_proc = subprocess.Popen(
             mixer_plan["start"], shell=True, preexec_fn=os.setsid,
-            # Appended, so a mixer restart keeps what led up to it.
-            stdout=subprocess.DEVNULL, stderr=open("/tmp/lynx-mixer.log", "ab"))
+            stdout=subprocess.DEVNULL, stderr=open("/tmp/lynx-mixer.log", "wb"))
         print(f"[mixer] started: {mixer_core[:100]}...")
         return True
 
@@ -4886,22 +4883,12 @@ def api_srt_inputs_set(req: SrtInputsRequest):
     new, ports = [], set()
     for i in range(4):
         x = req.inputs[i] if i < len(req.inputs) and isinstance(req.inputs[i], dict) else {}
-        mode = "caller" if x.get("mode") == "caller" else "listener"
         port = int(x.get("port") or old[i]["port"])
-        host = str(x.get("host") or "").strip()
-        sid = str(x.get("streamid") or "").strip()
-        if not (1 if mode == "caller" else 1024) <= port <= 65535:
+        if not 1024 <= port <= 65535:
             raise HTTPException(400, f"SRT {i + 1}: the port must be 1024 to 65535")
-        if mode == "caller":
-            if bool(x.get("enabled")) and not host:
-                raise HTTPException(400, f"SRT {i + 1}: a caller needs the address to call")
-            if host and not re.match(r"^[A-Za-z0-9.-]{1,253}$", host):
-                raise HTTPException(400, f"SRT {i + 1}: the address is a host name or IP address")
-            if sid and not re.match(r"^[A-Za-z0-9:_.,=/#!-]{1,512}$", sid):
-                raise HTTPException(400, f"SRT {i + 1}: the stream id has a character SRT cannot carry")
-        elif bool(x.get("enabled")):
-            if port in ports:
-                raise HTTPException(400, f"SRT {i + 1}: port {port} is already used by another input")
+        if bool(x.get("enabled")) and port in ports:
+            raise HTTPException(400, f"SRT {i + 1}: port {port} is already used by another input")
+        if bool(x.get("enabled")):
             ports.add(port)
         lat = int(x.get("latency") or old[i]["latency"])
         if not 20 <= lat <= 8000:
@@ -4912,7 +4899,7 @@ def api_srt_inputs_set(req: SrtInputsRequest):
             raise HTTPException(400, f"SRT {i + 1}: a passphrase is 10 to 79 characters (or none)")
         name = (str(x.get("name") or "").strip() or f"SRT {i + 1}")[:24]
         new.append({"enabled": bool(x.get("enabled")), "name": name, "port": port,
-                    "latency": lat, "passphrase": pp, "mode": mode, "host": host, "streamid": sid})
+                    "latency": lat, "passphrase": pp})
     config["srt_inputs"] = new
     if (config.get("source") or {}).get("program") not in ("cam", "med", *srt_inputs_enabled()):
         config["source"]["program"] = "cam"
@@ -7859,16 +7846,14 @@ SWITCH_PAGE = """<!DOCTYPE html>
   <div class="card">
     <div class="card-header">SRT inputs</div>
     <div class="card-body">
-      <div class="text-muted small mb-2"><b>Listener:</b> the input waits on its port and the source calls
-        <span class="font-monospace">srt://&lt;this transmitter&gt;:&lt;port&gt;</span> (a Lynx Rx, a Remote Rx, a Lynx Deck).
-        <b>Caller:</b> the transmitter dials the source itself, such as a hub
-        (address watch.lynx-datv.uk, port 8890, stream ID read:gb3oo), and keeps redialling if it drops.
-        Anything sending a transport stream over SRT will do (H.265, H.264 or MPEG-2, HD or 4K; AAC, MPEG, AC-3 or E-AC-3).
-        Each input is decoded all the time, so a cut to it is instant.
+      <div class="text-muted small mb-2">Each input waits on its port for a caller: a Lynx Rx, a Remote Rx, a Lynx Deck,
+        or anything sending a transport stream over SRT (H.265, H.264 or MPEG-2; AAC, MPEG, AC-3 or E-AC-3).
+        It is decoded all the time, so a cut to it is instant. The caller sends to
+        <span class="font-monospace">srt://&lt;this transmitter&gt;:&lt;port&gt;</span>.
         Saving rebuilds the switcher, a second or two of programme, so save between overs.</div>
       <div class="table-responsive">
       <table class="table table-sm table-borderless mb-2" style="color:#e0e0e0">
-        <thead><tr class="text-muted small"><th></th><th>On</th><th>Name</th><th>Mode</th><th>Address to call</th><th>Port</th><th>Stream ID</th><th>Latency (ms)</th><th>Passphrase</th></tr></thead>
+        <thead><tr class="text-muted small"><th></th><th>On</th><th>Name</th><th>Port</th><th>Latency (ms)</th><th>Passphrase</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
       </div>
@@ -7894,8 +7879,7 @@ function sources(j) {
     const l = x.live || {};
     const live = l.state === 'live';
     s.push({id: x.id, name: x.name, ok: true, live: live, wait: !live,
-            st: live ? ((l.video || '') + (l.audio ? ' / ' + l.audio : ''))
-                     : x.mode === 'caller' ? 'calling ' + x.host + ':' + x.port : 'waiting on port ' + x.port});
+            st: live ? ((l.video || '') + (l.audio ? ' / ' + l.audio : '')) : 'waiting on port ' + x.port});
   }
   return s;
 }
@@ -7918,26 +7902,12 @@ function draw(j) {
     rows.innerHTML = j.inputs.map((x, i) => '<tr><td class="text-muted">' + x.id.toUpperCase() + '</td>' +
       '<td><input class="form-check-input" type="checkbox" id="en' + i + '"' + (x.enabled ? ' checked' : '') + '></td>' +
       '<td><input class="form-control form-control-sm" maxlength="24" id="nm' + i + '" value="' + esc(x.name) + '"></td>' +
-      '<td><select class="form-select form-select-sm" style="width:7.5em;background:#0b1226;color:#fff;border-color:#3a4a63" id="md' + i + '" onchange="modes()">' +
-      '<option value="listener"' + (x.mode !== 'caller' ? ' selected' : '') + '>Listener</option>' +
-      '<option value="caller"' + (x.mode === 'caller' ? ' selected' : '') + '>Caller</option></select></td>' +
-      '<td><input class="form-control form-control-sm" style="min-width:10em" id="ho' + i + '" value="' + esc(x.host || '') + '" placeholder="watch.lynx-datv.uk"></td>' +
-      '<td><input class="form-control form-control-sm" type="number" min="1" max="65535" style="width:7em" id="pt' + i + '" value="' + x.port + '"></td>' +
-      '<td><input class="form-control form-control-sm" style="min-width:9em" id="si' + i + '" value="' + esc(x.streamid || '') + '" placeholder="read:gb3oo"></td>' +
+      '<td><input class="form-control form-control-sm" type="number" min="1024" max="65535" style="width:7em" id="pt' + i + '" value="' + x.port + '"></td>' +
       '<td><input class="form-control form-control-sm" type="number" min="20" max="8000" style="width:7em" id="lt' + i + '" value="' + x.latency + '"></td>' +
       '<td><input class="form-control form-control-sm" type="password" autocomplete="new-password" id="pp' + i + '" placeholder="' +
       (x.encrypted ? 'set (leave empty to keep)' : 'none') + '"></td></tr>').join('');
     built = true;
-    modes();
   }
-}
-function modes() {
-  // A listener waits on its port; a caller dials an address, with a stream ID for a hub.
-  (last ? last.inputs : []).forEach((x, i) => {
-    const c = document.getElementById('md' + i).value === 'caller';
-    document.getElementById('ho' + i).disabled = !c;
-    document.getElementById('si' + i).disabled = !c;
-  });
 }
 async function poll() { try { draw(await api('GET', '/api/srt-inputs')); } catch (e) {} }
 async function take(id) {
@@ -7948,8 +7918,6 @@ async function save() {
   const inputs = last.inputs.map((x, i) => {
     const pp = document.getElementById('pp' + i).value;
     return {enabled: document.getElementById('en' + i).checked, name: document.getElementById('nm' + i).value,
-            mode: document.getElementById('md' + i).value, host: document.getElementById('ho' + i).value,
-            streamid: document.getElementById('si' + i).value,
             port: +document.getElementById('pt' + i).value, latency: +document.getElementById('lt' + i).value,
             passphrase: pp === '' ? null : pp};
   });

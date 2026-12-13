@@ -170,13 +170,7 @@ if a.srt_config:
                     SRT_INPUTS.append({"id": f"s{i}", "name": str(x.get("name") or f"SRT {i}"),
                                        "port": int(x["port"]),
                                        "latency": int(x.get("latency") or 500),
-                                       "passphrase": str(x.get("passphrase") or ""),
-                                       # listener: the source calls us on port;
-                                       # caller: we dial host:port (a hub, a
-                                       # remote receiver), with a stream id
-                                       "mode": "caller" if x.get("mode") == "caller" else "listener",
-                                       "host": str(x.get("host") or ""),
-                                       "streamid": str(x.get("streamid") or "")})
+                                       "passphrase": str(x.get("passphrase") or "")})
     except Exception as e:
         print(f"[switcher] SRT inputs: cannot read {a.srt_config}: {e}", file=sys.stderr)
 CHANNELS = ["cam", "med"] + [x["id"] for x in SRT_INPUTS]
@@ -396,25 +390,11 @@ asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in CHANNELS}
 a_next = {ch: None for ch in CHANNELS}
 
 
-a_seen = {}                      # input -> when its sound last reached on_audio
-
-
-def cma_free():
-    """Free CMA, the contiguous memory the hardware decoder draws on."""
-    try:
-        with open("/proc/meminfo") as f:
-            m = dict(line.split(":", 1) for line in f)
-        return f"CMA free {int(m['CmaFree'].split()[0]) // 1024} of {int(m['CmaTotal'].split()[0]) // 1024} MB"
-    except (OSError, KeyError, ValueError):
-        return "CMA not known"
-
-
 def on_audio(sink, data):
     """An input's sound, just played out on the system clock: stamp it with
     that clock time, in the programme's running time, and hand it over."""
     p, ch = data
     sample = sink.emit("pull-sample")
-    a_seen[ch] = time.monotonic()
     if sample is None:
         return Gst.FlowReturn.OK
     buf, seg = sample.get_buffer(), sample.get_segment()
@@ -433,14 +413,6 @@ def on_audio(sink, data):
         # 2026). The sink has just played it, so stamp it with the clock now;
         # its pictures are held back by the same latency, so they still match.
         pts = SYSCLOCK.get_time() - pb + A_LEAD
-        # Sound that reaches us in a clump must not be stamped all at the
-        # same moment: each piece follows the last unless the two have
-        # drifted more than 150 ms apart (then it starts afresh). Stamped
-        # all at once, most of each clump was dropped below as "behind",
-        # and music broke up (GB3OO's feed on GB3JT, 12 Dec 2026).
-        nxt = a_next[ch]
-        if nxt is not None and abs(pts - nxt) < 150 * Gst.MSECOND:
-            pts = nxt
     if pts < 0:
         return Gst.FlowReturn.OK                     # from before the programme started
     nxt = a_next[ch]
@@ -924,7 +896,7 @@ smooth = {"med": {"n": 0, "slow": 0, "worst": 0.0, "t": None},
 
 
 def _tick(key):
-    s = smooth.setdefault(key, {"n": 0, "slow": 0, "worst": 0.0, "t": None, "late": 0, "most_late": -10 ** 12})
+    s = smooth[key]
     now = time.monotonic()
     if s["t"] is not None:
         gap = now - s["t"]
@@ -953,17 +925,8 @@ def report_smooth():
         log(f"smooth: media decoded {m['n']} frames in 10 s, gaps >60 ms {m['slow']} "
             f"(longest {m['worst'] * 1000:.0f} ms)  |  to encoder {g['n']}, gaps {g['slow']} "
             f"(longest {g['worst'] * 1000:.0f} ms)")
-    for k, s in smooth.items():
-        if k.startswith("s") and s["n"]:
-            # An SRT input's pictures as they leave its decoder: 250 in 10 s
-            # and no gaps is smooth; gaps here are late or missing frames
-            # from the caller or the decoder, not the programme chain.
-            log(f"smooth: {k} decoded {s['n']} frames in 10 s, gaps >60 ms {s['slow']} "
-                f"(longest {s['worst'] * 1000:.0f} ms), late {s.get('late', 0)} "
-                f"(spare {-s.get('most_late', 0) // Gst.MSECOND} ms at worst)  |  "
-                f"to encoder {g['n']}, gaps {g['slow']}")
-    for s in smooth.values():
-        s.update(n=0, slow=0, worst=0.0, late=0, most_late=-10 ** 12)
+    for s in (m, g):
+        s.update(n=0, slow=0, worst=0.0)
     return True
 
 
@@ -1023,39 +986,21 @@ AUDIO_BRANCH = {"audio/mpeg4": "aacparse ! avdec_aac", "audio/mpeg2": "aacparse 
                 "audio/x-ac3": "ac3parse ! avdec_ac3", "audio/x-eac3": "ac3parse ! avdec_eac3"}
 
 
-DECK_KLV_KEY = bytes.fromhex("060E2B34020B01010E01030101000000")   # lynxdeck/srt_player.py
-
-
-SRT_HEADROOM = 800 * Gst.MSECOND
-
-
 class SrtInput:
     def __init__(self, cfg):
         self.cfg, self.id = cfg, cfg["id"]
-        self.cue = {}
-        self.branches = {}
         self.pipe = None
         self.video = self.audio = ""
         self.size = ""
         self.since = 0.0                 # when its pictures started
         self.frame = 0.0                 # the last picture's time
-        self.new_video = 0.0             # when the picture branch was last built
-        self.first = {}                  # the new clip's first seconds: [frames, late]
-        self.voff = None                 # the pictures' timing offset, shared with the sound
-        self.vfeed = self.afeed = None   # the pads feeding the picture and sound sinks
-        self.skew_told = True
         self.restarts = 0
         self.why = ""
         self.report()
 
     def uri(self):
         c = self.cfg
-        if c["mode"] == "caller":
-            u = f"srt://{c['host']}:{c['port']}?mode=caller&latency={c['latency']}"
-            if c["streamid"]:
-                u += f"&streamid={c['streamid']}"
-        else:
-            u = f"srt://:{c['port']}?mode=listener&latency={c['latency']}"
+        u = f"srt://:{c['port']}?mode=listener&latency={c['latency']}"
         if c["passphrase"]:
             u += f"&passphrase={c['passphrase']}&pbkeylen=16"
         return u
@@ -1065,20 +1010,11 @@ class SrtInput:
             self.pipe.set_state(Gst.State.NULL)
         self.video = self.audio = self.size = ""
         self.since = self.frame = 0.0
-        self.cue = {}
-        self.branches = {}
-        self.voff, self.vfeed, self.afeed = None, None, None
         p = Gst.Pipeline.new(self.id)
         src = Gst.ElementFactory.make("srtsrc")
         src.set_property("uri", self.uri())
         src.set_property("wait-for-connection", True)
         demux = Gst.ElementFactory.make("tsdemux")
-        # Time by the pictures' own timestamps, not the PCR against arrival:
-        # a transmitter's tap (GB3OO through the hub) or a Lynx Deck sends in
-        # clumps, and SRT keeps the clumps, so PCR timing jerked the pictures
-        # and dropped sound. With the headroom below, clumps up to that size
-        # are taken up and the frames leave evenly.
-        demux.set_property("ignore-pcr", True)
         q = Gst.ElementFactory.make("queue")
         q.set_property("max-size-time", 3 * Gst.SECOND)
         q.set_property("max-size-bytes", 0)
@@ -1088,14 +1024,7 @@ class SrtInput:
         src.link(q)
         q.link(demux)
         demux.connect("pad-added", self.on_pad)
-        demux.connect("pad-removed", self.on_pad_gone)
         p.use_clock(SYSCLOCK)
-        # Headroom after the decoder: SRT hands each frame on just in time,
-        # and the decoder then holds a few back, so every frame reached the
-        # sinks already late and went out as it came, in bursts (GB3OO's
-        # feed on GB3JT: moving pictures hitched, music broke up, 13 Dec
-        # 2026). Half a second makes every frame early, so it leaves on time.
-        p.set_latency(SRT_HEADROOM)
         self.pipe = pipes[self.id] = p
         watch(p, self.id)
         p.set_state(Gst.State.PLAYING)
@@ -1110,69 +1039,27 @@ class SrtInput:
         caps = pad.get_current_caps() or pad.query_caps(None)
         st = caps.get_structure(0)
         kind = st.get_name()
-        if kind == "meta/x-klv" or "klv" in caps.to_string():
-            # Cues from a Lynx Deck (lynxdeck/srt_player.py): the clip, and
-            # whether it wants the DOG and the station clock, timed with
-            # its pictures. Read here; acted on as the keyer arrives.
-            sink = Gst.ElementFactory.make("appsink")
-            sink.set_property("emit-signals", True)
-            sink.set_property("sync", False)
-            sink.set_property("async", False)
-            sink.connect("new-sample", self.on_cue)
-            self.pipe.add(sink)
-            sink.sync_state_with_parent()
-            pad.link(sink.get_static_pad("sink"))
-            return
-        if kind.startswith("video/") and kind in VIDEO_BRANCH:
-            self._drop_branch("video")
-            self.new_video, self.first = time.monotonic(), {}
+        if kind.startswith("video/") and not self.video and kind in VIDEO_BRANCH:
             if a.sim:
                 dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! videorate ! {VCAPS}"
             else:
-                # The decoder's converter (RGA) writes NV16 at programme
-                # size, free; videoconvert then passes it straight through.
-                # It cannot take 10-bit (H.265 Main 10, as many Lynx Deck
-                # clips are): no picture, sound only (GB3JT, 13 Dec 2026).
-                # For those on_vcaps turns the converter off and the CPU
-                # converts and scales instead.
-                # videorate first, so a 30 fps clip loses its spare frames
-                # before the CPU converts them; the queue gives the
-                # conversion its own thread, so it never holds up the
-                # demuxer, and with it the sound (13 Dec 2026).
-                dec = (f"mppvideodec name=vd_{self.id} format=NV16 width={W} height={H} ! "
-                       f"videorate ! video/x-raw,framerate=25/1 ! queue max-size-buffers=10 ! "
-                       f"videoconvert n-threads=6 ! videoscale ! "
+                dec = (f"mppvideodec format=NV16 width={W} height={H} ! videorate ! videoscale ! "
                        f"{VCAPS},pixel-aspect-ratio=1/1")
-            # sync=true, each frame on its own time: with sync=false they left
-            # as the decoder finished them, in bursts, and moving pictures
-            # juddered and ran slow on GB3JT (12 Dec 2026). max-lateness=-1
-            # and qos=false: a late frame is shown, not dropped.
-            # async=false: a sink added to a running pipeline otherwise waits
-            # to preroll and nothing flows (a Lynx Deck's stream, bench).
-            desc = (f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! intervideosink channel={self.id} "
-                    f"sync=true async=false max-lateness=-1 qos=false")
+            desc = f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! intervideosink channel={self.id}"
             self.video = {"video/x-h265": "H.265", "video/x-h264": "H.264"}.get(kind, "MPEG-2")
-        elif kind.startswith("audio/") and (
-                (f"audio/mpeg{st.get_value('mpegversion') or 1}" if kind == "audio/mpeg" else kind)
-                in AUDIO_BRANCH):
-            self._drop_branch("audio")
-            key = f"audio/mpeg{st.get_value('mpegversion') or 1}" if kind == "audio/mpeg" else kind
+        elif kind.startswith("audio/") and not self.audio:
+            key = kind
+            if kind == "audio/mpeg":
+                key = f"audio/mpeg{st.get_value('mpegversion') or 1}"
+            if key not in AUDIO_BRANCH:
+                return
             # In 5.1 a stereo source goes to the fronts only; AC-3 keeps its six.
             up = "audioconvert ! " if "ac3" in key else UP2
             desc = (f"{Q} ! {AUDIO_BRANCH[key]} ! {up}audioresample ! {ACAPS} ! "
-                    + ASINK.format(ch=self.id).replace("sync=true", "sync=true async=false"))
+                    + ASINK.format(ch=self.id))
             self.audio = {"audio/mpeg4": "AAC", "audio/mpeg2": "AAC", "audio/mpeg1": "MPEG",
                           "audio/x-ac3": "AC-3", "audio/x-eac3": "E-AC-3"}[key]
         else:
-            # Anything else (a second programme, teletext, a stream it
-            # cannot decode) goes to a fakesink: an unlinked pad makes
-            # tsdemux stop the whole stream, pictures included.
-            fs = Gst.ElementFactory.make("fakesink")
-            fs.set_property("sync", False)
-            fs.set_property("async", False)
-            self.pipe.add(fs)
-            fs.sync_state_with_parent()
-            pad.link(fs.get_static_pad("sink"))
             return
         try:
             branch = Gst.parse_bin_from_description(desc, True)
@@ -1183,12 +1070,6 @@ class SrtInput:
         sink = branch.get_by_name(f"ab_{self.id}")
         if sink is not None:
             sink.connect("new-sample", on_audio, (self.pipe, self.id))
-            afeed = sink.get_static_pad("sink").get_peer()
-            if afeed is not None:
-                self.afeed = afeed
-                afeed.add_probe(Gst.PadProbeType.BUFFER, self.on_sound_time)
-                if self.voff is not None:
-                    afeed.set_offset(self.voff)
         else:
             it = branch.iterate_recurse()
             while True:
@@ -1196,306 +1077,48 @@ class SrtInput:
                 if ok != Gst.IteratorResult.OK:
                     break
                 if el.get_factory() and el.get_factory().get_name() == "intervideosink":
-                    spad = el.get_static_pad("sink")
-                    spad.add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
-                    feed = spad.get_peer()
-                    if feed is not None:
-                        feed.add_probe(Gst.PadProbeType.BUFFER, self.on_time, {"at": None})
-        vd = branch.get_by_name(f"vd_{self.id}")
-        if vd is not None:
-            parse = vd.get_static_pad("sink").get_peer()
-            if parse is not None:
-                parse.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.on_vcaps, vd)
+                    el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
         branch.sync_state_with_parent()
         pad.link(branch.get_static_pad("sink"))
-        self.branches["video" if kind.startswith("video/") else "audio"] = (pad, branch)
         log(f"{self.id} ({self.cfg['name']}): {self.video or '-'} / {self.audio or '-'}")
         GLib.idle_add(self.report)
-
-    def on_time(self, pad, info, st):
-        """The pictures' timing, set from the first one decoded (so the
-        first shown, whatever the decode order) and set again whenever it
-        drifts 2 s off: a new clip from a Lynx Deck starts its clock near
-        zero again (every frame then due seconds ago, shown as it came, a
-        stutter: GB3JT, 13 Dec 2026), and one joined part way in (a seek,
-        a restart) starts it far ahead (every frame not yet due: 19
-        pictures, then nothing, the input restarting every 10 s). Applied
-        as an offset on the pad feeding the sink, from the next frame."""
-        buf = info.get_buffer()
-        clock = self.pipe.get_clock() if self.pipe else None
-        ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
-        if buf.pts == Gst.CLOCK_TIME_NONE or clock is None or ev is None:
-            return Gst.PadProbeReturn.OK
-        rt = ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
-        if rt == Gst.CLOCK_TIME_NONE:
-            return Gst.PadProbeReturn.OK
-        now = clock.get_time() - self.pipe.get_base_time()
-        off = now - rt                           # the offset that makes this frame due now
-        drift = off - pad.get_offset()
-        mono = time.monotonic()
-        if st["at"] is None or (abs(drift) > 2 * Gst.SECOND and mono - st["at"] > 2):
-            if st["at"] is not None:
-                log(f"{self.id}: picture timing {drift / Gst.SECOND:+.1f} s out: set again")
-            # Half way between the programme's ticks. intervideosrc takes
-            # whichever frame is newest at each tick; a frame due right on a
-            # tick lands before it one time and after it the next (a few ms
-            # of scheduling either way), so frames were shown twice or not
-            # at all: all 250 a second on time, and still a picture that was
-            # not smooth, from a clip change until the next (GB3JT, 13 Dec
-            # 2026; where the timing fell against the ticks was chance).
-            # Up to a frame later than "due now" puts each frame 20 ms clear
-            # of a tick either side.
-            due = self.pipe.get_base_time() + rt + off + self.pipe.get_latency()
-            target = (prog.get_base_time() + FRAME // 2) % FRAME
-            off += (target - due) % FRAME
-            pad.set_offset(off)
-            st["at"] = mono
-            # The sound on the same timing, so the two stay as they were
-            # sent: with the pictures timed from the decoder's first output
-            # and the sound from the stream, sound ran 400 ms ahead (GB3JT,
-            # 13 Dec 2026). Sound that came before this waits for it.
-            self.voff, self.vfeed, self.skew_told = off, pad, False
-            if self.afeed is not None:
-                self.afeed.set_offset(off)
-            # This frame still carries the old timing (an offset applies from
-            # the next buffer). After a clip change or a rejoin that timing
-            # can be far ahead, and the sink held it, waiting: the queues
-            # filled behind it and the input stalled (GB3JT, 13 Dec 2026:
-            # video queue full, frames waiting at the sink). One frame less.
-            if abs(drift) > 100 * Gst.MSECOND:
-                return Gst.PadProbeReturn.DROP
-        return Gst.PadProbeReturn.OK
-
-    def on_sound_time(self, pad, info):
-        """The sound's timing. Once the pictures have set the programme's
-        timing (on_time), the sound takes the same offset. Before that, a
-        sound buffer whose timing is more than a second away from now (the
-        old clip's, after a clip change or a rejoin) is retimed to now and
-        dropped: held, it filled the queues and stalled the whole input,
-        pictures included (GB3JT, 13 Dec 2026: no sound for 6.7 s, video
-        queue full). And once a clip, a few seconds in, the lip-sync check:
-        where this sound is due against its pictures."""
-        buf = info.get_buffer()
-        clock = self.pipe.get_clock() if self.pipe else None
-        ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
-        if buf.pts == Gst.CLOCK_TIME_NONE or clock is None or ev is None:
-            return Gst.PadProbeReturn.OK
-        rt = ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
-        if rt == Gst.CLOCK_TIME_NONE:
-            return Gst.PadProbeReturn.OK
-        now = clock.get_time() - self.pipe.get_base_time()
-        want = self.voff if self.voff is not None else now - rt
-        if abs(rt + pad.get_offset() - (rt + want)) > Gst.SECOND or (
-                self.voff is None and abs(rt + pad.get_offset() - now) > Gst.SECOND):
-            pad.set_offset(want)
-            return Gst.PadProbeReturn.DROP
-        if self.voff is not None and pad.get_offset() != self.voff:
-            pad.set_offset(self.voff)
-        if self.skew_told or self.vfeed is None or time.monotonic() - self.new_video < 3:
-            return Gst.PadProbeReturn.OK
-        a_ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
-        v_ev = self.vfeed.get_sticky_event(Gst.EventType.SEGMENT, 0)
-        if buf.pts == Gst.CLOCK_TIME_NONE or a_ev is None or v_ev is None:
-            return Gst.PadProbeReturn.OK
-        a = a_ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
-        v = v_ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
-        if a == Gst.CLOCK_TIME_NONE or v == Gst.CLOCK_TIME_NONE:
-            return Gst.PadProbeReturn.OK
-        ahead = (v + self.vfeed.get_offset()) - (a + pad.get_offset())
-        log(f"{self.id}: sound due {ahead / Gst.MSECOND:+.0f} ms against its pictures "
-            "(+ is sound ahead)")
-        self.skew_told = True
-        return Gst.PadProbeReturn.OK
-
-    def on_vcaps(self, pad, info, vd):
-        """The parser has read the stream's headers, before the decoder
-        starts: 10-bit goes round the RGA converter (see on_pad)."""
-        ev = info.get_event()
-        if ev.type != Gst.EventType.CAPS:
-            return Gst.PadProbeReturn.OK
-        st = ev.parse_caps().get_structure(0)
-        profile = st.get_string("profile") or ""
-        depth = st.get_value("bit-depth-luma") if st.has_field("bit-depth-luma") else 8
-        if "10" in profile or (depth or 8) > 8:
-            vd.set_property("width", 0)
-            vd.set_property("height", 0)
-            try:
-                vd.set_property("format", 0)              # the decoder's own format
-            except (TypeError, ValueError):
-                Gst.util_set_object_arg(vd, "format", "auto")
-            if "10-bit" not in self.video:
-                self.video += " 10-bit"
-            log(f"{self.id}: 10-bit ({profile or depth}): converted by the CPU")
-            GLib.idle_add(self.report)
-        return Gst.PadProbeReturn.REMOVE
-
-    def _drop_branch(self, which, pad=None):
-        """Retire the picture or sound branch in use (a new programme brings
-        its own: tsdemux adds the new pad before it removes the old one, so
-        the new one replaces it here). With pad, only if it is that one."""
-        old = self.branches.get(which)
-        if old is None or (pad is not None and old[0] is not pad):
-            return
-        del self.branches[which]
-        if which == "video":
-            self.video = ""
-        else:
-            self.audio = ""
-        opad, el = old
-        peer = opad.get_peer()
-        if peer is not None:
-            opad.unlink(peer)
-
-        def drop():
-            el.set_state(Gst.State.NULL)
-            if self.pipe is not None and el.get_parent() is self.pipe:
-                self.pipe.remove(el)
-            return False
-        GLib.idle_add(drop)
-
-    def on_pad_gone(self, demux, pad):
-        """The caller changed its programme (a new PMT: a Lynx Deck's next
-        clip, another codec): the branch on that pad goes."""
-        for which in ("video", "audio"):
-            self._drop_branch(which, pad)
-
-    def on_cue(self, sink):
-        smp = sink.emit("pull-sample")
-        buf = smp.get_buffer() if smp else None
-        if buf is not None:
-            ok, mi = buf.map(Gst.MapFlags.READ)
-            if ok:
-                data = bytes(mi.data)
-                buf.unmap(mi)
-                if data[:16] == DECK_KLV_KEY:
-                    n, i = data[16], 17
-                    if n & 0x80:
-                        k = n & 0x7F
-                        n, i = int.from_bytes(data[17:17 + k], "big"), 17 + k
-                    try:
-                        cue = json.loads(data[i:i + n].decode())
-                    except ValueError:
-                        cue = None
-                    if isinstance(cue, dict) and cue != self.cue:
-                        self.cue = cue
-                        log(f"{self.id}: cue {cue}")
-                        GLib.idle_add(self.report)
-        return Gst.FlowReturn.OK
 
     def on_frame(self, pad, info):
         now = time.monotonic()
         if not self.since:
             self.since = now
         self.frame = now
-        _tick(self.id)
-        # The first 6 s of each new clip, second by second: frames, and how
-        # many reached the sink after their time (a clip starting at half
-        # speed, GB3JT, 13 Dec 2026). Logged once, at 6 s.
-        age = now - self.new_video
-        if self.new_video and age < 6:
-            b = self.first.setdefault(int(age), [0, 0])
-            b[0] += 1
-        elif self.first:
-            log(f"{self.id}: new clip, frames each second (late): "
-                + "  ".join(f"{n} ({l})" for _, (n, l) in sorted(self.first.items())))
-            self.first = {}
-        # Late: the frame reached the sink after its time to be shown (so it
-        # goes out late and the picture stutters); arriving in bursts but on
-        # time is harmless, the sink evens it out.
-        try:
-            el = pad.get_parent_element()
-            clock = el.get_clock()
-            ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
-            pts = info.get_buffer().pts
-            if clock and ev and pts != Gst.CLOCK_TIME_NONE:
-                seg = ev.parse_segment()
-                due = seg.to_running_time(Gst.Format.TIME, pts) + self.pipe.get_latency()
-                late = clock.get_time() - el.get_base_time() - due
-                sm = smooth[self.id]
-                if late > 0:
-                    sm["late"] = sm.get("late", 0) + 1
-                    age = time.monotonic() - self.new_video
-                    if self.new_video and age < 6:
-                        self.first.setdefault(int(age), [0, 0])[1] += 1
-                sm["most_late"] = max(sm.get("most_late", 0), late)
-        except Exception:
-            pass
         return Gst.PadProbeReturn.OK
 
     def restart(self, why):
         self.why = why
         if self.since:
-            log(f"{self.id} ({self.cfg['name']}): {why} - "
-                + ("redialling" if self.cfg["mode"] == "caller" else "waiting for a caller again"))
+            log(f"{self.id} ({self.cfg['name']}): {why} - waiting for a caller again")
         self.restarts += 1
-        # On the Rock, an input restarted after its caller dropped out (a
-        # Lynx Deck restarting) could come back to 19-38 pictures and then
-        # nothing, over and over, until the whole mixer was restarted; never
-        # on the bench (software decoders). Cause not yet known: the free
-        # CMA (the decoder's memory) goes in the log to tell. On air and
-        # three restarts in two minutes, the mixer itself restarts (Lynx-Tx
-        # brings it straight back, on the same source): a few seconds off
-        # air, not minutes of gaps (GB3JT, 13 Dec 2026).
-        now = time.monotonic()
-        self.recent = [t for t in getattr(self, "recent", []) if now - t < 120] + [now]
-        if self.since:
-            log(f"{self.id}: restart {len(self.recent)} in 2 min; {cma_free()}; {self.where()}")
-        if len(self.recent) >= 3 and state["on"] == self.id and not a.sim:
-            log(f"{self.id}: on air and not recovering: restarting the mixer")
-            GLib.timeout_add(300, lambda: os._exit(75))
-        GLib.timeout_add(1000 if self.cfg["mode"] == "listener" else 3000, self.start)
+        GLib.timeout_add(1000, self.start)
         if self.pipe:
             self.pipe.set_state(Gst.State.NULL)
             self.pipe = pipes[self.id] = None
         self.report()
         return False
 
-    def where(self):
-        """Where the input's data is held up, for the log: each queue's
-        fill, and how long since the sound last reached the mixer."""
-        out = []
-        try:
-            it = self.pipe.iterate_recurse() if self.pipe else None
-            while it is not None:
-                ok, el = it.next()
-                if ok != Gst.IteratorResult.OK:
-                    break
-                f = el.get_factory().get_name() if el.get_factory() else ""
-                if f == "queue":
-                    out.append(f"{el.get_name()} {el.get_property('current-level-buffers')} bufs/"
-                               f"{el.get_property('current-level-time') // Gst.MSECOND} ms")
-                elif f in ("appsink", "intervideosink", "mppvideodec", "avdec_h265", "avdec_h264"):
-                    _, st, _ = el.get_state(0)
-                    out.append(f"{el.get_name()} {st.value_nick}")
-        except Exception as e:
-            out.append(f"({e})")
-        last = a_seen.get(self.id)
-        out.append(f"sound last {time.monotonic() - last:.1f} s ago" if last else "no sound yet")
-        return ", ".join(out)
-
     def live(self):
         return bool(self.since) and time.monotonic() - self.frame < 2
 
     def supervise(self):
-        # A new clip (a new video branch) gets 10 s to show its first
-        # picture: a clip with a long GOP waits for its first keyframe, and
-        # restarting then only dropped the caller to start the wait again
-        # (GB3JT, overnight 12-13 Dec 2026). Otherwise 3 s.
-        limit = 10 if time.monotonic() - self.new_video < 10 else 3
-        if self.since and self.pipe and time.monotonic() - self.frame > limit:
-            self.restart(f"no pictures for {limit} s")
+        if self.since and self.pipe and time.monotonic() - self.frame > 3:
+            self.restart("no pictures for 3 s")
         else:
             self.report()
         return True
 
     def report(self):
         state["inputs"][self.id] = {
-            "name": self.cfg["name"], "port": self.cfg["port"], "mode": self.cfg["mode"],
-            "host": self.cfg["host"], "streamid": self.cfg["streamid"],
+            "name": self.cfg["name"], "port": self.cfg["port"],
             "state": "live" if self.live() else "waiting",
             "video": self.video, "audio": self.audio,
             "up_s": int(time.monotonic() - self.since) if self.live() else 0,
-            "restarts": self.restarts, "last": self.why, "cue": self.cue}
+            "restarts": self.restarts, "last": self.why}
         return False
 
 
