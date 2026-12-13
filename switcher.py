@@ -1171,42 +1171,49 @@ class SrtInput:
                 if ok != Gst.IteratorResult.OK:
                     break
                 if el.get_factory() and el.get_factory().get_name() == "intervideosink":
-                    el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
+                    spad = el.get_static_pad("sink")
+                    spad.add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
+                    feed = spad.get_peer()
+                    if feed is not None:
+                        feed.add_probe(Gst.PadProbeType.BUFFER, self.on_time, {"at": None})
         vd = branch.get_by_name(f"vd_{self.id}")
         if vd is not None:
             parse = vd.get_static_pad("sink").get_peer()
             if parse is not None:
                 parse.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.on_vcaps, vd)
-        if kind.startswith("video/"):
-            pad.add_probe(Gst.PadProbeType.BUFFER, self.on_first_picture)
         branch.sync_state_with_parent()
         pad.link(branch.get_static_pad("sink"))
         self.branches["video" if kind.startswith("video/") else "audio"] = (pad, branch)
         log(f"{self.id} ({self.cfg['name']}): {self.video or '-'} / {self.audio or '-'}")
         GLib.idle_add(self.report)
 
-    def on_first_picture(self, pad, info):
-        """A new programme's first picture is timed from now. tsdemux kept
-        the old clip's timing for the next: a Lynx Deck's clip starts its
-        clock again near zero, so every frame of the second clip on was
-        due seconds ago and went out as it arrived, unpaced, and moving
-        pictures stuttered while the sound (timed as it comes, on_audio)
-        was fine (GB3JT, 13 Dec 2026; 15 s late on the bench)."""
+    def on_time(self, pad, info, st):
+        """The pictures' timing, set from the first one decoded (so the
+        first shown, whatever the decode order) and set again whenever it
+        drifts 2 s off: a new clip from a Lynx Deck starts its clock near
+        zero again (every frame then due seconds ago, shown as it came, a
+        stutter: GB3JT, 13 Dec 2026), and one joined part way in (a seek,
+        a restart) starts it far ahead (every frame not yet due: 19
+        pictures, then nothing, the input restarting every 10 s). Applied
+        as an offset on the pad feeding the sink, from the next frame."""
         buf = info.get_buffer()
-        if buf.pts == Gst.CLOCK_TIME_NONE:
-            return Gst.PadProbeReturn.OK
-        ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
         clock = self.pipe.get_clock() if self.pipe else None
-        if ev and clock:
-            # From the segment's start, not this buffer: the first buffer
-            # out (decode order, B-frames) can be seconds after the clip's
-            # first picture, which then came out late (bench: 3.7 s).
-            seg = ev.parse_segment()
-            rt = seg.to_running_time(Gst.Format.TIME, seg.start)
-            if rt != Gst.CLOCK_TIME_NONE:
-                now = clock.get_time() - self.pipe.get_base_time()
-                pad.set_offset(now - rt)
-        return Gst.PadProbeReturn.REMOVE
+        ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
+        if buf.pts == Gst.CLOCK_TIME_NONE or clock is None or ev is None:
+            return Gst.PadProbeReturn.OK
+        rt = ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
+        if rt == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        now = clock.get_time() - self.pipe.get_base_time()
+        off = now - rt                           # the offset that makes this frame due now
+        drift = off - pad.get_offset()
+        mono = time.monotonic()
+        if st["at"] is None or (abs(drift) > 2 * Gst.SECOND and mono - st["at"] > 2):
+            if st["at"] is not None:
+                log(f"{self.id}: picture timing {drift / Gst.SECOND:+.1f} s out: set again")
+            pad.set_offset(off)
+            st["at"] = mono
+        return Gst.PadProbeReturn.OK
 
     def on_vcaps(self, pad, info, vd):
         """The parser has read the stream's headers, before the decoder
