@@ -1016,6 +1016,7 @@ class SrtInput:
         self.size = ""
         self.since = 0.0                 # when its pictures started
         self.frame = 0.0                 # the last picture's time
+        self.new_video = 0.0             # when the picture branch was last built
         self.restarts = 0
         self.why = ""
         self.report()
@@ -1096,6 +1097,7 @@ class SrtInput:
             return
         if kind.startswith("video/") and kind in VIDEO_BRANCH:
             self._drop_branch("video")
+            self.new_video = time.monotonic()
             if a.sim:
                 dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! videorate ! {VCAPS}"
             else:
@@ -1271,8 +1273,13 @@ class SrtInput:
         return bool(self.since) and time.monotonic() - self.frame < 2
 
     def supervise(self):
-        if self.since and self.pipe and time.monotonic() - self.frame > 3:
-            self.restart("no pictures for 3 s")
+        # A new clip (a new video branch) gets 10 s to show its first
+        # picture: a clip with a long GOP waits for its first keyframe, and
+        # restarting then only dropped the caller to start the wait again
+        # (GB3JT, overnight 12-13 Dec 2026). Otherwise 3 s.
+        limit = 10 if time.monotonic() - self.new_video < 10 else 3
+        if self.since and self.pipe and time.monotonic() - self.frame > limit:
+            self.restart(f"no pictures for {limit} s")
         else:
             self.report()
         return True
