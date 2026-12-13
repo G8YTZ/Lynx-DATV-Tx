@@ -396,6 +396,9 @@ asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in CHANNELS}
 a_next = {ch: None for ch in CHANNELS}
 
 
+a_seen = {}                      # input -> when its sound last reached on_audio
+
+
 def cma_free():
     """Free CMA, the contiguous memory the hardware decoder draws on."""
     try:
@@ -411,6 +414,7 @@ def on_audio(sink, data):
     that clock time, in the programme's running time, and hand it over."""
     p, ch = data
     sample = sink.emit("pull-sample")
+    a_seen[ch] = time.monotonic()
     if sample is None:
         return Gst.FlowReturn.OK
     buf, seg = sample.get_buffer(), sample.get_segment()
@@ -1343,7 +1347,7 @@ class SrtInput:
         now = time.monotonic()
         self.recent = [t for t in getattr(self, "recent", []) if now - t < 120] + [now]
         if self.since:
-            log(f"{self.id}: restart {len(self.recent)} in 2 min; {cma_free()}")
+            log(f"{self.id}: restart {len(self.recent)} in 2 min; {cma_free()}; {self.where()}")
         if len(self.recent) >= 3 and state["on"] == self.id and not a.sim:
             log(f"{self.id}: on air and not recovering: restarting the mixer")
             GLib.timeout_add(300, lambda: os._exit(75))
@@ -1353,6 +1357,29 @@ class SrtInput:
             self.pipe = pipes[self.id] = None
         self.report()
         return False
+
+    def where(self):
+        """Where the input's data is held up, for the log: each queue's
+        fill, and how long since the sound last reached the mixer."""
+        out = []
+        try:
+            it = self.pipe.iterate_recurse() if self.pipe else None
+            while it is not None:
+                ok, el = it.next()
+                if ok != Gst.IteratorResult.OK:
+                    break
+                f = el.get_factory().get_name() if el.get_factory() else ""
+                if f == "queue":
+                    out.append(f"{el.get_name()} {el.get_property('current-level-buffers')} bufs/"
+                               f"{el.get_property('current-level-time') // Gst.MSECOND} ms")
+                elif f in ("appsink", "intervideosink", "mppvideodec", "avdec_h265", "avdec_h264"):
+                    _, st, _ = el.get_state(0)
+                    out.append(f"{el.get_name()} {st.value_nick}")
+        except Exception as e:
+            out.append(f"({e})")
+        last = a_seen.get(self.id)
+        out.append(f"sound last {time.monotonic() - last:.1f} s ago" if last else "no sound yet")
+        return ", ".join(out)
 
     def live(self):
         return bool(self.since) and time.monotonic() - self.frame < 2
