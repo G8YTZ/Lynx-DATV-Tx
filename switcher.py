@@ -62,20 +62,17 @@ from urllib.parse import parse_qs, urlparse
 
 import gi
 def _pin_malloc():
-    """glibc's malloc, pinned before any thread starts. By default it raises
-    its mmap threshold once a big block is freed, after which every 4K
-    picture (16.6 MB in NV16) comes from its heaps, one per thread, and
-    freed pictures stay there: the Orange Pi's mixer (trixie, 4K) grew 60
-    MB/s past 1.6 GB, still growing after the bus was emptied (14 Dec 2026);
-    the ROCK at 1080p (4 MB pictures) stayed flat. Now anything over 1 MB is
-    mapped and handed back the moment it is freed, and the heaps are four."""
+    """glibc's malloc, pinned before any thread starts: blocks over 1 MB are
+    mapped and handed back the moment they are freed, and the heaps are
+    four. By default glibc raises its mmap threshold after the first big
+    block is freed, and 4K pictures (16.6 MB) then pile up in per-thread
+    heaps (Orange Pi, 14 Dec 2026)."""
     try:
         import ctypes
         libc = ctypes.CDLL("libc.so.6")
-        M_TRIM_THRESHOLD, M_MMAP_THRESHOLD, M_ARENA_MAX = -1, -3, -8
-        libc.mallopt(M_MMAP_THRESHOLD, 1 << 20)
-        libc.mallopt(M_TRIM_THRESHOLD, 4 << 20)
-        libc.mallopt(M_ARENA_MAX, 4)
+        libc.mallopt(-3, 1 << 20)     # M_MMAP_THRESHOLD
+        libc.mallopt(-1, 4 << 20)     # M_TRIM_THRESHOLD
+        libc.mallopt(-8, 4)           # M_ARENA_MAX
     except (OSError, AttributeError):
         pass
 
@@ -150,7 +147,6 @@ Gst.init(None)
 FRAME = Gst.SECOND // 25
 W, H = a.width, a.height
 VCAPS = f"video/x-raw,format=NV16,width={W},height={H},framerate=25/1"
-VCAPS_ANY_RATE = f"video/x-raw,format=NV16,width={W},height={H}"   # an input before the bus
 # The sound bus. In 5.1 every source is converted to six channels on the
 # way in (FL FR FC LFE SL SR, mask 0xc0f: side surrounds, the 5.1 layout the
 # AC-3 encoder expects): stereo sources (the camera's HDMI
@@ -393,17 +389,12 @@ SYSCLOCK = Gst.SystemClock.obtain()
 ASINK = ("appsink name=ab_{ch} sync=true emit-signals=true max-buffers=200 drop=false "
          "qos=false enable-last-sample=false")
 ASRC = ('appsrc name=asrc_{ch} is-live=true format=time do-timestamp=false block=false '
-        'max-bytes=2000000{leaky} caps="{caps}"')
+        'max-bytes=2000000 caps="{caps}"')
 A_LEAD = FRAME + FRAME // 2
 
 LOOK = a.look if a.rc in ("buffer", "hybrid") else 0.0
 LOOK_Q = (f"queue max-size-time=0 max-size-bytes=0 max-size-buffers=0 "
           f"min-threshold-time={int(LOOK * 1e9)} ! ") if LOOK > 0 else ""
-# The bus's hand-over to the programme holds three pictures at most, and
-# drops the oldest beyond that (leaky), so it can never grow (the Rock ran
-# out of memory and locked up with the first bus, 13 Dec 2026).
-LEAKY = (" leaky-type=downstream"
-         if Gst.ElementFactory.make("appsrc").find_property("leaky-type") else "")
 prog = Gst.parse_launch(
     f"input-selector name=vsel ! gdkpixbufoverlay name=chatov location={CHAT_BLANK} ! "
     f"identity name=vstamp ! {LOOK_Q}{VCAPS} ! {encode} ! "
@@ -413,158 +404,17 @@ prog = Gst.parse_launch(
     f"mpegtsmux name=mux{' alignment=7' if a.udp else ''} ! {sink} "
     f"intervideosrc name=src_cam channel=cam timeout=10000000000 ! {VCAPS} ! vsel. "
     f"intervideosrc name=src_med channel=med timeout=10000000000 ! {VCAPS} ! vsel. "
-    + "".join(f'appsrc name=vsrc_{ch} is-live=true format=time do-timestamp=false block=false '
-              f'max-buffers=10 max-bytes=0 max-time=0{LEAKY} '
-              f'caps="{VCAPS},pixel-aspect-ratio=1/1" ! {VCAPS} ! vsel. '
+    + "".join(f"intervideosrc name=src_{ch} channel={ch} timeout=1000000000 ! {VCAPS} ! vsel. "
               for ch in CHANNELS[2:])
-    + "".join(ASRC.format(ch=ch, caps=ACAPS, leaky=LEAKY) + f" ! {ACAPS} ! amix.sink_{n} "
+    + "".join(ASRC.format(ch=ch, caps=ACAPS) + f" ! {ACAPS} ! amix.sink_{n} "
               for n, ch in enumerate(CHANNELS)))
 prog.use_clock(SYSCLOCK)
 vsel, amix, enc = (prog.get_by_name(n) for n in ("vsel", "amix", "enc"))
 asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in CHANNELS}
-vsrcs = {ch: prog.get_by_name(f"vsrc_{ch}") for ch in CHANNELS[2:]}
 a_next = {ch: None for ch in CHANNELS}
 
 
 a_seen = {}                      # input -> when its sound last reached on_audio
-
-# ── The bus ──────────────────────────────────────────────────────────────
-# Like a vision mixer (Justin, 13 Dec 2026: "like the ATEM does ... what we
-# need is a bus"): every SRT input is decoded into a frame synchroniser, a
-# short FIFO of pictures and its sound, and the programme's own tick (the
-# camera source, 25 a second, always running) takes exactly one picture
-# and 40 ms of sound from each at every tick. Which picture: the input's
-# own times are locked to the bus's, BUS_DELAY behind, and each tick shows
-# the newest picture due by then. Decoders hand over pictures in bursts
-# (a plain queue of three repeated and dropped all the time: bench);
-# placed by their times, bursts make no difference. A picture not there in
-# time is a repeat of the last; two due at once, one is dropped: a slip,
-# as in any frame synchroniser, only when the two clocks drift apart. A
-# jump in the input's times (a new clip starts its clock again, a seek, a
-# rejoin) locks it afresh: the last picture holds for BUS_DELAY, then the
-# new clip runs. An input's own timing, its clip changes, a new codec, AAC
-# to AC-3, stereo to 5.1, a decoder being rebuilt: none of it reaches the
-# bus, which never stops. Sound is taken by the picture's own time, so it
-# stays in step with its picture whatever the input does.
-# The bus's sound goes this much after its pictures' stamp. The bench
-# measured the sound 35 to 75 ms early with none, but on two slow cores it
-# wanders when loaded (115-235 ms with 80 ms added): set it from the sync
-# test clip on the Rock.
-BUS_AV = 0                       # to be set from a measurement on the Rock (the bench cannot say)
-BUS_DELAY = 600 * Gst.MSECOND    # each input runs this far behind the bus: room for its bursts
-BUS_EXTRA_MAX = 900 * Gst.MSECOND  # an input's delay may grow this much beyond BUS_DELAY
-V_HOLD = 6                       # decoded pictures waiting at most (the decoder's own, not copied)
-# Copy each picture out of the decoder (the default, proven on the bench),
-# or hand the decoder's own picture on (LYNX_BUS_COPY=0): at 4K the copy put
-# 21 % of the Orange Pi's CPU in the kernel clearing fresh pages and starved
-# the encoder (14 Dec 2026); without it the bench's software decoders gave
-# doubled frames, so the hardware decoder must decide.
-BUS_COPY = os.environ.get("LYNX_BUS_COPY", "1") != "0"
-BUS_BYTES = 2 * (6 if "channels=6" in ACAPS else 2)   # S16LE, one sample per channel
-BUS_SAMPLES = 48000 // 25        # sound per tick
-
-
-def _black():
-    y, uv = W * H, W * H          # NV16: a full-size Y plane, then interleaved UV at full height
-    b = Gst.Buffer.new_wrapped(bytes([16]) * y + bytes([128]) * uv)
-    return b
-
-
-BLACK = _black()
-
-
-cam_lead = deque(maxlen=50)          # camera picture time minus the running time it was taken at
-bus_lead = {"v": None}
-
-
-def on_cam(pad, info):
-    pts = info.get_buffer().pts
-    base = prog.get_base_time()
-    if pts != Gst.CLOCK_TIME_NONE and base:
-        cam_lead.append(pts - (SYSCLOCK.get_time() - base))
-    return Gst.PadProbeReturn.OK
-
-
-def bus_stamp(t):
-    """The time to stamp on a bus picture taken at tick t: on the camera and
-    Media sources' timeline, which stamps each picture about a tick ahead of
-    when it is taken. Stamped t itself, a bus picture after a cut looked 40
-    ms behind the last; the re-stamper threw such pictures away for up to a
-    second, the encoder starved and RF dropped (GB3JT, 13 Dec 2026). The
-    lead is the median of the last two seconds, so the bus still steps an
-    even 40 ms (taken per tick it jittered and half the pictures collided)."""
-    if bus_lead["v"] is None:
-        if len(cam_lead) < cam_lead.maxlen:
-            return t + FRAME
-        # Measured once (the median of two seconds) and kept: re-measured all
-        # the time, it followed the camera's own wobble under load and the
-        # bus stepped back 80 ms now and then (bench).
-        bus_lead["v"] = sorted(cam_lead)[len(cam_lead) // 2]
-        log(f"bus: on the camera's timeline, {bus_lead['v'] / Gst.MSECOND:+.0f} ms")
-    return t + bus_lead["v"]
-
-
-def mapped_copy(src):
-    """A picture copied into ordinary memory by mapping it for reading
-    (which makes the decoder's memory up to date for the processor first),
-    with its layout (strides and plane offsets) kept. copy_deep() left
-    short green dashes, blocks of zeros, now and then on GB3JT (14 Dec
-    2026): it uses the decoder's own memory routine."""
-    ok, m = src.map(Gst.MapFlags.READ)
-    if not ok:
-        return src.copy_deep()
-    try:
-        out = Gst.Buffer.new_wrapped(bytes(m.data))
-    finally:
-        src.unmap(m)
-    out.pts, out.dts, out.duration = src.pts, src.dts, src.duration
-    meta = GstVideo.buffer_get_video_meta(src)
-    if meta is not None:
-        GstVideo.buffer_add_video_meta_full(
-            out, meta.flags, meta.format, meta.width, meta.height, meta.n_planes,
-            (list(meta.offset) + [0] * 4)[:4], (list(meta.stride) + [0] * 4)[:4])
-    return out
-
-
-bus_stats = {"late": 0, "worst": 0.0, "skipped": 0}   # the tick's own health, per 10 s
-BUS_LEAD = 200 * Gst.MSECOND     # the bus works this far ahead of its pictures' time
-sys.setswitchinterval(0.002)     # Python passes between threads more often (the bus's tick waits less)
-
-
-def bus_clock():
-    """The bus's own tick, 25 a second on the system clock, in the
-    programme's running time; a thread of its own. (Taken from the camera
-    source at first: the input-selector holds back the sources that are not
-    on air until the one that is catches up, and the one on air was waiting
-    for the tick: the programme stopped, bench.)"""
-    while not prog.get_base_time():
-        time.sleep(0.05)
-    base = prog.get_base_time()
-    n = (SYSCLOCK.get_time() - base) // FRAME + 1
-    while True:
-        # Each tick runs BUS_LEAD before its time, stamped with its proper
-        # time: the bus's thread is Python, and at 4K the mixer's other Python
-        # work kept it waiting its turn, ticks up to 145 ms late and half the
-        # pictures lost (Orange Pi, 14 Dec 2026). Run ahead, a late tick still
-        # delivers in time; the timeline is unchanged, so cuts stay clean.
-        wait = base + n * FRAME - BUS_LEAD - SYSCLOCK.get_time()
-        if wait > 0:
-            time.sleep(wait / Gst.SECOND)
-        elif wait < -BUS_LEAD:
-            bus_stats["late"] += 1                    # later than its own time: one picture late
-        t = n * FRAME
-        t0 = time.monotonic()
-        for inp in list(srt_inputs.values()):
-            try:
-                inp.tick(t)
-            except Exception as e:
-                log(f"{inp.id}: bus: {e}")
-        bus_stats["worst"] = max(bus_stats["worst"], time.monotonic() - t0)
-        n += 1
-        late = (SYSCLOCK.get_time() - base) // FRAME
-        if late > n + 25:                             # a second behind (a stall): skip ahead
-            bus_stats["skipped"] += late - n
-            n = late                                  # (less: the next ticks catch up at once)
 
 
 def cma_free():
@@ -783,19 +633,9 @@ def vstamp(pad, info):
     pts = buf.pts
     if pts == Gst.CLOCK_TIME_NONE:
         pts = stamp["v_next"] or 0
-    elif stamp["v_next"] is not None and state.get("on") in srt_inputs and \
-            0 < stamp["v_next"] - pts <= 3 * FRAME // 2:
-        # From the bus, a little behind (bus and camera ticks land a few ms
-        # either side of each other): one picture per tick, never a
-        # duplicate, so it takes the next slot instead of being thrown away.
-        # Further behind is the hand-over's backlog at a cut: dropped below.
-        pts = stamp["v_next"]
     elif stamp["v_next"] is not None and pts < stamp["v_next"]:
         if stamp["v_next"] - pts > FRAME // 2 and stamp["dropped"] < 25:
             stamp["dropped"] += 1
-            if stamp["dropped"] in (1, 5, 25):
-                log(f"vstamp: picture {(stamp['v_next'] - pts) / Gst.MSECOND:.0f} ms behind "
-                    f"on {state.get('on')}: dropped ({stamp['dropped']})")
             return Gst.PadProbeReturn.DROP            # behind: let it go
         pts = stamp["v_next"]                         # a hair behind: nudge
     stamp["dropped"] = 0
@@ -965,7 +805,7 @@ def selector_pads(sel):
     for p in sel.sinkpads:
         caps = p.get_peer().get_parent_element()
         src = caps.get_static_pad("sink").get_peer().get_parent_element().get_name()
-        out[src.split("_", 1)[1]] = p             # src_cam, src_med, vsrc_s1 ...
+        out[src[len("src_"):]] = p
     return out
 
 
@@ -1102,7 +942,7 @@ smooth = {"med": {"n": 0, "slow": 0, "worst": 0.0, "t": None},
 
 
 def _tick(key):
-    s = smooth.setdefault(key, {"n": 0, "slow": 0, "worst": 0.0, "t": None})
+    s = smooth.setdefault(key, {"n": 0, "slow": 0, "worst": 0.0, "t": None, "late": 0, "most_late": -10 ** 12})
     now = time.monotonic()
     if s["t"] is not None:
         gap = now - s["t"]
@@ -1125,49 +965,7 @@ def tap_smooth(p):
                 Gst.PadProbeType.BUFFER, lambda pad, info: (_tick("med"), Gst.PadProbeReturn.OK)[1])
 
 
-MEM_LIMIT_MB = 1200               # the mixer's own memory past this: the synchronisers are emptied
-
-
-def rss_mb():
-    try:
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1]) // 1024
-    except (OSError, ValueError):
-        pass
-    return 0
-
-
-def mem_guard():
-    """Every second, on its own thread: past MEM_LIMIT_MB every bus
-    synchroniser is emptied. (Checked from the 10 s report on the main
-    loop, it came too late for a mixer growing 60 MB a second: Orange Pi,
-    14 Dec 2026.)"""
-    while True:
-        time.sleep(1)
-        mb = rss_mb()
-        if mb > MEM_LIMIT_MB:
-            log(f"memory: mixer {mb} MB, over {MEM_LIMIT_MB}: emptying the bus's synchronisers")
-            for i in list(srt_inputs.values()):
-                with i.lock:
-                    i.vfifo.clear()
-                    i.aruns = []
-                    i.shift = None
-                    i.cond.notify_all()
-            time.sleep(5)
-
-
 def report_smooth():
-    # The memory guard: the first bus ran the Rock out of memory and the
-    # whole box stopped answering, SSH too (13 Dec 2026). Never again: past
-    # MEM_LIMIT_MB every synchroniser is emptied (each input holds its last
-    # picture meanwhile and builds up again), loudly.
-    held = sum(len(i.vfifo) for i in srt_inputs.values())
-    log(f"memory: mixer {rss_mb()} MB, {held} pictures held in the bus  |  tick: "
-        f"{bus_stats['late']} late, {bus_stats['skipped']} skipped, longest "
-        f"{bus_stats['worst'] * 1000:.0f} ms")
-    bus_stats.update(late=0, worst=0.0, skipped=0)
     m, g = smooth["med"], smooth["prog"]
     if m["n"] or m["slow"]:
         log(f"smooth: media decoded {m['n']} frames in 10 s, gaps >60 ms {m['slow']} "
@@ -1178,19 +976,12 @@ def report_smooth():
             # An SRT input's pictures as they leave its decoder: 250 in 10 s
             # and no gaps is smooth; gaps here are late or missing frames
             # from the caller or the decoder, not the programme chain.
-            inp = srt_inputs.get(k)
-            b = inp.bus if inp else {}
             log(f"smooth: {k} decoded {s['n']} frames in 10 s, gaps >60 ms {s['slow']} "
-                f"(longest {s['worst'] * 1000:.0f} ms)  |  bus: {b.get('ticks', 0)} ticks, "
-                f"repeated {b.get('repeats', 0)}, dropped {b.get('drops', 0)}, "
-                f"widened {b.get('widened', 0)}x to {(BUS_DELAY + (inp.extra if inp else 0)) // Gst.MSECOND} ms, "
-                f"held {len(inp.vfifo) if inp else 0}, locked {inp.relocks if inp else 0}x, "
-                f"hand-over full {b.get('full', 0)}  |  "
+                f"(longest {s['worst'] * 1000:.0f} ms), late {s.get('late', 0)} "
+                f"(spare {-s.get('most_late', 0) // Gst.MSECOND} ms at worst)  |  "
                 f"to encoder {g['n']}, gaps {g['slow']}")
-            if inp:
-                inp.bus.update(ticks=0, repeats=0, drops=0, widened=0, full=0)
     for s in smooth.values():
-        s.update(n=0, slow=0, worst=0.0)
+        s.update(n=0, slow=0, worst=0.0, late=0, most_late=-10 ** 12)
     return True
 
 
@@ -1268,16 +1059,9 @@ class SrtInput:
         self.frame = 0.0                 # the last picture's time
         self.new_video = 0.0             # when the picture branch was last built
         self.first = {}                  # the new clip's first seconds: [frames, late]
-        self.lock = threading.Lock()     # the frame synchroniser, between input and bus
-        self.cond = threading.Condition(self.lock)
-        self.gen = 0                     # bumped at each restart: a waiting decoder lets go
-        self.vfifo = deque()
-        self.last = None                 # the picture shown last (repeated when none is new)
-        self.shift = None                # input time = bus time + shift (locked at the first picture)
-        self.relocks = 0
-        self.aruns = []                  # decoded sound: [input time of its first byte, bytes]
-        self.bus = {"ticks": 0, "repeats": 0, "drops": 0, "widened": 0, "full": 0}
-        self.extra = 0                   # delay added since the lock, for a late-arriving feed
+        self.voff = None                 # the pictures' timing offset, shared with the sound
+        self.vfeed = self.afeed = None   # the pads feeding the picture and sound sinks
+        self.skew_told = True
         self.restarts = 0
         self.why = ""
         self.report()
@@ -1301,12 +1085,7 @@ class SrtInput:
         self.since = self.frame = 0.0
         self.cue = {}
         self.branches = {}
-        with self.lock:
-            self.vfifo.clear()
-            self.shift = None
-            self.aruns = []
-            self.gen += 1
-            self.cond.notify_all()
+        self.voff, self.vfeed, self.afeed = None, None, None
         p = Gst.Pipeline.new(self.id)
         src = Gst.ElementFactory.make("srtsrc")
         src.set_property("uri", self.uri())
@@ -1366,7 +1145,7 @@ class SrtInput:
             self._drop_branch("video")
             self.new_video, self.first = time.monotonic(), {}
             if a.sim:
-                dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! {VCAPS_ANY_RATE}"
+                dec = f"{SIM_VDEC[kind]} ! videoconvert ! videoscale ! videorate ! {VCAPS}"
             else:
                 # The decoder's converter (RGA) writes NV16 at programme
                 # size, free; videoconvert then passes it straight through.
@@ -1374,28 +1153,22 @@ class SrtInput:
                 # clips are): no picture, sound only (GB3JT, 13 Dec 2026).
                 # For those on_vcaps turns the converter off and the CPU
                 # converts and scales instead.
-                # No videorate: the bus takes the picture due at each of its
-                # ticks by time, so a 30 or 50 fps clip comes down to 25 there.
-                # (videorate drop-only starved the bus on GB3JT: 25 pictures in
-                # 10 s from a 10-bit clip, a still erratic, 13 Dec 2026.)
-                # Was: videorate first, so a 30 fps clip loses its spare frames
+                # videorate first, so a 30 fps clip loses its spare frames
                 # before the CPU converts them; the queue gives the
                 # conversion its own thread, so it never holds up the
                 # demuxer, and with it the sound (13 Dec 2026).
                 dec = (f"mppvideodec name=vd_{self.id} format=NV16 width={W} height={H} ! "
-                       f"queue max-size-buffers=10 ! videoconvert n-threads=6 ! videoscale ! "
-                       f"{VCAPS_ANY_RATE},pixel-aspect-ratio=1/1")
+                       f"videorate ! video/x-raw,framerate=25/1 ! queue max-size-buffers=10 ! "
+                       f"videoconvert n-threads=6 ! videoscale ! "
+                       f"{VCAPS},pixel-aspect-ratio=1/1")
             # sync=true, each frame on its own time: with sync=false they left
             # as the decoder finished them, in bursts, and moving pictures
             # juddered and ran slow on GB3JT (12 Dec 2026). max-lateness=-1
             # and qos=false: a late frame is shown, not dropped.
             # async=false: a sink added to a running pipeline otherwise waits
             # to preroll and nothing flows (a Lynx Deck's stream, bench).
-            # Into the frame synchroniser as each is decoded (sync=false):
-            # the bus, not the stream's timestamps, sets when each is shown.
-            desc = (f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! appsink name=vs_{self.id} sync=false "
-                    f"async=false emit-signals=true max-buffers=16 drop=false qos=false "
-                    f"enable-last-sample=false")
+            desc = (f"{Q} ! {VIDEO_BRANCH[kind]} ! {dec} ! intervideosink channel={self.id} "
+                    f"sync=true async=false max-lateness=-1 qos=false")
             self.video = {"video/x-h265": "H.265", "video/x-h264": "H.264"}.get(kind, "MPEG-2")
         elif kind.startswith("audio/") and (
                 (f"audio/mpeg{st.get_value('mpegversion') or 1}" if kind == "audio/mpeg" else kind)
@@ -1405,7 +1178,7 @@ class SrtInput:
             # In 5.1 a stereo source goes to the fronts only; AC-3 keeps its six.
             up = "audioconvert ! " if "ac3" in key else UP2
             desc = (f"{Q} ! {AUDIO_BRANCH[key]} ! {up}audioresample ! {ACAPS} ! "
-                    + ASINK.format(ch=self.id).replace("sync=true", "sync=false async=false"))
+                    + ASINK.format(ch=self.id).replace("sync=true", "sync=true async=false"))
             self.audio = {"audio/mpeg4": "AAC", "audio/mpeg2": "AAC", "audio/mpeg1": "MPEG",
                           "audio/x-ac3": "AC-3", "audio/x-eac3": "E-AC-3"}[key]
         else:
@@ -1427,11 +1200,25 @@ class SrtInput:
         self.pipe.add(branch)
         sink = branch.get_by_name(f"ab_{self.id}")
         if sink is not None:
-            sink.connect("new-sample", self.on_sound)
-        vs = branch.get_by_name(f"vs_{self.id}")
-        if vs is not None:
-            vs.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
-            vs.connect("new-sample", self.on_picture)
+            sink.connect("new-sample", on_audio, (self.pipe, self.id))
+            afeed = sink.get_static_pad("sink").get_peer()
+            if afeed is not None:
+                self.afeed = afeed
+                afeed.add_probe(Gst.PadProbeType.BUFFER, self.on_sound_time)
+                if self.voff is not None:
+                    afeed.set_offset(self.voff)
+        else:
+            it = branch.iterate_recurse()
+            while True:
+                ok, el = it.next()
+                if ok != Gst.IteratorResult.OK:
+                    break
+                if el.get_factory() and el.get_factory().get_name() == "intervideosink":
+                    spad = el.get_static_pad("sink")
+                    spad.add_probe(Gst.PadProbeType.BUFFER, self.on_frame)
+                    feed = spad.get_peer()
+                    if feed is not None:
+                        feed.add_probe(Gst.PadProbeType.BUFFER, self.on_time, {"at": None})
         vd = branch.get_by_name(f"vd_{self.id}")
         if vd is not None:
             parse = vd.get_static_pad("sink").get_peer()
@@ -1443,177 +1230,100 @@ class SrtInput:
         log(f"{self.id} ({self.cfg['name']}): {self.video or '-'} / {self.audio or '-'}")
         GLib.idle_add(self.report)
 
-    # ----- the frame synchroniser ------------------------------------------------
-    def on_picture(self, sink):
-        try:
-            return self._on_picture(sink)
-        except Exception as e:                # never stop the input silently
-            log(f"{self.id}: picture into the bus: {e!r}")
-            return Gst.FlowReturn.OK
+    def on_time(self, pad, info, st):
+        """The pictures' timing, set from the first one decoded (so the
+        first shown, whatever the decode order) and set again whenever it
+        drifts 2 s off: a new clip from a Lynx Deck starts its clock near
+        zero again (every frame then due seconds ago, shown as it came, a
+        stutter: GB3JT, 13 Dec 2026), and one joined part way in (a seek,
+        a restart) starts it far ahead (every frame not yet due: 19
+        pictures, then nothing, the input restarting every 10 s). Applied
+        as an offset on the pad feeding the sink, from the next frame."""
+        buf = info.get_buffer()
+        clock = self.pipe.get_clock() if self.pipe else None
+        ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
+        if buf.pts == Gst.CLOCK_TIME_NONE or clock is None or ev is None:
+            return Gst.PadProbeReturn.OK
+        rt = ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
+        if rt == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        now = clock.get_time() - self.pipe.get_base_time()
+        off = now - rt                           # the offset that makes this frame due now
+        drift = off - pad.get_offset()
+        mono = time.monotonic()
+        if st["at"] is None or (abs(drift) > 2 * Gst.SECOND and mono - st["at"] > 2):
+            if st["at"] is not None:
+                log(f"{self.id}: picture timing {drift / Gst.SECOND:+.1f} s out: set again")
+            # Half way between the programme's ticks. intervideosrc takes
+            # whichever frame is newest at each tick; a frame due right on a
+            # tick lands before it one time and after it the next (a few ms
+            # of scheduling either way), so frames were shown twice or not
+            # at all: all 250 a second on time, and still a picture that was
+            # not smooth, from a clip change until the next (GB3JT, 13 Dec
+            # 2026; where the timing fell against the ticks was chance).
+            # Up to a frame later than "due now" puts each frame 20 ms clear
+            # of a tick either side.
+            due = self.pipe.get_base_time() + rt + off + self.pipe.get_latency()
+            target = (prog.get_base_time() + FRAME // 2) % FRAME
+            off += (target - due) % FRAME
+            pad.set_offset(off)
+            st["at"] = mono
+            # The sound on the same timing, so the two stay as they were
+            # sent: with the pictures timed from the decoder's first output
+            # and the sound from the stream, sound ran 400 ms ahead (GB3JT,
+            # 13 Dec 2026). Sound that came before this waits for it.
+            self.voff, self.vfeed, self.skew_told = off, pad, False
+            if self.afeed is not None:
+                self.afeed.set_offset(off)
+            # This frame still carries the old timing (an offset applies from
+            # the next buffer). After a clip change or a rejoin that timing
+            # can be far ahead, and the sink held it, waiting: the queues
+            # filled behind it and the input stalled (GB3JT, 13 Dec 2026:
+            # video queue full, frames waiting at the sink). One frame less.
+            if abs(drift) > 100 * Gst.MSECOND:
+                return Gst.PadProbeReturn.DROP
+        return Gst.PadProbeReturn.OK
 
-    def _on_picture(self, sink):
-        sample = sink.emit("pull-sample")
-        if sample is not None:
-            # A copy in ordinary memory: the hardware decoder has only a small
-            # pool of its own buffers, and the synchroniser holds 0.6 s of
-            # pictures; holding the decoder's own would starve it.
-            # The decoder's own picture, no copy. At 4K a copy is 16.6 MB, a
-            # fresh mapping the kernel must clear, page by page: 21 % of the
-            # Orange Pi's CPU in the kernel and the encoder fed 120 pictures in
-            # 10 s, not 250 (14 Dec 2026). Six held is within what the
-            # decoder's pool spares (it fed intervideosink and the encoder's
-            # look-ahead before the bus); a seventh waits for the bus.
-            buf = sample.get_buffer() if not BUS_COPY else mapped_copy(sample.get_buffer())
-            with self.lock:
-                # Only V_HOLD decoded pictures wait: the decoder waits (back-
-                # pressure) while that many are ready, and the jitter is taken
-                # up by the compressed queue ahead of it, a few megabytes. Held
-                # decoded, 0.6 s of 4K NV16 (16.6 MB a picture) took the
-                # Orange Pi's mixer to 1.4 GB (14 Dec 2026).
-                gen = self.gen
-                waited = time.monotonic()
-                while len(self.vfifo) >= V_HOLD and self.gen == gen:
-                    if not self.cond.wait(timeout=0.5) and time.monotonic() - waited > 3:
-                        # 3 s and the bus has taken nothing: pictures far ahead
-                        # of their time (a jump the lock has not seen yet).
-                        # Drop the oldest and lock on afresh.
-                        self.vfifo.popleft()
-                        self.bus["drops"] += 1
-                        self.shift = None
-                        break
-                if self.gen != gen:
-                    return Gst.FlowReturn.OK
-                self.vfifo.append(buf)
-        return Gst.FlowReturn.OK
-
-    def on_sound(self, sink):
-        try:
-            return self._on_sound(sink)
-        except Exception as e:
-            log(f"{self.id}: sound into the bus: {e!r}")
-            return Gst.FlowReturn.OK
-
-    def _on_sound(self, sink):
-        sample = sink.emit("pull-sample")
-        a_seen[self.id] = time.monotonic()
-        if sample is None:
-            return Gst.FlowReturn.OK
-        buf = sample.get_buffer()
-        ok, m = buf.map(Gst.MapFlags.READ)
-        if not ok:
-            return Gst.FlowReturn.OK
-        data = bytes(m.data)
-        buf.unmap(m)
-        with self.lock:
-            # Runs of sound, each continuous in the input's time. A new clip
-            # (its clock starts again) begins a new run; the old one stays
-            # until the bus has played past it, so the end of a clip is
-            # heard before the new one locks in.
-            last = self.aruns[-1] if self.aruns else None
-            end = (last[0] + len(last[1]) // BUS_BYTES * Gst.SECOND // 48000) if last else None
-            pts = buf.pts if buf.pts != Gst.CLOCK_TIME_NONE else end
-            if pts is None:
-                return Gst.FlowReturn.OK
-            if end is not None and abs(pts - end) <= 20 * Gst.MSECOND:
-                last[1].extend(data)
-            else:
-                self.aruns.append([pts, bytearray(data)])
-                del self.aruns[:-4]
-            run = self.aruns[-1]
-            limit = 4 * 48000 * BUS_BYTES                       # 4 s a run at most
-            if len(run[1]) > limit:
-                cut = (len(run[1]) - limit) // BUS_BYTES * BUS_BYTES
-                del run[1][:cut]
-                run[0] += cut // BUS_BYTES * Gst.SECOND // 48000
-        return Gst.FlowReturn.OK
-
-    def _sound_at(self, at):
-        """BUS_SAMPLES of sound from the input's time 'at' (the run that
-        holds it), silence where there is none."""
-        want = BUS_SAMPLES * BUS_BYTES
-        out = bytearray()
-        for run in self.aruns:
-            first = (at - run[0]) * 48000 // Gst.SECOND
-            n = len(run[1]) // BUS_BYTES
-            if first + BUS_SAMPLES <= 0 or first >= n:
-                continue
-            if first < 0:
-                out += bytes(-first * BUS_BYTES)
-                first = 0
-            out += run[1][first * BUS_BYTES:first * BUS_BYTES + want - len(out)]
-            break
-        out += bytes(want - len(out))
-        # runs the bus has played past go; within a run, what is behind
-        keep = []
-        for run in self.aruns:
-            n = len(run[1]) // BUS_BYTES
-            past = (at - run[0]) * 48000 // Gst.SECOND - 48000 // 5     # keep 0.2 s behind
-            if past >= n and run is not self.aruns[-1]:
-                continue
-            if past > 0:
-                cut = min(past, n) * BUS_BYTES
-                del run[1][:cut]
-                run[0] += cut // BUS_BYTES * Gst.SECOND // 48000
-            keep.append(run)
-        self.aruns = keep
-        return bytes(out)
-
-    def tick(self, t):
-        """One bus tick: one picture and 40 ms of sound onto the bus."""
-        vsrc, asrc = vsrcs.get(self.id), asrcs.get(self.id)
-        if vsrc is None:
-            return
-        with self.lock:
-            self.bus["ticks"] += 1
-            q = self.vfifo
-            while q and q[0].pts == Gst.CLOCK_TIME_NONE:
-                q.popleft()
-            if q and (self.shift is None or abs(q[0].pts - (t + self.shift)) > 2 * Gst.SECOND):
-                # lock (or lock again) the input's times to the bus's
-                self.shift = q[0].pts - t - BUS_DELAY
-                self.extra = 0
-                self.relocks += 1
-            fresh = None
-            if self.shift is not None:
-                due = t + self.shift + FRAME // 2
-                ready = []
-                while q and q[0].pts <= due:
-                    ready.append(q.popleft())
-                if len(ready) > 1 and self.extra < BUS_EXTRA_MAX:
-                    # Pictures that came late (a feed that arrives in clumps,
-                    # GB3OO's on GB3JT: gaps up to 650 ms against 600 allowed,
-                    # 13 Dec 2026): rather than drop the extra and slip again
-                    # at the next clump, this input runs that much later from
-                    # now on, up to BUS_EXTRA_MAX, as a frame synchroniser
-                    # widens its window for a jittery feed.
-                    more = (len(ready) - 1) * FRAME
-                    self.shift -= more
-                    self.extra += more
-                    self.bus["widened"] += 1
-                    for f in reversed(ready[1:]):
-                        q.appendleft(f)
-                    ready = ready[:1]
-                for f in ready[:-1]:
-                    self.bus["drops"] += 1
-                fresh = ready[-1] if ready else None
-            if fresh is not None:
-                self.last = fresh
-                self.cond.notify_all()                    # room for the decoder
-            elif self.last is not None:
-                self.bus["repeats"] += 1
-            pic = self.last if self.last is not None else BLACK
-            sound = (self._sound_at(t + self.shift) if self.shift is not None
-                     else bytes(BUS_SAMPLES * BUS_BYTES))
-        stamp_t = bus_stamp(t)
-        if vsrc.get_property("current-level-buffers") >= 10:
-            self.bus["full"] += 1                         # the programme is not taking them: one is lost
-        out = pic.copy()
-        out.pts, out.dts, out.duration = stamp_t, Gst.CLOCK_TIME_NONE, FRAME
-        vsrc.emit("push-buffer", out)
-        if asrc is not None:
-            ab = Gst.Buffer.new_wrapped(sound)
-            ab.pts, ab.duration = stamp_t + BUS_AV, FRAME
-            asrc.emit("push-buffer", ab)
+    def on_sound_time(self, pad, info):
+        """The sound's timing. Once the pictures have set the programme's
+        timing (on_time), the sound takes the same offset. Before that, a
+        sound buffer whose timing is more than a second away from now (the
+        old clip's, after a clip change or a rejoin) is retimed to now and
+        dropped: held, it filled the queues and stalled the whole input,
+        pictures included (GB3JT, 13 Dec 2026: no sound for 6.7 s, video
+        queue full). And once a clip, a few seconds in, the lip-sync check:
+        where this sound is due against its pictures."""
+        buf = info.get_buffer()
+        clock = self.pipe.get_clock() if self.pipe else None
+        ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
+        if buf.pts == Gst.CLOCK_TIME_NONE or clock is None or ev is None:
+            return Gst.PadProbeReturn.OK
+        rt = ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
+        if rt == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        now = clock.get_time() - self.pipe.get_base_time()
+        want = self.voff if self.voff is not None else now - rt
+        if abs(rt + pad.get_offset() - (rt + want)) > Gst.SECOND or (
+                self.voff is None and abs(rt + pad.get_offset() - now) > Gst.SECOND):
+            pad.set_offset(want)
+            return Gst.PadProbeReturn.DROP
+        if self.voff is not None and pad.get_offset() != self.voff:
+            pad.set_offset(self.voff)
+        if self.skew_told or self.vfeed is None or time.monotonic() - self.new_video < 3:
+            return Gst.PadProbeReturn.OK
+        a_ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
+        v_ev = self.vfeed.get_sticky_event(Gst.EventType.SEGMENT, 0)
+        if buf.pts == Gst.CLOCK_TIME_NONE or a_ev is None or v_ev is None:
+            return Gst.PadProbeReturn.OK
+        a = a_ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
+        v = v_ev.parse_segment().to_running_time(Gst.Format.TIME, buf.pts)
+        if a == Gst.CLOCK_TIME_NONE or v == Gst.CLOCK_TIME_NONE:
+            return Gst.PadProbeReturn.OK
+        ahead = (v + self.vfeed.get_offset()) - (a + pad.get_offset())
+        log(f"{self.id}: sound due {ahead / Gst.MSECOND:+.0f} ms against its pictures "
+            "(+ is sound ahead)")
+        self.skew_told = True
+        return Gst.PadProbeReturn.OK
 
     def on_vcaps(self, pad, info, vd):
         """The parser has read the stream's headers, before the decoder
@@ -1704,9 +1414,30 @@ class SrtInput:
             b = self.first.setdefault(int(age), [0, 0])
             b[0] += 1
         elif self.first:
-            log(f"{self.id}: new clip, frames each second: "
-                + "  ".join(str(n) for _, (n, _l) in sorted(self.first.items())))
+            log(f"{self.id}: new clip, frames each second (late): "
+                + "  ".join(f"{n} ({l})" for _, (n, l) in sorted(self.first.items())))
             self.first = {}
+        # Late: the frame reached the sink after its time to be shown (so it
+        # goes out late and the picture stutters); arriving in bursts but on
+        # time is harmless, the sink evens it out.
+        try:
+            el = pad.get_parent_element()
+            clock = el.get_clock()
+            ev = pad.get_sticky_event(Gst.EventType.SEGMENT, 0)
+            pts = info.get_buffer().pts
+            if clock and ev and pts != Gst.CLOCK_TIME_NONE:
+                seg = ev.parse_segment()
+                due = seg.to_running_time(Gst.Format.TIME, pts) + self.pipe.get_latency()
+                late = clock.get_time() - el.get_base_time() - due
+                sm = smooth[self.id]
+                if late > 0:
+                    sm["late"] = sm.get("late", 0) + 1
+                    age = time.monotonic() - self.new_video
+                    if self.new_video and age < 6:
+                        self.first.setdefault(int(age), [0, 0])[1] += 1
+                sm["most_late"] = max(sm.get("most_late", 0), late)
+        except Exception:
+            pass
         return Gst.PadProbeReturn.OK
 
     def restart(self, why):
@@ -1787,9 +1518,6 @@ class SrtInput:
 
 
 srt_inputs = {x["id"]: SrtInput(x) for x in SRT_INPUTS}
-prog.get_by_name("src_cam").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, on_cam)
-threading.Thread(target=bus_clock, daemon=True).start()
-threading.Thread(target=mem_guard, daemon=True).start()
 
 
 def supervise_srt():
