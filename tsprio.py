@@ -384,6 +384,13 @@ def hold_to_real_time():
     # every figure here said nothing was late (14 Dec 2026).
 
 
+def behind():
+    """How far the stream clock is behind real time, s (0 before it starts)."""
+    if wall["t"] is None:
+        return 0.0
+    return (time.monotonic() - wall["t"]) - (T - wall["T"]) / HZ / PACE
+
+
 def emit(p):
     global T
     hold_to_real_time()
@@ -502,6 +509,15 @@ try:
             continue
         # Nothing to send: wait for input rather than run the clock ahead
         # of the source. A short wait, then nulls, so the stream never stops.
+        # But never while the clock is behind real time: the source cannot
+        # be behind it then, and each wait cost the stream up to 0.2 s for
+        # one packet - with Hybrid keeping the picture's queue near empty,
+        # a 3.87 Mb/s stream sent 24,000 slots in 10 s for 25,700 (Orange
+        # Pi, 14 Dec 2026).
+        if behind() > 0.002:
+            emit(NULL)
+            stats["null"] += 1
+            continue
         if not read(0.2):
             if eof and not audio.q and not tables:
                 break
