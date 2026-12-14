@@ -1175,8 +1175,12 @@ class SrtInput:
                 in AUDIO_BRANCH):
             self._drop_branch("audio")
             key = f"audio/mpeg{st.get_value('mpegversion') or 1}" if kind == "audio/mpeg" else kind
-            # In 5.1 a stereo source goes to the fronts only; AC-3 keeps its six.
-            up = "audioconvert ! " if "ac3" in key else UP2
+            # In 5.1 a stereo source goes to the fronts only and 5.1 keeps its
+            # six, decided by the channels actually decoded, and again at each
+            # change within the stream: a Lynx Deck now sends all sound as
+            # AC-3, stereo clips as 2.0 and 5.1 as 5.1 (GB3JT, 14 Dec 2026),
+            # so the codec no longer says which it is.
+            up = f"audioconvert name=up_{self.id} ! " if a.audio_format == "5.1" else "audioconvert ! "
             desc = (f"{Q} ! {AUDIO_BRANCH[key]} ! {up}audioresample ! {ACAPS} ! "
                     + ASINK.format(ch=self.id).replace("sync=true", "sync=true async=false"))
             self.audio = {"audio/mpeg4": "AAC", "audio/mpeg2": "AAC", "audio/mpeg1": "MPEG",
@@ -1224,6 +1228,10 @@ class SrtInput:
             parse = vd.get_static_pad("sink").get_peer()
             if parse is not None:
                 parse.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.on_vcaps, vd)
+        upmix = branch.get_by_name(f"up_{self.id}")
+        if upmix is not None:
+            upmix.get_static_pad("sink").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM,
+                                                   self.on_sound_caps, upmix)
         branch.sync_state_with_parent()
         pad.link(branch.get_static_pad("sink"))
         self.branches["video" if kind.startswith("video/") else "audio"] = (pad, branch)
@@ -1370,6 +1378,27 @@ class SrtInput:
                 self.pipe.remove(el)
             return False
         GLib.idle_add(drop)
+
+    def on_sound_caps(self, pad, info, upmix):
+        """5.1 bus: mono or stereo onto front left and right only (the
+        matrix's rows FL FR FC LFE SL SR, its columns the input's channels);
+        more channels as they are. Set before the new caps reach the
+        converter, so it is built with the right matrix each time."""
+        ev = info.get_event()
+        if ev.type == Gst.EventType.CAPS:
+            ch = ev.parse_caps().get_structure(0).get_value("channels") or 2
+            if ch <= 2:
+                rows = ([[1], [1]] if ch == 1 else [[1, 0], [0, 1]]) + [[0] * ch] * 4
+                m = "<" + ",".join("<" + ",".join(f"(float){v}.0" for v in r) + ">"
+                                   for r in rows) + ">"
+            else:
+                m = "<>"
+            Gst.util_set_object_arg(upmix, "mix-matrix", m)
+            if ch != getattr(self, "sound_ch", None):
+                self.sound_ch = ch
+                log(f"{self.id}: sound {ch} channel(s): "
+                    + ("front left and right only" if ch <= 2 else "kept as it is"))
+        return Gst.PadProbeReturn.OK
 
     def on_pad_gone(self, demux, pad):
         """The caller changed its programme (a new PMT: a Lynx Deck's next
