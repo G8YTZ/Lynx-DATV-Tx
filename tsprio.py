@@ -344,6 +344,12 @@ def pcr_packet(t):
 
 
 wall = {"t": None, "T": None}
+# The cap on the stream clock: real time, or (ATSC 3.0, DVB-S2 from the
+# board, where the DAC's pull is the pace) a little faster, to refill the
+# buffers in front of it. Anything under 1% over is real time: --pace 1.002
+# was a cap against tsp regulate's bursts, and is now exact.
+PACE = a.pace if a.pace > 1.01 else 1.0
+LAG_FORGIVE = 0.3     # s behind before the lag is written off, not made good
 
 
 def hold_to_real_time():
@@ -361,15 +367,21 @@ def hold_to_real_time():
         wall["t"], wall["T"] = time.monotonic(), T
         return
     now = time.monotonic()
-    ahead = (T - wall["T"]) / HZ / a.pace - (now - wall["t"])
-    if ahead <= 0:
-        # At or behind real time: move the reference here, so the
-        # allowance never builds up. Measured from key-up, 0.6% grew to
-        # seconds of credit over a long run, which one burst could spend.
+    ahead = (T - wall["T"]) / HZ / PACE - (now - wall["t"])
+    if ahead < -LAG_FORGIVE:
+        # Well behind (a stall upstream or here): start again from now
+        # rather than race to make it good. Measured from key-up, 0.6% grew
+        # to seconds of credit over a long run, which one burst could spend.
         wall["t"], wall["T"] = now, T
     elif ahead > 0.02:
         flush()
         time.sleep(ahead)
+    # A little behind - a sleep that overslept on a busy board - is kept
+    # and made good by not sleeping until the clock is back on time. It
+    # used to be forgiven at once, every time: on an Orange Pi encoding 4K
+    # the stream ran 11% slow (31,000 slots in 10 s for 34,800), its clock
+    # with it, and receivers ran dry and paused every few seconds while
+    # every figure here said nothing was late (14 Dec 2026).
 
 
 def emit(p):
