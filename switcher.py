@@ -1371,6 +1371,22 @@ class SrtInput:
         off = now - rt                           # the offset that makes this frame due now
         drift = off - pad.get_offset()
         mono = time.monotonic()
+        # Pictures that fall behind and stay behind (sound 1.8 s ahead after
+        # a while on the Rock, in sync again after the Deck reconnected, 14
+        # Dec 2026). Not yet known why they fall behind, so: caught in the
+        # act, once per episode - when it began, how late, the clip's
+        # format and the path its pictures take, and where the data waits.
+        if drift > 250 * Gst.MSECOND:
+            st.setdefault("late", mono)
+            if mono - st["late"] > 3 and not st.get("told"):
+                st["told"] = True
+                log(f"{self.id}: pictures {drift / Gst.SECOND:+.2f} s late for 3 s "
+                    f"({self.video}, {self.since and int(mono - self.new_video)} s into the clip); "
+                    f"{self.where()}")
+        elif "late" in st:
+            log(f"{self.id}: pictures back on time after {mono - st['late']:.1f} s")
+            st.pop("late", None)
+            st.pop("told", None)
         if st["at"] is None or (abs(drift) > 2 * Gst.SECOND and mono - st["at"] > 2):
             if st["at"] is not None:
                 log(f"{self.id}: picture timing {drift / Gst.SECOND:+.1f} s out: set again")
