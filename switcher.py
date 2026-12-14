@@ -1404,9 +1404,24 @@ class SrtInput:
         off = now - rt                           # the offset that makes this frame due now
         drift = off - pad.get_offset()
         mono = time.monotonic()
-        if st["at"] is None or (abs(drift) > 2 * Gst.SECOND and mono - st["at"] > 2):
+        # Pictures that fall behind and stay behind: the decoder (or the
+        # CPU's conversion of a 10-bit 4K clip) loses ground once and only
+        # just keeps pace after, so every picture is shown late by the same
+        # amount for good, while the sound plays on time. Under 2 s that was
+        # never put right: sound 1.8 s ahead of the pictures after a while
+        # on the Rock, in sync again after the Deck reconnected (14 Dec
+        # 2026). Over a quarter of a second late for 3 s: timed again, the
+        # sound with them (it waits; no picture is lost).
+        if drift > 250 * Gst.MSECOND:
+            st.setdefault("late", mono)
+        else:
+            st.pop("late", None)
+        behind = "late" in st and mono - st["late"] > 3
+        if st["at"] is None or behind or (abs(drift) > 2 * Gst.SECOND and mono - st["at"] > 2):
             if st["at"] is not None:
-                log(f"{self.id}: picture timing {drift / Gst.SECOND:+.1f} s out: set again")
+                log(f"{self.id}: picture timing {drift / Gst.SECOND:+.2f} s out"
+                    + (" (pictures late for 3 s)" if behind else "") + ": set again")
+            st.pop("late", None)
             # Half way between the programme's ticks. intervideosrc takes
             # whichever frame is newest at each tick; a frame due right on a
             # tick lands before it one time and after it the next (a few ms
