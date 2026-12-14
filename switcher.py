@@ -759,7 +759,7 @@ if a.rc in ("buffer", "hybrid"):
     # if they average over SCAN_LIMIT the look-ahead stops opening pictures
     # and hybrid reacts from the encoder's output (its existing fallback).
     # A board whose kernel makes it cheap (the Rock, perhaps) keeps it.
-    SCAN_LIMIT = 0.012
+    SCAN_LIMIT = 0.020          # the Rock 13 ms at 4K: fine; the Orange Pi 27: not (14 Dec 2026)
 
     def score(pad, info):
         """As each frame enters the delay line: how hard will it be?"""
