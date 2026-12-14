@@ -723,6 +723,19 @@ prog.get_by_name("vstamp").get_static_pad("src").add_probe(Gst.PadProbeType.BUFF
 rc = None
 rcs = {"n": 0, "fifo": deque(), "qp": None, "force_key": False, "last_log": time.time(),
        "skips": 0, "qps": [], "peak": 0.0, "ahead": deque(), "prev": None, "look_ok": 0}
+# A board where the look-ahead has once cost the encoder pictures at this
+# size is not tried again at every restart: each trial passed (12.7 ms on an
+# Orange Pi at 4K) and then lost 20-25 pictures in 250 for the 20 s until
+# the check below caught it - a pause on air at every key-up (14 Dec 2026).
+# Remembered for a week, then tried again (a faster kernel, a lighter load).
+LOOK_OFF_MARK = Path(__file__).resolve().parent / "run" / f"look-ahead-off-{W}x{H}"
+try:
+    if time.time() - LOOK_OFF_MARK.stat().st_mtime < 7 * 86400:
+        rcs["look_ok"] = -1
+        log(f"rc: look-ahead off: it cost pictures here at {W}x{H} before "
+            f"({LOOK_OFF_MARK.name}; delete it to try again); reacting only")
+except OSError:
+    pass
 # Hybrid: the encoder stays in CBR - its own rate control and adaptive
 # quantisation, so smoke and backgrounds keep their detail - and the
 # controller sets only its QP FLOOR. In easy passages the floor sits at 34,
@@ -1110,6 +1123,11 @@ def report_smooth():
                 rcs["look_ok"] = -1
                 log(f"rc: look-ahead off: the encoder got {g['n']} of {best_in} pictures "
                     f"twice running; reacting only")
+                try:
+                    LOOK_OFF_MARK.parent.mkdir(parents=True, exist_ok=True)
+                    LOOK_OFF_MARK.touch()
+                except OSError:
+                    pass
         else:
             rcs["short"] = 0
     for s in smooth.values():
