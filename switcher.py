@@ -460,9 +460,9 @@ def sound_layout():
     ch = source_ch.get(state["on"], 2) if state["on"] else 6
     want = "sink_1" if ch <= 2 else "sink_0"
     pad = asel.get_static_pad(want)
+    state["sound"] = "AC-3 2.0" if want == "sink_1" else "AC-3 5.1"   # in /status from the start
     if asel.get_property("active-pad") != pad:
         asel.set_property("active-pad", pad)
-        state["sound"] = "AC-3 2.0" if want == "sink_1" else "AC-3 5.1"
         log(f"sound out: {state['sound']} ({state['on']}, {ch} channels)")
     return False
 asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in CHANNELS}
