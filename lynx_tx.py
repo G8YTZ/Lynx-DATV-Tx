@@ -2341,7 +2341,10 @@ def build_pipeline(dry: bool = False) -> str:
         # underran the DAC (stutter, lost packets at 4K, 16 Oct 2026). 5%
         # refills them in about 2 s; the DAC's pull and the buffers' size
         # still stop it running more than a fraction of a second ahead.
-        pace = " --pace 1.05" if iq else ""
+        # Dry (stream out only, no SDR): nothing pulls, tsp regulate (rate
+        # x 1.006) set the pace, and the stream ran 0.6% fast: pictures fell
+        # later and later (Orange Pi, 14 Dec 2026). Real time, exactly.
+        pace = " --pace 1.05" if iq and not dry else ""
         # Time of day on PID 0x14 (TDT, TOT): see tsprio.py and the EPG and
         # Time card. An empty --tz sends none.
         epg = config.get("epg") or {}

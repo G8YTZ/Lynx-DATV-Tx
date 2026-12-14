@@ -390,7 +390,7 @@ def behind():
     """How far the stream clock is behind real time, s (0 before it starts)."""
     if wall["t"] is None:
         return 0.0
-    return (time.monotonic() - wall["t"]) - (T - wall["T"]) / HZ / PACE
+    return (time.monotonic() - wall["t"]) - (T - wall["T"]) / HZ
 
 
 def emit(p):
