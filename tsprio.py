@@ -107,6 +107,7 @@ class Elementary:
         self.prev = None
         self.unwrapped = None
         self.use_dts = use_dts
+        self.last_ts = None                     # newest time stamp seen
 
     def add(self, p, start, payload_at):
         if start and payload_at + 14 <= 188:
@@ -128,6 +129,7 @@ class Elementary:
                         self.unwrapped += d
                     self.prev = raw
                     self.due = float(self.unwrapped)
+                    self.last_ts = self.due
         if self.due is not None:
             self.q.append((self.due, p))
 
@@ -401,6 +403,9 @@ def emit(p):
         flush()
 
 
+rep = {"t": None}
+
+
 def report():
     global last_report
     now = time.monotonic()
@@ -409,13 +414,23 @@ def report():
     last_report = now
     s = stats
     tot = max(1, s["slots"])
+    # How fast the source's own clock runs against real time, and the
+    # stream clock against both: a source that makes 9.5 s of picture in
+    # 10 s ends up late however exactly the stream keeps time.
+    pace_txt = ""
+    if video.last_ts is not None and T is not None:
+        if rep.get("t") is not None:
+            dt = now - rep["t"]
+            pace_txt = (f"  |  in {dt:.1f} s: source {(video.last_ts - rep['src']) / HZ:.2f} s"
+                        f", stream clock {(T - rep['T']) / HZ:.2f} s")
+        rep.update(t=now, src=video.last_ts, T=T)
     log(f"10 s: slots {s['slots']}, sound {s['audio']}, picture {s['video']}, tables {s['tables']}, "
         + (f"teletext {s['teletext']}, " if ttx else "")
         + f"null {100 * s['null'] / tot:.0f}%  |  sound late {s['audio_late']}, "
         f"picture late {s['video_late']} (worst {s['worst_video'] / HZ:.2f} s)"
         + (f", sound worst {s['worst_audio'] / HZ:.2f} s" if s["audio_late"] else "")
         + f"  |  longest input gap {s['input_gap'] * 1000:.0f} ms"
-        + (f", resyncs {s['resync']}" if s["resync"] else ""))
+        + (f", resyncs {s['resync']}" if s["resync"] else "") + pace_txt)
     for k in s:
         s[k] = 0.0 if k in ("worst_video", "worst_audio", "input_gap") else 0
 
