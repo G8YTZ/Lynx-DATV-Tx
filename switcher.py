@@ -177,11 +177,16 @@ if a.audio_format == "5.1":
     _f2 = ",".join("<" + ",".join(_o if r == c else _z for c in range(6)) + ">" for r in range(2))
     AOUT = ("tee name=atee "
             f"atee. ! queue ! audioconvert ! avenc_ac3 bitrate={a.audio_bitrate} ! ac3parse ! "
-            "queue ! asel.sink_0 "
+            "queue leaky=downstream max-size-time=1000000000 ! asel.sink_0 "
             f'atee. ! queue ! audioconvert mix-matrix="<{_f2}>" ! '
             "audio/x-raw,channels=2,channel-mask=(bitmask)0x3 ! audioconvert ! "
-            f"avenc_ac3 bitrate={a.audio_bitrate_stereo} ! ac3parse ! queue ! asel.sink_1 "
-            f"input-selector name=asel ! {{Q}} ! mux. ")
+            f"avenc_ac3 bitrate={a.audio_bitrate_stereo} ! ac3parse ! "
+            "queue leaky=downstream max-size-time=1000000000 ! asel.sink_1 "
+            # sync-streams false: the unused encoder's frames are dropped at
+            # once, never held to keep step: held, its queue filled, the tee
+            # feeding both encoders blocked and the muxer stalled for sound
+            # (suspected, Orange Pi, 14 Dec 2026)
+            f"input-selector name=asel sync-streams=false ! {{Q}} ! mux. ")
 else:
     ACAPS = "audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2"
     AENC = f"avenc_aac bitrate={a.audio_bitrate} ! aacparse"
@@ -415,7 +420,11 @@ ASRC = ('appsrc name=asrc_{ch} is-live=true format=time do-timestamp=false block
 A_LEAD = FRAME + FRAME // 2
 
 LOOK = a.look if a.rc in ("buffer", "hybrid") else 0.0
-LOOK_Q = (f"queue max-size-time=0 max-size-bytes=0 max-size-buffers=0 "
+# A ceiling (LOOK + 1.5 s): unbounded, a stall after it (the muxer waiting
+# for sound) heaped up 4K pictures until the kernel killed Lynx-Tx for
+# memory, every 30 s (2.1 GB peak, Orange Pi, 14 Dec 2026). Full, it holds
+# the source back instead.
+LOOK_Q = (f"queue max-size-time={int((LOOK + 1.5) * 1e9)} max-size-bytes=0 max-size-buffers=0 "
           f"min-threshold-time={int(LOOK * 1e9)} ! ") if LOOK > 0 else ""
 prog = Gst.parse_launch(
     f"input-selector name=vsel ! gdkpixbufoverlay name=chatov location={CHAT_BLANK} ! "
