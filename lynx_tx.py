@@ -1897,6 +1897,22 @@ def stop_mixer():
         subprocess.run(["pkill", "-f", "switcher.py"], capture_output=True)
 
 
+def apply_encoder_change():
+    """An encoder setting changed. On air: restart, as always. Off air the
+    mixer still runs (it runs all the time), and kept what it was built with
+    until the next key-up: a programme size set to 1080 left it at 2160, and
+    4K buffers on an Orange Pi with no HDMI signal (Auto picks 2160 then)
+    took it past its memory limit (14 Dec 2026). Now it is rebuilt at once."""
+    if tx_running():
+        start_tx()
+    elif mixer_running():
+        def rebuild():
+            with mixer_lock:
+                mixer_plan.clear()
+            ensure_mixer()
+        threading.Thread(target=rebuild, daemon=True).start()
+
+
 def ensure_mixer() -> bool:
     """Start the mixer, or rebuild it if what it is built with has changed.
     True if it was (re)started - give it a moment before relying on it."""
@@ -3571,8 +3587,7 @@ def api_encoder(req: EncoderUpdate):
     if e["audio_format"] == "stereo" and e["audio_bitrate"] > 192000:
         e["audio_bitrate"] = 192000
     save_config(config)
-    if tx_running():
-        start_tx()
+    apply_encoder_change()
     return {"success": True, "config": config["encoder"]}
 
 
@@ -3584,8 +3599,7 @@ def api_tweaks(req: TweaksUpdate):
     config["encoder"].pop("video_share", None)          # long unused
     config["encoder"].update(t)
     save_config(config)
-    if tx_running():
-        start_tx()
+    apply_encoder_change()
     return {"success": True, "config": config["encoder"]}
 
 
@@ -3593,8 +3607,7 @@ def api_tweaks(req: TweaksUpdate):
 def api_tweaks_reset():
     config["encoder"].update(TESTED_TWEAKS)
     save_config(config)
-    if tx_running():
-        start_tx()
+    apply_encoder_change()
     return {"success": True, "config": config["encoder"]}
 
 
