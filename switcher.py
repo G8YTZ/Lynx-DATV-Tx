@@ -751,33 +751,44 @@ if a.rc in ("buffer", "hybrid"):
             rcs["n_qp"] = rcs.get("n_qp", 0) + 1
             rcs["qp"] = q
 
+    # The scan runs in a worker thread of its own, not on the picture's path:
+    # opening a 4K hardware buffer for the CPU costs ~27 ms (the driver
+    # flushes it from cache), so on the path a seventh of the pictures never
+    # reached the encoder (Orange Pi, 14 Dec 2026). The picture goes straight
+    # on; the look-ahead holds it LOOK s before the encoder, time enough to
+    # score it. Behind, a picture is left unscored (the controller then
+    # reacts for that frame) rather than anything waiting.
+    import queue as _queue
+    scan_q = _queue.Queue(maxsize=max(4, HORIZON))
+
     def score(pad, info):
-        """As each frame enters the delay line: how hard will it be?"""
-        t0 = time.perf_counter()
+        """As each frame enters the delay line: hand it to the scanner."""
+        buf = info.get_buffer()
         try:
-            return _score(pad, info)
-        finally:
-            # how long the picture's own path waits on this (4K: 14 Dec 2026)
+            scan_q.put_nowait(buf.copy())        # shallow: shares the picture
+        except _queue.Full:
+            rcs["scan_skipped"] = rcs.get("scan_skipped", 0) + 1
+        return Gst.PadProbeReturn.OK
+
+    def scanner():
+        while True:
+            buf = scan_q.get()
+            t0 = time.perf_counter()
+            _score(buf)
             dt = time.perf_counter() - t0
             rcs["t_score"] = max(rcs.get("t_score", 0.0), dt)
             rcs["s_score"] = rcs.get("s_score", 0.0) + dt
             rcs["n_score"] = rcs.get("n_score", 0) + 1
 
-    def _score(pad, info):
-        buf = info.get_buffer()
+    def _score(buf):
         try:
             ok, mi = buf.map(Gst.MapFlags.READ)
             if not ok:
-                return Gst.PadProbeReturn.OK
+                return
             try:
                 arr = np.frombuffer(mi.data, dtype=np.uint8)
                 stride = max(W, len(arr) // (H * 2))           # NV16: luma, then chroma
-                # The same samples as ever (every 16th pixel of every 16th
-                # line), but each line read as one run, then thinned in
-                # ordinary memory: read pixel by pixel from the hardware
-                # buffer (uncached), 4K took 27 ms a picture on the video's
-                # own path, and a seventh of the pictures never reached the
-                # encoder (Orange Pi, 14 Dec 2026).
+                # every 16th pixel of every 16th line, each line read as a run
                 rows = np.array(arr[:stride * H].reshape(H, stride)[::16, :W])
                 y = rows[:, ::16].astype(np.int16)
             finally:
@@ -786,25 +797,30 @@ if a.rc in ("buffer", "hybrid"):
             prev = rcs["prev"]
             temporal = float(np.abs(y - prev).mean()) if prev is not None else spatial
             rcs["prev"] = y
-            rcs["ahead"].append((buf.pts, 1.0 + temporal + 0.15 * spatial, 1.0 + spatial))
+            with scan_lock:
+                rcs["ahead"].append((buf.pts, 1.0 + temporal + 0.15 * spatial, 1.0 + spatial))
+                while len(rcs["ahead"]) > HORIZON * 4:
+                    rcs["ahead"].popleft()
             rcs["look_ok"] += 1
         except Exception as e:                                  # never stop the picture
             if rcs["look_ok"] >= 0:
                 log(f"rc: look-ahead scoring failed ({e}) - reacting only")
                 rcs["look_ok"] = -1
-        while len(rcs["ahead"]) > HORIZON * 4:
-            rcs["ahead"].popleft()
-        return Gst.PadProbeReturn.OK
+
+    scan_lock = threading.Lock()
+    threading.Thread(target=scanner, daemon=True).start()
 
     def future_for(pts):
         """The scores for this frame and the ones queued behind it."""
-        ahead = rcs["ahead"]
-        while ahead and ahead[0][0] < pts:
-            ahead.popleft()
-        if not ahead or ahead[0][0] != pts:
-            return None
+        with scan_lock:
+            ahead = rcs["ahead"]
+            while ahead and ahead[0][0] < pts:
+                ahead.popleft()
+            if not ahead or ahead[0][0] != pts:
+                return None
+            got = list(ahead)[:HORIZON]
         out, since = [], rc.since_key
-        for i, (_, aP, aK) in enumerate(list(ahead)[:HORIZON]):
+        for i, (_, aP, aK) in enumerate(got):
             k = (i == 0 and rcs["force_key"]) or (since + 1 + i) % rc.gop == 0
             out.append((aP, aK, k))
         return out
@@ -877,12 +893,13 @@ if a.rc in ("buffer", "hybrid"):
             mode = ("hybrid, " if HYBRID else "") + mode
             log(f"rc ({mode}): {'floor' if HYBRID else 'QP'} mean {sum(q) / len(q):.1f} (range {min(q)}-{max(q)}), "
                 f"buffer peak {rcs['peak']:.2f} of {a.slack} s, skipped {rcs['skips']}, "
-                f"scan {1000 * rcs.get('s_score', 0) / max(1, rcs.get('n_score', 0)):.1f} ms mean "
-                f"{1000 * rcs.get('t_score', 0):.0f} max, floor changes {rcs.get('n_qp', 0)} "
+                f"scan (own thread) {1000 * rcs.get('s_score', 0) / max(1, rcs.get('n_score', 0)):.1f} ms mean "
+                f"{1000 * rcs.get('t_score', 0):.0f} max, unscored {rcs.get('scan_skipped', 0)}, "
+                f"floor changes {rcs.get('n_qp', 0)} "
                 f"({1000 * rcs.get('t_qp', 0):.0f} ms max), "
                 f"frames at 46+ {sum(1 for x in q if x >= 46)}, at the base {sum(1 for x in q if x == rc.qp_min)}")
             rcs.update(last_log=now, skips=0, qps=[], peak=0.0,
-                       t_score=0.0, s_score=0.0, n_score=0, t_qp=0.0, n_qp=0)
+                       t_score=0.0, s_score=0.0, n_score=0, t_qp=0.0, n_qp=0, scan_skipped=0)
         return Gst.PadProbeReturn.OK
 
     prog.get_by_name("vstamp").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, score)
