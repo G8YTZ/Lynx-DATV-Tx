@@ -432,7 +432,7 @@ a_seen = {}                      # input -> when its sound last reached on_audio
 BUS_AV = 0                       # to be set from a measurement on the Rock (the bench cannot say)
 BUS_DELAY = 600 * Gst.MSECOND    # each input runs this far behind the bus: room for its bursts
 BUS_EXTRA_MAX = 900 * Gst.MSECOND  # an input's delay may grow this much beyond BUS_DELAY
-V_MAX = 40                       # pictures held at most: 1.6 s, a hard limit (memory: 165 MB at 1080p)
+V_HOLD = 6                       # decoded pictures waiting at most (4K: 100 MB; 1080p: 25 MB)
 BUS_BYTES = 2 * (6 if "channels=6" in ACAPS else 2)   # S16LE, one sample per channel
 BUS_SAMPLES = 48000 // 25        # sound per tick
 
@@ -1097,21 +1097,32 @@ def rss_mb():
     return 0
 
 
+def mem_guard():
+    """Every second, on its own thread: past MEM_LIMIT_MB every bus
+    synchroniser is emptied. (Checked from the 10 s report on the main
+    loop, it came too late for a mixer growing 60 MB a second: Orange Pi,
+    14 Dec 2026.)"""
+    while True:
+        time.sleep(1)
+        mb = rss_mb()
+        if mb > MEM_LIMIT_MB:
+            log(f"memory: mixer {mb} MB, over {MEM_LIMIT_MB}: emptying the bus's synchronisers")
+            for i in list(srt_inputs.values()):
+                with i.lock:
+                    i.vfifo.clear()
+                    i.aruns = []
+                    i.shift = None
+                    i.cond.notify_all()
+            time.sleep(5)
+
+
 def report_smooth():
     # The memory guard: the first bus ran the Rock out of memory and the
     # whole box stopped answering, SSH too (13 Dec 2026). Never again: past
     # MEM_LIMIT_MB every synchroniser is emptied (each input holds its last
     # picture meanwhile and builds up again), loudly.
-    mb = rss_mb()
     held = sum(len(i.vfifo) for i in srt_inputs.values())
-    log(f"memory: mixer {mb} MB, {held} pictures held in the bus")
-    if mb > MEM_LIMIT_MB:
-        log(f"memory: over {MEM_LIMIT_MB} MB: emptying the bus's synchronisers")
-        for i in srt_inputs.values():
-            with i.lock:
-                i.vfifo.clear()
-                i.aruns = []
-                i.shift = None
+    log(f"memory: mixer {rss_mb()} MB, {held} pictures held in the bus")
     m, g = smooth["med"], smooth["prog"]
     if m["n"] or m["slow"]:
         log(f"smooth: media decoded {m['n']} frames in 10 s, gaps >60 ms {m['slow']} "
@@ -1212,6 +1223,8 @@ class SrtInput:
         self.new_video = 0.0             # when the picture branch was last built
         self.first = {}                  # the new clip's first seconds: [frames, late]
         self.lock = threading.Lock()     # the frame synchroniser, between input and bus
+        self.cond = threading.Condition(self.lock)
+        self.gen = 0                     # bumped at each restart: a waiting decoder lets go
         self.vfifo = deque()
         self.last = None                 # the picture shown last (repeated when none is new)
         self.shift = None                # input time = bus time + shift (locked at the first picture)
@@ -1246,6 +1259,8 @@ class SrtInput:
             self.vfifo.clear()
             self.shift = None
             self.aruns = []
+            self.gen += 1
+            self.cond.notify_all()
         p = Gst.Pipeline.new(self.id)
         src = Gst.ElementFactory.make("srtsrc")
         src.set_property("uri", self.uri())
@@ -1398,16 +1413,25 @@ class SrtInput:
             # pictures; holding the decoder's own would starve it.
             buf = mapped_copy(sample.get_buffer())
             with self.lock:
-                self.vfifo.append(buf)
-                if len(self.vfifo) > V_MAX:
-                    # More than a second waiting: pictures arrive further ahead
-                    # of the bus than its delay (a backlog at a start or a
-                    # clip change). Drop the oldest and lock on afresh from the
-                    # next, so the next shown is the next in the clip.
-                    while len(self.vfifo) > V_MAX - BUS_DELAY // FRAME:
+                # Only V_HOLD decoded pictures wait: the decoder waits (back-
+                # pressure) while that many are ready, and the jitter is taken
+                # up by the compressed queue ahead of it, a few megabytes. Held
+                # decoded, 0.6 s of 4K NV16 (16.6 MB a picture) took the
+                # Orange Pi's mixer to 1.4 GB (14 Dec 2026).
+                gen = self.gen
+                waited = time.monotonic()
+                while len(self.vfifo) >= V_HOLD and self.gen == gen:
+                    if not self.cond.wait(timeout=0.5) and time.monotonic() - waited > 3:
+                        # 3 s and the bus has taken nothing: pictures far ahead
+                        # of their time (a jump the lock has not seen yet).
+                        # Drop the oldest and lock on afresh.
                         self.vfifo.popleft()
                         self.bus["drops"] += 1
-                    self.shift = None
+                        self.shift = None
+                        break
+                if self.gen != gen:
+                    return Gst.FlowReturn.OK
+                self.vfifo.append(buf)
         return Gst.FlowReturn.OK
 
     def on_sound(self, sink):
@@ -1522,6 +1546,7 @@ class SrtInput:
                 fresh = ready[-1] if ready else None
             if fresh is not None:
                 self.last = fresh
+                self.cond.notify_all()                    # room for the decoder
             elif self.last is not None:
                 self.bus["repeats"] += 1
             pic = self.last if self.last is not None else BLACK
@@ -1710,6 +1735,7 @@ class SrtInput:
 srt_inputs = {x["id"]: SrtInput(x) for x in SRT_INPUTS}
 prog.get_by_name("src_cam").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, on_cam)
 threading.Thread(target=bus_clock, daemon=True).start()
+threading.Thread(target=mem_guard, daemon=True).start()
 
 
 def supervise_srt():
