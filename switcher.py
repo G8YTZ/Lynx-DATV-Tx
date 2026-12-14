@@ -477,6 +477,28 @@ def bus_stamp(t):
     return t + bus_lead["v"]
 
 
+def mapped_copy(src):
+    """A picture copied into ordinary memory by mapping it for reading
+    (which makes the decoder's memory up to date for the processor first),
+    with its layout (strides and plane offsets) kept. copy_deep() left
+    short green dashes, blocks of zeros, now and then on GB3JT (14 Dec
+    2026): it uses the decoder's own memory routine."""
+    ok, m = src.map(Gst.MapFlags.READ)
+    if not ok:
+        return src.copy_deep()
+    try:
+        out = Gst.Buffer.new_wrapped(bytes(m.data))
+    finally:
+        src.unmap(m)
+    out.pts, out.dts, out.duration = src.pts, src.dts, src.duration
+    meta = GstVideo.buffer_get_video_meta(src)
+    if meta is not None:
+        GstVideo.buffer_add_video_meta_full(
+            out, meta.flags, meta.format, meta.width, meta.height, meta.n_planes,
+            (list(meta.offset) + [0] * 4)[:4], (list(meta.stride) + [0] * 4)[:4])
+    return out
+
+
 def bus_clock():
     """The bus's own tick, 25 a second on the system clock, in the
     programme's running time; a thread of its own. (Taken from the camera
@@ -1374,7 +1396,7 @@ class SrtInput:
             # A copy in ordinary memory: the hardware decoder has only a small
             # pool of its own buffers, and the synchroniser holds 0.6 s of
             # pictures; holding the decoder's own would starve it.
-            buf = sample.get_buffer().copy_deep()
+            buf = mapped_copy(sample.get_buffer())
             with self.lock:
                 self.vfifo.append(buf)
                 if len(self.vfifo) > V_MAX:
