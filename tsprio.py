@@ -446,6 +446,8 @@ if a.tz:
     else:
         log(f"time: TDT every {a.tdt_every:g} s, no TOT")
 next_tdt = next_tot = 0.0
+late_since = None
+LATE_STEP = 0.5       # s late, held 5 s, before the clock steps back
 next_ttx = None
 if ttx:
     log(f"teletext: PID 0x{a.ttx_pid:X}, {a.ttx_kbps:g} kb/s "
@@ -467,6 +469,25 @@ try:
         while read(0):                          # take all input that is ready
             pass
         report()
+
+        # Pictures arriving well after they are due, for seconds on end: the
+        # source lost time once (an encoder short of pictures runs its clock
+        # slow) and is back on time, but the stream clock kept real time, so
+        # the gap stays - 2 s, every packet late, on an Orange Pi (14 Dec
+        # 2026). On air that is a receiver's buffer underrun for good. Let
+        # the clock step back to the pictures, once, as for a jump.
+        if video.q and T - video.q[0][0] > LATE_STEP * HZ:
+            if late_since is None:
+                late_since = time.monotonic()
+            elif time.monotonic() - late_since > 5:
+                log(f"pictures {(T - video.q[0][0]) / HZ:.2f} s late for 5 s: clock stepped back to them")
+                T = video.q[0][0] - SLACK
+                wall["t"] = None
+                stats["resync"] += 1
+                next_ttx = None
+                late_since = None
+        else:
+            late_since = None
 
         # A jump in the source's timeline (a restart, a loop): resync.
         if video.q and abs(video.q[0][0] - T) > 10 * HZ:
