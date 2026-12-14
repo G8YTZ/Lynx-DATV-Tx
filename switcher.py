@@ -743,12 +743,27 @@ if a.rc in ("buffer", "hybrid"):
         if q != rcs["qp"]:
             props = ("qp-min", "qp-min-i") if HYBRID else \
                     ("qp-init", "qp-min", "qp-max", "qp-min-i", "qp-max-i")
+            t0 = time.perf_counter()
             for prop in props:
                 enc.set_property(prop, q)
+            dt = time.perf_counter() - t0
+            rcs["t_qp"] = max(rcs.get("t_qp", 0.0), dt)
+            rcs["n_qp"] = rcs.get("n_qp", 0) + 1
             rcs["qp"] = q
 
     def score(pad, info):
         """As each frame enters the delay line: how hard will it be?"""
+        t0 = time.perf_counter()
+        try:
+            return _score(pad, info)
+        finally:
+            # how long the picture's own path waits on this (4K: 14 Dec 2026)
+            dt = time.perf_counter() - t0
+            rcs["t_score"] = max(rcs.get("t_score", 0.0), dt)
+            rcs["s_score"] = rcs.get("s_score", 0.0) + dt
+            rcs["n_score"] = rcs.get("n_score", 0) + 1
+
+    def _score(pad, info):
         buf = info.get_buffer()
         try:
             ok, mi = buf.map(Gst.MapFlags.READ)
@@ -855,8 +870,12 @@ if a.rc in ("buffer", "hybrid"):
             mode = ("hybrid, " if HYBRID else "") + mode
             log(f"rc ({mode}): {'floor' if HYBRID else 'QP'} mean {sum(q) / len(q):.1f} (range {min(q)}-{max(q)}), "
                 f"buffer peak {rcs['peak']:.2f} of {a.slack} s, skipped {rcs['skips']}, "
+                f"scan {1000 * rcs.get('s_score', 0) / max(1, rcs.get('n_score', 0)):.1f} ms mean "
+                f"{1000 * rcs.get('t_score', 0):.0f} max, floor changes {rcs.get('n_qp', 0)} "
+                f"({1000 * rcs.get('t_qp', 0):.0f} ms max), "
                 f"frames at 46+ {sum(1 for x in q if x >= 46)}, at the base {sum(1 for x in q if x == rc.qp_min)}")
-            rcs.update(last_log=now, skips=0, qps=[], peak=0.0)
+            rcs.update(last_log=now, skips=0, qps=[], peak=0.0,
+                       t_score=0.0, s_score=0.0, n_score=0, t_qp=0.0, n_qp=0)
         return Gst.PadProbeReturn.OK
 
     prog.get_by_name("vstamp").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, score)
