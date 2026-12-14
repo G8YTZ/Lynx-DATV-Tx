@@ -414,7 +414,7 @@ prog = Gst.parse_launch(
     f"intervideosrc name=src_cam channel=cam timeout=10000000000 ! {VCAPS} ! vsel. "
     f"intervideosrc name=src_med channel=med timeout=10000000000 ! {VCAPS} ! vsel. "
     + "".join(f'appsrc name=vsrc_{ch} is-live=true format=time do-timestamp=false block=false '
-              f'max-buffers=2 max-bytes=0 max-time=0{LEAKY} '
+              f'max-buffers=10 max-bytes=0 max-time=0{LEAKY} '
               f'caps="{VCAPS},pixel-aspect-ratio=1/1" ! {VCAPS} ! vsel. '
               for ch in CHANNELS[2:])
     + "".join(ASRC.format(ch=ch, caps=ACAPS, leaky=LEAKY) + f" ! {ACAPS} ! amix.sink_{n} "
@@ -527,6 +527,8 @@ def mapped_copy(src):
 
 
 bus_stats = {"late": 0, "worst": 0.0, "skipped": 0}   # the tick's own health, per 10 s
+BUS_LEAD = 200 * Gst.MSECOND     # the bus works this far ahead of its pictures' time
+sys.setswitchinterval(0.002)     # Python passes between threads more often (the bus's tick waits less)
 
 
 def bus_clock():
@@ -540,11 +542,16 @@ def bus_clock():
     base = prog.get_base_time()
     n = (SYSCLOCK.get_time() - base) // FRAME + 1
     while True:
-        wait = base + n * FRAME - SYSCLOCK.get_time()
+        # Each tick runs BUS_LEAD before its time, stamped with its proper
+        # time: the bus's thread is Python, and at 4K the mixer's other Python
+        # work kept it waiting its turn, ticks up to 145 ms late and half the
+        # pictures lost (Orange Pi, 14 Dec 2026). Run ahead, a late tick still
+        # delivers in time; the timeline is unchanged, so cuts stay clean.
+        wait = base + n * FRAME - BUS_LEAD - SYSCLOCK.get_time()
         if wait > 0:
             time.sleep(wait / Gst.SECOND)
-        elif wait < -FRAME // 2:
-            bus_stats["late"] += 1                    # this tick started over half a frame late
+        elif wait < -BUS_LEAD:
+            bus_stats["late"] += 1                    # later than its own time: one picture late
         t = n * FRAME
         t0 = time.monotonic()
         for inp in list(srt_inputs.values()):
@@ -555,9 +562,9 @@ def bus_clock():
         bus_stats["worst"] = max(bus_stats["worst"], time.monotonic() - t0)
         n += 1
         late = (SYSCLOCK.get_time() - base) // FRAME
-        if late > n + 5:                              # fell far behind (a stall): catch up
+        if late > n + 25:                             # a second behind (a stall): skip ahead
             bus_stats["skipped"] += late - n
-            n = late
+            n = late                                  # (less: the next ticks catch up at once)
 
 
 def cma_free():
@@ -1598,7 +1605,7 @@ class SrtInput:
             sound = (self._sound_at(t + self.shift) if self.shift is not None
                      else bytes(BUS_SAMPLES * BUS_BYTES))
         stamp_t = bus_stamp(t)
-        if vsrc.get_property("current-level-buffers") >= 2:
+        if vsrc.get_property("current-level-buffers") >= 10:
             self.bus["full"] += 1                         # the programme is not taking them: one is lost
         out = pic.copy()
         out.pts, out.dts, out.duration = stamp_t, Gst.CLOCK_TIME_NONE, FRAME
