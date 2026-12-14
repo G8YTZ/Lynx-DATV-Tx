@@ -61,6 +61,27 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import gi
+def _pin_malloc():
+    """glibc's malloc, pinned before any thread starts. By default it raises
+    its mmap threshold once a big block is freed, after which every 4K
+    picture (16.6 MB in NV16) comes from its heaps, one per thread, and
+    freed pictures stay there: the Orange Pi's mixer (trixie, 4K) grew 60
+    MB/s past 1.6 GB, still growing after the bus was emptied (14 Dec 2026);
+    the ROCK at 1080p (4 MB pictures) stayed flat. Now anything over 1 MB is
+    mapped and handed back the moment it is freed, and the heaps are four."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6")
+        M_TRIM_THRESHOLD, M_MMAP_THRESHOLD, M_ARENA_MAX = -1, -3, -8
+        libc.mallopt(M_MMAP_THRESHOLD, 1 << 20)
+        libc.mallopt(M_TRIM_THRESHOLD, 4 << 20)
+        libc.mallopt(M_ARENA_MAX, 4)
+    except (OSError, AttributeError):
+        pass
+
+
+_pin_malloc()
+
 gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import GLib, Gst, GstVideo  # noqa: E402
