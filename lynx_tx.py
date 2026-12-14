@@ -1894,7 +1894,22 @@ def stop_mixer():
                 except Exception:
                     pass
             mixer_proc = None
+        # Any other switcher too, and wait until it has really gone: one
+        # stuck finishing GStreamer kept the Deck's SRT port and the HDMI
+        # sound, so every new mixer failed to open them, restarted and
+        # failed again, while the old one took the pictures and fed
+        # nothing (Orange Pi, 14 Dec 2026). Polite first, then not.
         subprocess.run(["pkill", "-f", "switcher.py"], capture_output=True)
+        for sig, wait in (("-TERM", 5.0), ("-KILL", 2.0)):
+            if sig == "-KILL":
+                subprocess.run(["pkill", "-KILL", "-f", "switcher.py"], capture_output=True)
+            end = time.time() + wait
+            while time.time() < end:
+                if subprocess.run(["pgrep", "-f", "switcher.py"],
+                                  capture_output=True).returncode != 0:
+                    return
+                time.sleep(0.2)
+        print("[mixer] an old switcher would not stop")
 
 
 def apply_encoder_change():
