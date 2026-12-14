@@ -751,8 +751,20 @@ if a.rc in ("buffer", "hybrid"):
             rcs["n_qp"] = rcs.get("n_qp", 0) + 1
             rcs["qp"] = q
 
+    # Above 1080 lines the look-ahead does not open the pictures: opening a
+    # 4K hardware buffer for the CPU costs ~27 ms and holds Python's lock, so
+    # a seventh of the pictures never reached the encoder, on the path or in
+    # a thread of its own (which also jammed the decoders' buffers; Orange
+    # Pi, 14 Dec 2026). Hybrid then reacts only, from the encoder's output,
+    # as it does whenever scoring fails. HD (a quarter the size) keeps it.
+    if H > 1088:
+        rcs["look_ok"] = -1
+        log(f"rc: {W}x{H}: look-ahead scoring off (too costly at this size here); reacting only")
+
     def score(pad, info):
         """As each frame enters the delay line: how hard will it be?"""
+        if rcs["look_ok"] < 0:
+            return Gst.PadProbeReturn.OK
         t0 = time.perf_counter()
         try:
             return _score(pad, info)
