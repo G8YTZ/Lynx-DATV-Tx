@@ -453,7 +453,13 @@ a_seen = {}                      # input -> when its sound last reached on_audio
 BUS_AV = 0                       # to be set from a measurement on the Rock (the bench cannot say)
 BUS_DELAY = 600 * Gst.MSECOND    # each input runs this far behind the bus: room for its bursts
 BUS_EXTRA_MAX = 900 * Gst.MSECOND  # an input's delay may grow this much beyond BUS_DELAY
-V_HOLD = 6                       # decoded pictures waiting at most (4K: 100 MB; 1080p: 25 MB)
+V_HOLD = 6                       # decoded pictures waiting at most (the decoder's own, not copied)
+# Copy each picture out of the decoder (the default, proven on the bench),
+# or hand the decoder's own picture on (LYNX_BUS_COPY=0): at 4K the copy put
+# 21 % of the Orange Pi's CPU in the kernel clearing fresh pages and starved
+# the encoder (14 Dec 2026); without it the bench's software decoders gave
+# doubled frames, so the hardware decoder must decide.
+BUS_COPY = os.environ.get("LYNX_BUS_COPY", "1") != "0"
 BUS_BYTES = 2 * (6 if "channels=6" in ACAPS else 2)   # S16LE, one sample per channel
 BUS_SAMPLES = 48000 // 25        # sound per tick
 
@@ -1432,7 +1438,13 @@ class SrtInput:
             # A copy in ordinary memory: the hardware decoder has only a small
             # pool of its own buffers, and the synchroniser holds 0.6 s of
             # pictures; holding the decoder's own would starve it.
-            buf = mapped_copy(sample.get_buffer())
+            # The decoder's own picture, no copy. At 4K a copy is 16.6 MB, a
+            # fresh mapping the kernel must clear, page by page: 21 % of the
+            # Orange Pi's CPU in the kernel and the encoder fed 120 pictures in
+            # 10 s, not 250 (14 Dec 2026). Six held is within what the
+            # decoder's pool spares (it fed intervideosink and the encoder's
+            # look-ahead before the bus); a seventh waits for the bus.
+            buf = sample.get_buffer() if not BUS_COPY else mapped_copy(sample.get_buffer())
             with self.lock:
                 # Only V_HOLD decoded pictures wait: the decoder waits (back-
                 # pressure) while that many are ready, and the jitter is taken
