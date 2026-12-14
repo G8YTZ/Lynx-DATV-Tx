@@ -751,15 +751,15 @@ if a.rc in ("buffer", "hybrid"):
             rcs["n_qp"] = rcs.get("n_qp", 0) + 1
             rcs["qp"] = q
 
-    # Above 1080 lines the look-ahead does not open the pictures: opening a
-    # 4K hardware buffer for the CPU costs ~27 ms and holds Python's lock, so
-    # a seventh of the pictures never reached the encoder, on the path or in
-    # a thread of its own (which also jammed the decoders' buffers; Orange
-    # Pi, 14 Dec 2026). Hybrid then reacts only, from the encoder's output,
-    # as it does whenever scoring fails. HD (a quarter the size) keeps it.
-    if H > 1088:
-        rcs["look_ok"] = -1
-        log(f"rc: {W}x{H}: look-ahead scoring off (too costly at this size here); reacting only")
+    # The look-ahead opens each picture on the CPU. Where that is costly it
+    # starves the encoder: on the Orange Pi at 4K ~27 ms a picture (the
+    # kernel flushes the hardware buffer; Python's lock is held), ~30 of 250
+    # pictures lost, on the path or in a thread of its own (14 Dec 2026).
+    # So each board decides by measurement: the first 25 scans are timed, and
+    # if they average over SCAN_LIMIT the look-ahead stops opening pictures
+    # and hybrid reacts from the encoder's output (its existing fallback).
+    # A board whose kernel makes it cheap (the Rock, perhaps) keeps it.
+    SCAN_LIMIT = 0.012
 
     def score(pad, info):
         """As each frame enters the delay line: how hard will it be?"""
@@ -774,6 +774,16 @@ if a.rc in ("buffer", "hybrid"):
             rcs["t_score"] = max(rcs.get("t_score", 0.0), dt)
             rcs["s_score"] = rcs.get("s_score", 0.0) + dt
             rcs["n_score"] = rcs.get("n_score", 0) + 1
+            rcs["trial"] = rcs.get("trial", 0.0) + dt
+            rcs["trial_n"] = rcs.get("trial_n", 0) + 1
+            if rcs["trial_n"] == 25 and rcs["look_ok"] >= 0:
+                mean = rcs["trial"] / 25
+                if mean > SCAN_LIMIT:
+                    rcs["look_ok"] = -1
+                    log(f"rc: look-ahead off: opening a {W}x{H} picture takes "
+                        f"{mean * 1000:.0f} ms here (limit {SCAN_LIMIT * 1000:.0f}); reacting only")
+                else:
+                    log(f"rc: look-ahead on: {mean * 1000:.1f} ms a {W}x{H} picture")
 
     def _score(pad, info):
         buf = info.get_buffer()
