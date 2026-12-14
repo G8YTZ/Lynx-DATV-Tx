@@ -1092,6 +1092,21 @@ def report_smooth():
                 f"(longest {s['worst'] * 1000:.0f} ms), late {s.get('late', 0)} "
                 f"(spare {-s.get('most_late', 0) // Gst.MSECOND} ms at worst)  |  "
                 f"to encoder {g['n']}, gaps {g['slow']}")
+    # The look-ahead's trial (its first 25 scans) can pass and the scans
+    # still cost pictures later, on a busier board: an Orange Pi at 4K
+    # passed at 11.8 ms, then sent the encoder 234 of 250 pictures while
+    # its inputs decoded all 250, and the programme ran 6% slow (14 Dec
+    # 2026). Two such stretches running and it is off, as if it had failed.
+    best_in = max([s["n"] for k, s in smooth.items() if k != "prog"] or [0])
+    if rcs.get("look_ok", -1) >= 0 and rcs.get("trial_n", 0) >= 25 and best_in >= 245:
+        if g["n"] < best_in - 5:
+            rcs["short"] = rcs.get("short", 0) + 1
+            if rcs["short"] >= 2:
+                rcs["look_ok"] = -1
+                log(f"rc: look-ahead off: the encoder got {g['n']} of {best_in} pictures "
+                    f"twice running; reacting only")
+        else:
+            rcs["short"] = 0
     for s in smooth.values():
         s.update(n=0, slow=0, worst=0.0, late=0, most_late=-10 ** 12)
     return True
