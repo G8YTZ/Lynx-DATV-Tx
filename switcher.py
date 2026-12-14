@@ -526,6 +526,9 @@ def mapped_copy(src):
     return out
 
 
+bus_stats = {"late": 0, "worst": 0.0, "skipped": 0}   # the tick's own health, per 10 s
+
+
 def bus_clock():
     """The bus's own tick, 25 a second on the system clock, in the
     programme's running time; a thread of its own. (Taken from the camera
@@ -540,15 +543,20 @@ def bus_clock():
         wait = base + n * FRAME - SYSCLOCK.get_time()
         if wait > 0:
             time.sleep(wait / Gst.SECOND)
+        elif wait < -FRAME // 2:
+            bus_stats["late"] += 1                    # this tick started over half a frame late
         t = n * FRAME
+        t0 = time.monotonic()
         for inp in list(srt_inputs.values()):
             try:
                 inp.tick(t)
             except Exception as e:
                 log(f"{inp.id}: bus: {e}")
+        bus_stats["worst"] = max(bus_stats["worst"], time.monotonic() - t0)
         n += 1
         late = (SYSCLOCK.get_time() - base) // FRAME
         if late > n + 5:                              # fell far behind (a stall): catch up
+            bus_stats["skipped"] += late - n
             n = late
 
 
@@ -1149,7 +1157,10 @@ def report_smooth():
     # MEM_LIMIT_MB every synchroniser is emptied (each input holds its last
     # picture meanwhile and builds up again), loudly.
     held = sum(len(i.vfifo) for i in srt_inputs.values())
-    log(f"memory: mixer {rss_mb()} MB, {held} pictures held in the bus")
+    log(f"memory: mixer {rss_mb()} MB, {held} pictures held in the bus  |  tick: "
+        f"{bus_stats['late']} late, {bus_stats['skipped']} skipped, longest "
+        f"{bus_stats['worst'] * 1000:.0f} ms")
+    bus_stats.update(late=0, worst=0.0, skipped=0)
     m, g = smooth["med"], smooth["prog"]
     if m["n"] or m["slow"]:
         log(f"smooth: media decoded {m['n']} frames in 10 s, gaps >60 ms {m['slow']} "
@@ -1166,10 +1177,11 @@ def report_smooth():
                 f"(longest {s['worst'] * 1000:.0f} ms)  |  bus: {b.get('ticks', 0)} ticks, "
                 f"repeated {b.get('repeats', 0)}, dropped {b.get('drops', 0)}, "
                 f"widened {b.get('widened', 0)}x to {(BUS_DELAY + (inp.extra if inp else 0)) // Gst.MSECOND} ms, "
-                f"held {len(inp.vfifo) if inp else 0}, locked {inp.relocks if inp else 0}x  |  "
+                f"held {len(inp.vfifo) if inp else 0}, locked {inp.relocks if inp else 0}x, "
+                f"hand-over full {b.get('full', 0)}  |  "
                 f"to encoder {g['n']}, gaps {g['slow']}")
             if inp:
-                inp.bus.update(ticks=0, repeats=0, drops=0, widened=0)
+                inp.bus.update(ticks=0, repeats=0, drops=0, widened=0, full=0)
     for s in smooth.values():
         s.update(n=0, slow=0, worst=0.0)
     return True
@@ -1257,7 +1269,7 @@ class SrtInput:
         self.shift = None                # input time = bus time + shift (locked at the first picture)
         self.relocks = 0
         self.aruns = []                  # decoded sound: [input time of its first byte, bytes]
-        self.bus = {"ticks": 0, "repeats": 0, "drops": 0, "widened": 0}
+        self.bus = {"ticks": 0, "repeats": 0, "drops": 0, "widened": 0, "full": 0}
         self.extra = 0                   # delay added since the lock, for a late-arriving feed
         self.restarts = 0
         self.why = ""
@@ -1586,6 +1598,8 @@ class SrtInput:
             sound = (self._sound_at(t + self.shift) if self.shift is not None
                      else bytes(BUS_SAMPLES * BUS_BYTES))
         stamp_t = bus_stamp(t)
+        if vsrc.get_property("current-level-buffers") >= 2:
+            self.bus["full"] += 1                         # the programme is not taking them: one is lost
         out = pic.copy()
         out.pts, out.dts, out.duration = stamp_t, Gst.CLOCK_TIME_NONE, FRAME
         vsrc.emit("push-buffer", out)
