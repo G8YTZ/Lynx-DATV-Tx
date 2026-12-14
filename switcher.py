@@ -759,6 +759,11 @@ if a.rc in ("buffer", "hybrid"):
     # if they average over SCAN_LIMIT the look-ahead stops opening pictures
     # and hybrid reacts from the encoder's output (its existing fallback).
     # A board whose kernel makes it cheap (the Rock, perhaps) keeps it.
+    # Sample grid: every 16th pixel of every 16th line at 1080, the same grid
+    # at 4K (every 32nd): the same 8,100 samples, so the same scores, and half
+    # the lines read (68, not 135). Every 16th at 4K read 135 a picture and
+    # on an Orange Pi cost the encoder 11 pictures in 250 (14 Dec 2026).
+    SCAN_STEP = 16 * max(1, H // 1080)
     SCAN_LIMIT = 0.020          # the Rock 13 ms at 4K: fine; the Orange Pi 27: not (14 Dec 2026)
 
     def score(pad, info):
@@ -800,8 +805,8 @@ if a.rc in ("buffer", "hybrid"):
                 # buffer (uncached), 4K took 27 ms a picture on the video's
                 # own path, and a seventh of the pictures never reached the
                 # encoder (Orange Pi, 14 Dec 2026).
-                rows = np.array(arr[:stride * H].reshape(H, stride)[::16, :W])
-                y = rows[:, ::16].astype(np.int16)
+                rows = np.array(arr[:stride * H].reshape(H, stride)[::SCAN_STEP, :W])
+                y = rows[:, ::SCAN_STEP].astype(np.int16)
             finally:
                 buf.unmap(mi)
             spatial = float(np.abs(np.diff(y, axis=1)).mean() + np.abs(np.diff(y, axis=0)).mean())
