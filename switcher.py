@@ -772,7 +772,14 @@ if a.rc in ("buffer", "hybrid"):
             try:
                 arr = np.frombuffer(mi.data, dtype=np.uint8)
                 stride = max(W, len(arr) // (H * 2))           # NV16: luma, then chroma
-                y = arr[:stride * H].reshape(H, stride)[::16, :W:16].astype(np.int16)
+                # The same samples as ever (every 16th pixel of every 16th
+                # line), but each line read as one run, then thinned in
+                # ordinary memory: read pixel by pixel from the hardware
+                # buffer (uncached), 4K took 27 ms a picture on the video's
+                # own path, and a seventh of the pictures never reached the
+                # encoder (Orange Pi, 14 Dec 2026).
+                rows = np.array(arr[:stride * H].reshape(H, stride)[::16, :W])
+                y = rows[:, ::16].astype(np.int16)
             finally:
                 buf.unmap(mi)
             spatial = float(np.abs(np.diff(y, axis=1)).mean() + np.abs(np.diff(y, axis=0)).mean())
