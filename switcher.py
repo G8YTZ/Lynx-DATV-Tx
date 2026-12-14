@@ -1404,24 +1404,25 @@ class SrtInput:
         off = now - rt                           # the offset that makes this frame due now
         drift = off - pad.get_offset()
         mono = time.monotonic()
-        # Pictures that fall behind and stay behind: the decoder (or the
-        # CPU's conversion of a 10-bit 4K clip) loses ground once and only
-        # just keeps pace after, so every picture is shown late by the same
-        # amount for good, while the sound plays on time. Under 2 s that was
-        # never put right: sound 1.8 s ahead of the pictures after a while
-        # on the Rock, in sync again after the Deck reconnected (14 Dec
-        # 2026). Over a quarter of a second late for 3 s: timed again, the
-        # sound with them (it waits; no picture is lost).
+        # Pictures that fall behind and stay behind (sound 1.8 s ahead after
+        # a while on the Rock, in sync again after the Deck reconnected, 14
+        # Dec 2026). Not yet known why they fall behind, so: caught in the
+        # act, once per episode - when it began, how late, the clip's
+        # format and the path its pictures take, and where the data waits.
         if drift > 250 * Gst.MSECOND:
             st.setdefault("late", mono)
-        else:
+            if mono - st["late"] > 3 and not st.get("told"):
+                st["told"] = True
+                log(f"{self.id}: pictures {drift / Gst.SECOND:+.2f} s late for 3 s "
+                    f"({self.video}, {self.since and int(mono - self.new_video)} s into the clip); "
+                    f"{self.where()}")
+        elif "late" in st:
+            log(f"{self.id}: pictures back on time after {mono - st['late']:.1f} s")
             st.pop("late", None)
-        behind = "late" in st and mono - st["late"] > 3
-        if st["at"] is None or behind or (abs(drift) > 2 * Gst.SECOND and mono - st["at"] > 2):
+            st.pop("told", None)
+        if st["at"] is None or (abs(drift) > 2 * Gst.SECOND and mono - st["at"] > 2):
             if st["at"] is not None:
-                log(f"{self.id}: picture timing {drift / Gst.SECOND:+.2f} s out"
-                    + (" (pictures late for 3 s)" if behind else "") + ": set again")
-            st.pop("late", None)
+                log(f"{self.id}: picture timing {drift / Gst.SECOND:+.1f} s out: set again")
             # Half way between the programme's ticks. intervideosrc takes
             # whichever frame is newest at each tick; a frame due right on a
             # tick lands before it one time and after it the next (a few ms
