@@ -102,6 +102,8 @@ ap.add_argument("--qp-floor", type=int, default=34,
                 help="finest QP the encoder may use (its floor when the picture is easy); "
                      "lower = sharper still detail, bigger keyframes")
 ap.add_argument("--audio-bitrate", type=int, default=192000)
+ap.add_argument("--audio-bitrate-stereo", type=int, default=192000,
+                help="5.1 mode: the AC-3 2.0 rate, sent while a stereo source is on air")
 ap.add_argument("--audio-format", choices=("stereo", "5.1"), default="stereo",
                 help="stereo: AAC, as always; 5.1: AC-3 (Dolby Digital), six channels")
 ap.add_argument("--width", type=int, default=3840)
@@ -165,13 +167,30 @@ if a.audio_format == "5.1":
     _mm = ",".join([f"<{_o},{_z}>", f"<{_z},{_o}>"] + [f"<{_z},{_z}>"] * 4)
     UP2 = ("audioconvert ! audio/x-raw,channels=2,channel-mask=(bitmask)0x3 ! "
            f'audioconvert mix-matrix="<{_mm}>" ! ')
+    # Sent as broadcasters do (G8YTZ, 14 Dec 2026): AC-3 2.0 while a stereo
+    # source is on air, AC-3 5.1 while a surround one is, so a viewer's set
+    # shows and plays what the programme really is, and 2.0 needs fewer bits.
+    # The AC-3 encoder will not change its channels mid-stream, so two run
+    # side by side on the same mix and a switch picks one; AC-3 frames stand
+    # alone, so the switch is clean. 2.0 is the six-channel bus's front left
+    # and right (where stereo sources sit), nothing folded in.
+    _f2 = ",".join("<" + ",".join(_o if r == c else _z for c in range(6)) + ">" for r in range(2))
+    AOUT = ("tee name=atee "
+            f"atee. ! queue ! audioconvert ! avenc_ac3 bitrate={a.audio_bitrate} ! ac3parse ! "
+            "queue ! asel.sink_0 "
+            f'atee. ! queue ! audioconvert mix-matrix="<{_f2}>" ! '
+            "audio/x-raw,channels=2,channel-mask=(bitmask)0x3 ! audioconvert ! "
+            f"avenc_ac3 bitrate={a.audio_bitrate_stereo} ! ac3parse ! queue ! asel.sink_1 "
+            f"input-selector name=asel ! {{Q}} ! mux. ")
 else:
     ACAPS = "audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2"
     AENC = f"avenc_aac bitrate={a.audio_bitrate} ! aacparse"
     UP2 = "audioconvert ! "
+    AOUT = None
 Q = "queue max-size-time=3000000000 max-size-bytes=0 max-size-buffers=0"
 MEDIA_DIR = Path(a.media_dir)
 loop = GLib.MainLoop()
+source_ch = {}                               # channels each source carries; 2 if unknown
 state = {"on": None, "media": "", "kind": "", "camera": "starting",
          "media_state": "empty", "cuts": 0, "trim": 0, "inputs": {}}
 
@@ -284,6 +303,9 @@ def media_desc(name):
                 f"imagefreeze is-live=true ! {VCAPS} ! intervideosink channel=med "
                 + silence()), "still"
     vcodec, acodec, ten_bit, achans = probe_file(path)
+    source_ch["med"] = achans if achans else 2
+    if "sound_layout" in globals():
+        GLib.idle_add(sound_layout)
     parser = {"hevc": "h265parse", "h264": "h264parse"}.get(vcodec)
     if not parser:
         return None, f"{vcodec or 'no video'} cannot be decoded in hardware"
@@ -399,8 +421,8 @@ prog = Gst.parse_launch(
     f"input-selector name=vsel ! gdkpixbufoverlay name=chatov location={CHAT_BLANK} ! "
     f"identity name=vstamp ! {LOOK_Q}{VCAPS} ! {encode} ! "
     f"h265parse config-interval=-1 ! {Q} ! mux. "
-    f"audiomixer name=amix latency=100000000 start-time-selection=first ! {ACAPS} ! {LOOK_Q}audioconvert ! "
-    f"{AENC} ! {Q} ! mux. "
+    f"audiomixer name=amix latency=100000000 start-time-selection=first ! {ACAPS} ! {LOOK_Q}"
+    + (AOUT.replace("{Q}", Q) if AOUT else f"audioconvert ! {AENC} ! {Q} ! mux. ") +
     f"mpegtsmux name=mux{' alignment=7' if a.udp else ''} ! {sink} "
     f"intervideosrc name=src_cam channel=cam timeout=10000000000 ! {VCAPS} ! vsel. "
     f"intervideosrc name=src_med channel=med timeout=10000000000 ! {VCAPS} ! vsel. "
@@ -410,6 +432,39 @@ prog = Gst.parse_launch(
               for n, ch in enumerate(CHANNELS)))
 prog.use_clock(SYSCLOCK)
 vsel, amix, enc = (prog.get_by_name(n) for n in ("vsel", "amix", "enc"))
+asel = prog.get_by_name("asel")              # 5.1 mode: AC-3 5.1 (sink_0) or 2.0 (sink_1)
+
+
+def _one_way(pad, info, last=[None]):
+    """After the AC-3 switch: both encoders run on the same mix, so at a
+    switch the other one's next frame can start before the last one sent
+    ended (two frames overlapped in testing). Drop any that would."""
+    buf = info.get_buffer()
+    if buf.pts != Gst.CLOCK_TIME_NONE:
+        if last[0] is not None and buf.pts <= last[0]:
+            return Gst.PadProbeReturn.DROP
+        last[0] = buf.pts
+    return Gst.PadProbeReturn.OK
+
+
+if asel is not None:
+    asel.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _one_way)
+
+
+def sound_layout():
+    """5.1 mode: AC-3 2.0 while the source on air is stereo (or mono), 5.1
+    while it carries more. Called at each cut and whenever a source's
+    channels change."""
+    if asel is None:
+        return False
+    ch = source_ch.get(state["on"], 2) if state["on"] else 6
+    want = "sink_1" if ch <= 2 else "sink_0"
+    pad = asel.get_static_pad(want)
+    if asel.get_property("active-pad") != pad:
+        asel.set_property("active-pad", pad)
+        state["sound"] = "AC-3 2.0" if want == "sink_1" else "AC-3 5.1"
+        log(f"sound out: {state['sound']} ({state['on']}, {ch} channels)")
+    return False
 asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in CHANNELS}
 a_next = {ch: None for ch in CHANNELS}
 
@@ -1394,6 +1449,9 @@ class SrtInput:
             else:
                 m = "<>"
             Gst.util_set_object_arg(upmix, "mix-matrix", m)
+            if source_ch.get(self.id) != ch:
+                source_ch[self.id] = ch
+                GLib.idle_add(sound_layout)
             if ch != getattr(self, "sound_ch", None):
                 self.sound_ch = ch
                 log(f"{self.id}: sound {ch} channel(s): "
@@ -1570,6 +1628,7 @@ def take(which):
     state["on"] = which
     state["cuts"] += 1
     log(f"cut -> {which}")
+    sound_layout()
     return False
 
 
