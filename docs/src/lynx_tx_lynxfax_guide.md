@@ -180,7 +180,7 @@ Each unit needs its SNMP agent on (Lynx-Edge: **Config, Monitoring (SNMP), On**)
 
 Met Office forecasts for the towns around the repeater, an area page and a page for each town, are covered by their own guide: the **Weather Guide**. While the weather is on, it takes the yellow key on the pages where yellow is spare.
 
-A live power cuts page for the repeater's area, from the open data of the electricity network operator that serves it (page 820 by default), has its own guide too: the **Power Cuts Guide**. It covers the five operators (UK Power Networks, National Grid, SSEN, Northern Powergrid and SP Energy Networks), their free keys, choosing the area by postcode, and reading the page.
+A live power cuts page for the repeater's area, from the open data of the electricity network operator that serves it (page 820 by default), has its own guide too: the **Power Cuts Guide**. It covers the six operators (UK Power Networks, National Grid, SSEN, Northern Powergrid, SP Energy Networks and Electricity North West), their free keys, choosing the area by postcode, and reading the page.
 
 # 10. Your Own Pages
 
@@ -250,4 +250,4 @@ The Lynx-Tx log shows each card's looks, with any problems: `journalctl -u lynx-
 |---|---|---|
 | 1.0 | 11 December 2026 | First edition: teletext on, page numbers and the coloured keys, the index and How to watch, the logbook, website pages, wiki pages, MIC (the Monitoring & Information Centre), your own pages and the Christmas card |
 | 1.1 | 11 December 2026 | The clock cracker on P123 (Section 10.3); your own pages on the index with `DE,Index:` (Section 10.1) |
-| 1.2 | 15 December 2026 | The LynxFax cards on a page of their own, reached from the buttons at the top (Section 2); power cuts on page 820 from five network operators (Section 9 and the Power Cuts Guide) |
+| 1.2 | 15 December 2026 | The LynxFax cards on a page of their own, reached from the buttons at the top (Section 2); power cuts on page 820 from six network operators (Section 9 and the Power Cuts Guide) |

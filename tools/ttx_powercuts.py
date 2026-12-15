@@ -84,6 +84,10 @@ OPERATORS = {
              "key_file": "spen_key", "env": "SPEN_KEY",
              "portal": "https://spenergynetworks.opendatasoft.com",
              "dataset": "distribution-network-live-outages"},
+    "enwl": {"name": "Electricity North West", "short": "ENWL",
+             "credit": " Electricity North West, CC BY 4.0", "web": " enwl.co.uk",
+             "key_file": "enwl_key", "env": "ENWL_KEY",
+             "portal": "https://electricitynorthwest.opendatasoft.com", "dataset": "live_incidents"},
 }
 OPERATORS["ukpn"].update(portal="https://ukpowernetworks.opendatasoft.com",
                          dataset="ukpn-national-energy-outage")
@@ -306,7 +310,25 @@ def fetch(key):
     rows = fetch_huwise(key)
     if OP is OPERATORS["npg"]:
         return [npg_record(r) for r in rows if isinstance(r, dict)]
+    if OP is OPERATORS["enwl"]:
+        return [enwl_record(r) for r in rows if isinstance(r, dict)]
     return rows
+
+
+def enwl_record(r):
+    """One Electricity North West incident in the national names. ENWL give a
+    map point and no postcodes, so their area is a centre and a radius."""
+    r = {str(k).lower(): v for k, v in r.items()}
+    kind = str(r.get("incident_type") or "")
+    planned = bool(re.search(r"plan", kind, re.I)) and not re.search(r"unplan", kind, re.I)
+    off = r.get("customers_off_supply")
+    return {"fault_id": r.get("incident_num"),
+            "confirmed_off": off if off is not None else r.get("customers_affected"),
+            "status": r.get("incident_status") or "In Progress",
+            "planned": "TRUE" if planned else "FALSE",
+            "outage_start_date": r.get("outage_time"),
+            "etr": r.get("estimated_restoration_time"),
+            "postcode": "[]", "geo_point_2d": r.get("geo_point_2d") or {}}
 
 
 # Northern Powergrid keep a planned job's status number once it is done, so
