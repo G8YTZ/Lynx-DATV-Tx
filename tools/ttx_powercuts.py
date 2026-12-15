@@ -11,6 +11,7 @@ centre, for cuts UKPN give no postcode for), one a line (postcode district and p
 when, and when supply is expected back), then the planned work of the next
 two days on a subpage of its own. Run every quarter of an hour by Lynx-Tx
 (the LynxFax power cuts card): UKPN refresh the data every 15 minutes.
+SSEN's PowerTrack feed (--operator ssen) is open and needs no key.
 
     python3 ttx_powercuts.py --postcodes "CT TN23-TN30" --area "East Kent" --post http://127.0.0.1:8080
     python3 ttx_powercuts.py --centre 51.081 1.166 --out preview/   # just write the page
@@ -72,7 +73,14 @@ OPERATORS = {
     "nged": {"name": "National Grid Electricity Distribution", "short": "National Grid",
              "credit": " National Grid Electricity Distribution", "web": " nationalgrid.co.uk",
              "key_file": "nged_key", "env": "NGED_KEY"},
+    "ssen": {"name": "SSEN Distribution", "short": "SSEN",
+             "credit": " SSEN Distribution open data", "web": " ssen.co.uk/powertrack",
+             "key_file": "ssen_key", "env": "SSEN_KEY"},
 }
+SSEN_API = "https://external.distribution.prd.ssen.co.uk/opendataportal-prd/v4/api/getallfaults"
+# SSEN's job states seen on cuts still live (A, I, IN, OR); anything else on
+# an HV or LV fault is taken as over, not guessed at. PSI is planned work.
+SSEN_LIVE = ("A", "I", "IN", "OR")
 OP = OPERATORS["ukpn"]
 POSTCODES = "https://api.postcodes.io/postcodes"     # reverse lookup, no key needed
 AGENT = "LynxFax/1.0 (G8YTZ)"
@@ -281,7 +289,48 @@ def cuts(records, rules, centre, radius, now):
 
 def fetch(key):
     """Every record the chosen operator has now."""
-    return fetch_nged(key) if OP is OPERATORS["nged"] else fetch_ukpn(key)
+    if OP is OPERATORS["nged"]:
+        return fetch_nged(key)
+    if OP is OPERATORS["ssen"]:
+        return fetch_ssen()
+    return fetch_ukpn(key)
+
+
+def fetch_ssen():
+    """SSEN's PowerTrack feed (open, no key), each fault put into the
+    national field names the rest of this script reads."""
+    req = urllib.request.Request(SSEN_API, headers={"User-Agent": AGENT, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            doc = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            raise SystemExit("SSEN: too many calls (HTTP 429); try less often")
+        raise SystemExit(f"SSEN refused the call (HTTP {e.code}); has the PowerTrack API moved?")
+    faults = (doc or {}).get("faults")
+    if not isinstance(faults, list):
+        raise SystemExit("SSEN sent something that is not a list of faults")
+    return [ssen_record(f, doc.get("timestampUtc")) for f in faults if isinstance(f, dict)]
+
+
+def ssen_record(f, as_at):
+    """One SSEN fault in the national field names."""
+    kind = str(f.get("type") or "").upper()
+    job = str(f.get("jobStatus") or "").upper()
+    planned = kind == "PSI"
+    live = planned or (kind in ("HV", "LV") and job in SSEN_LIVE)
+    if f.get("mergedTo"):
+        live = False                    # folded into another fault, listed there
+    loc = f.get("location") or {}
+    return {"fault_id": f.get("reference"), "confirmed_off": f.get("customerCount"),
+            "status": ("Awaiting" if planned else "In Progress") if live else "Complete",
+            "planned": "TRUE" if planned else "FALSE",
+            "outage_start_date": f.get("loggedAtUtc"),
+            "etr": f.get("estimatedRestorationTimeUtc"),
+            "postcode": json.dumps(f.get("affectedAreas") or []),
+            "geo_point_2d": {"lat": loc.get("latitude"), "lon": loc.get("longitude")}
+            if loc.get("latitude") is not None else {},
+            "as_at_date": as_at, "voltage": kind, "ssen_job": job}
 
 
 def fetch_nged(key):
@@ -397,6 +446,8 @@ def name_places(found, cache, lookup=True):
         if ds:
             more = f" +{len(ds) - 1}" if len(ds) > 1 else ""
             place = cache.get("D:" + ds[0]) or ""
+            if len(f"{ds[0]} {place}{more}") > 20:      # Bracknell Forest: Bracknell
+                place = place.split(" ")[0]
             c["label"] = (f"{ds[0]} {place}"[:20 - len(more)] + more).strip()
     rest = [c for c in found if not c.get("districts") and c.get("where")]
 
