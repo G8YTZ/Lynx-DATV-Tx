@@ -324,7 +324,8 @@ UKPN_KEY_PATH = APP_DIR / "config" / "ukpn_key"
 # Each network operator's key in a file of its own (15 Dec 2026).
 POWERCUTS_KEYS = {"ukpn": UKPN_KEY_PATH, "nged": APP_DIR / "config" / "nged_key",
                   "ssen": APP_DIR / "config" / "ssen_key",      # SSEN's is open: no key
-                  "npg": APP_DIR / "config" / "npg_key", "spen": APP_DIR / "config" / "spen_key"}
+                  "npg": APP_DIR / "config" / "npg_key", "spen": APP_DIR / "config" / "spen_key",
+                  "enwl": APP_DIR / "config" / "enwl_key"}
 TTX_STARTER = APP_DIR / "teletext"             # the starter pages, in the repo
 # Programme 2's now and next: the carousel writes it at each new still
 # (carousel.py --epg). eitinject reads every config/epg_*.xml.
@@ -4857,7 +4858,7 @@ def api_ttx_powercuts():
 @app.post("/api/ttx-powercuts")
 def api_ttx_powercuts_set(req: PowerCutsRequest):
     if req.operator not in POWERCUTS_KEYS:
-        raise HTTPException(400, "the operator is ukpn, nged, ssen, npg or spen")
+        raise HTTPException(400, "the operator is ukpn, nged, ssen, npg, spen or enwl")
     key_path = POWERCUTS_KEYS[req.operator]
     page = req.page.strip().upper()
     if not re.match(r"^[1-8][0-9A-F]{2}$", page):
@@ -4888,6 +4889,8 @@ def api_ttx_powercuts_set(req: PowerCutsRequest):
         raise HTTPException(400, str(e))
     if req.on and not postcodes and not centre:
         raise HTTPException(400, "give the area: postcode areas and districts (CT TN23-TN30), or a centre")
+    if req.on and req.operator == "enwl" and not centre:
+        raise HTTPException(400, "Electricity North West give no postcodes: set a centre and radius for the area")
     if not 2 <= req.radius_km <= 100:
         raise HTTPException(400, "the radius is 2 to 100 km")
     web = ttx_website_settings()
@@ -6474,6 +6477,7 @@ PAGE = """<!DOCTYPE html>
                 <option value="ssen">SSEN Distribution (north Scotland, central southern England)</option>
                 <option value="npg">Northern Powergrid (North East, Yorkshire)</option>
                 <option value="spen">SP Energy Networks (central and southern Scotland, Merseyside, North Wales)</option>
+                <option value="enwl">Electricity North West (North West England; set a centre, no postcodes)</option>
               </select>
               <div class="row g-2 mb-2">
                 <div class="col-2">
@@ -6525,14 +6529,15 @@ PAGE = """<!DOCTYPE html>
                 and place, customers off, since when, and when supply is expected back; planned work in the
                 next two days follows on a subpage. From your network operator's open data: UK Power Networks
                 (National Energy Outage, CC BY 4.0), National Grid Electricity Distribution (Live Power
-                Cuts), SSEN (PowerTrack, no key needed), Northern Powergrid or SP Energy Networks,
-                credited on the page, refreshed every 15 minutes. Each operator's key is kept
+                Cuts), SSEN (PowerTrack, no key needed), Northern Powergrid, SP Energy Networks or
+                Electricity North West (no postcodes: set a centre and radius), credited on the page,
+                refreshed every 15 minutes. Each operator's key is kept
                 separately. Not every cut is
                 there: operators leave out faults of five customers or fewer, so the page says so and gives 105,
                 the national power cut number. If the data cannot be fetched for an hour, the page says
                 the information is not available rather than showing old cuts as current. Places are named
                 from postcodes.io; the repeater site is never named. The page puts itself on the index.
-                Each operator's key is kept on the ROCK in its own file under config/ (ukpn_key, nged_key, npg_key, spen_key), readable by this user only.</div>
+                Each operator's key is kept on the ROCK in its own file under config/ (ukpn_key, nged_key, npg_key, spen_key, enwl_key), readable by this user only.</div>
             </div>
           </div>
         </div>
@@ -7058,6 +7063,7 @@ function powerCutsOperator() {
     ssen: 'No key needed: SSEN\u2019s PowerTrack data is open',
     npg: 'Northern Powergrid open data API key (Portal Settings, API keys; optional)',
     spen: 'SP Energy Networks open data API key (Portal Settings, API keys)',
+    enwl: 'Electricity North West open data API key (Portal Settings, API keys)',
     ukpn: 'UKPN open data API key (Portal Settings, API keys)'}[op] || 'API key';
 }
 

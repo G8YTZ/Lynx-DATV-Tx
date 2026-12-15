@@ -1,11 +1,11 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Power Cuts Guide: LynxFax Power Cuts from Your Network Operator
-version: Version 1.1  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.2  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Overview
 
-LynxFax, Lynx-Tx's teletext service, can carry a live power cuts page for the repeater's area, from the open data of the electricity network operator that serves it. Five operators are covered (section 2), between them every part of Great Britain except the North West:
+LynxFax, Lynx-Tx's teletext service, can carry a live power cuts page for the repeater's area, from the open data of the electricity network operator that serves it. Six operators are covered (section 2), between them all of Great Britain:
 
 - **Page 820 (you can choose another):** The power cuts now, one a line: the postcode district and its town, the customers off, when they went off, and when the operator expects supply back. The total sits underneath.
 - **A second subpage when there is planned work:** The operator's planned power cuts for the next two days, with the day and the times.
@@ -29,25 +29,25 @@ Choose the operator that serves your repeater's area on the card. Each publishes
 | SSEN Distribution | North Scotland; central southern England (Oxford to the south coast) | PowerTrack | None: open to all |
 | Northern Powergrid | The North East, Yorkshire | Live power cuts, on Huwise | Free, optional |
 | SP Energy Networks (SPEN) | Central and southern Scotland, Merseyside, North Wales | Distribution Network Live Outages, on Huwise | Free |
+| Electricity North West (ENWL) | North West England | Live Incidents, on Huwise | Free, needed |
 
-**Huwise** is the platform formerly called Opendatasoft. UKPN, Northern Powergrid and SPEN all run their open data portals on it, so getting a key is the same on all three (section 3). Their addresses still carry the old name, such as ukpowernetworks.opendatasoft.com.
-
-**Electricity North West** (the North West) does not publish live power cuts as open data at the time of writing, so it is not on the list. If you are in their area, tell G8YTZ when they do.
+**Huwise** is the platform formerly called Opendatasoft. UKPN, Northern Powergrid, SPEN and ENWL all run their open data portals on it, so getting a key is the same on all four (section 3). Their addresses still carry the old name, such as ukpowernetworks.opendatasoft.com.
 
 Things to know about the data, whichever the operator:
 
 - **Not every cut is listed:** Operators leave out faults affecting five customers or fewer that cannot be grouped with others, to protect the customers' privacy.
 - **Places are by postcode:** Each cut comes as a list of postcodes or postcode sectors (such as **CT19 5**), not an exact spot. Lynx-Tx shows the first postcode district and its town, with **+2** when the cut reaches two more districts.
 - **SPEN give no customer count,** so their cuts show **?** in the Cust column.
+- **ENWL give no postcodes,** only a map point for each incident. For ENWL, set the area by **Centre** and **Radius km** instead (section 6); the town shown is the one nearest the point.
 - **Northern Powergrid** keep a planned job listed for a while after it is done. Lynx-Tx goes by their own message ("The scheduled work has now been completed") to take it off the page.
 
 # 3. Getting an Account and API Key
 
 Keys are free and take about five minutes. SSEN need none: skip this section.
 
-## 3.1 UKPN, Northern Powergrid and SPEN (Huwise)
+## 3.1 UKPN, Northern Powergrid, SPEN and ENWL (Huwise)
 
-The same steps on each operator's portal: [ukpowernetworks.opendatasoft.com](https://ukpowernetworks.opendatasoft.com), [northernpowergrid.opendatasoft.com](https://northernpowergrid.opendatasoft.com) or [spenergynetworks.opendatasoft.com](https://spenergynetworks.opendatasoft.com). The UKPN portal is shown.
+The same steps on each operator's portal: [ukpowernetworks.opendatasoft.com](https://ukpowernetworks.opendatasoft.com), [northernpowergrid.opendatasoft.com](https://northernpowergrid.opendatasoft.com), [spenergynetworks.opendatasoft.com](https://spenergynetworks.opendatasoft.com) or [electricitynorthwest.opendatasoft.com](https://electricitynorthwest.opendatasoft.com). The UKPN portal is shown.
 
 - **Step 1:** Go to [https://ukpowernetworks.opendatasoft.com](https://ukpowernetworks.opendatasoft.com) and **Sign up** for an account. Confirm your email address when asked.
 - **Step 2:** Sign in, open the menu under your name at the top right, and choose **Portal Settings** (or go straight to [https://ukpowernetworks.opendatasoft.com/account/api-keys/](https://ukpowernetworks.opendatasoft.com/account/api-keys/)).
@@ -83,7 +83,7 @@ Press **Update** on the Lynx-Tx page first. Then press **LynxFax** in the row of
 | Centre (optional) | A latitude and longitude, or a locator. **Leave it empty** when the postcodes are filled in (section 6). |
 | Radius km | Only used with a centre. |
 | Every (min) | How often Lynx-Tx looks. **15** is right for every operator. |
-| API key or token | Paste the key for the chosen operator (section 3); the label says which. SSEN need none. Each is kept on the ROCK in a file of its own under config/ (ukpn_key, nged_key, npg_key, spen_key), readable by the Lynx-Tx user only, hidden behind dots unless you press the eye, and sent nowhere but that operator. |
+| API key or token | Paste the key for the chosen operator (section 3); the label says which. SSEN need none. Each is kept on the ROCK in a file of its own under config/ (ukpn_key, nged_key, npg_key, spen_key, enwl_key), readable by the Lynx-Tx user only, hidden behind dots unless you press the eye, and sent nowhere but that operator. |
 
 Press **Save**. The first look follows straight away, and the line under the buttons reports it, for example:
 
@@ -115,9 +115,11 @@ Every operator's data covers far more than one repeater's area, so the postcodes
 | Edinburgh (SPEN) | **EH** |
 | The Western Isles (SSEN) | **HS** |
 
+**Electricity North West** give no postcodes, so the postcodes box does nothing for them. Leave it empty and give a **Centre** (a latitude and longitude, or the repeater's locator) and a **Radius km** instead: for example **53.480 -2.240** and **25** for Greater Manchester.
+
 Postcodes do not follow county boundaries exactly. In the Kent list, TN3 and TN18 reach a little into East Sussex and TN16 takes in Biggin Hill; DA5 to DA8 and DA14 to DA18 are left out as they are in London (Bexley). **BR** is the London Borough of Bromley, historically Kent: leave it out if you would rather not have it.
 
-> **The centre is not needed.** It only catches a cut that the operator has not yet given a postcode (UKPN show these as "To Be Confirmed"), and only when they give that cut a map point, which they rarely do. A circle round the area would also pull in places the postcodes deliberately leave out. With the postcodes filled in, leave the centre empty: a new cut appears as soon as the operator adds its postcodes, usually within a look or two.
+> **For every operator except ENWL, the centre is not needed.** It only catches a cut that the operator has not yet given a postcode (UKPN show these as "To Be Confirmed"), and only when they give that cut a map point, which they rarely do. A circle round the area would also pull in places the postcodes deliberately leave out. With the postcodes filled in, leave the centre empty: a new cut appears as soon as the operator adds its postcodes, usually within a look or two.
 
 # 7. Reading the Page
 
@@ -161,3 +163,4 @@ The Lynx-Tx log shows any problem with a look, on lines beginning **[powercuts]*
 |---|---|---|
 | 1.0 | 15 December 2026 | First edition |
 | 1.1 | 15 December 2026 | Five network operators: UK Power Networks, National Grid Electricity Distribution, SSEN, Northern Powergrid and SP Energy Networks (sections 2 and 3) |
+| 1.2 | 15 December 2026 | Electricity North West, the sixth: live incidents on Huwise, area by centre and radius as they give no postcodes (sections 2, 3 and 6) |
