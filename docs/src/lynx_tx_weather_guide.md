@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Weather Guide: LynxFax Weather from the Met Office
-version: Version 1.1  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.2  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Overview
 
@@ -52,7 +52,7 @@ Lynx-Tx counts its own calls and stops for the day at 330, so it never runs the 
 
 # 4. Setting Up the Weather Card
 
-Press **Update** on the Lynx-Tx page first, then open the **LynxFax weather (Met Office forecasts)** card.
+Press **Update** on the Lynx-Tx page first. Then press **LynxFax** in the row of buttons at the top of the page, and open the **LynxFax weather (Met Office forecasts)** card.
 
 | Setting | What it does |
 |---|---|
@@ -111,3 +111,4 @@ The Lynx-Tx log shows any problem with a look, on lines beginning **[weather]**.
 |---|---|---|
 | 1.0 | December 2026 | First edition |
 | 1.1 | 11 December 2026 | Green steps back through the towns (Prev town); the coloured-key labels centred; Weather on the index's yellow as a shortcut; the LynxFax Guide covers the other pages |
+| 1.2 | 15 December 2026 | The weather card is on the LynxFax page, reached from the buttons at the top |
