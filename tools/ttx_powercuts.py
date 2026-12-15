@@ -760,7 +760,7 @@ def main():
     if records is not None:
         recognised = sum(1 for r in records if isinstance(r, dict) and field(r, "id"))
         if records and not recognised:
-            problem = "UKPN's records have no fault id this script knows: run with --fields"
+            problem = f"{OP['short']}'s records have no fault id this script knows: run with --fields"
             records = None
     # Green the page before, yellow the page after (Justin, 15 Dec 2026), as
     # the pages on air stand; with no Lynx-Tx to ask, the weather and the index.
@@ -785,7 +785,7 @@ def main():
             st["last_ok"] = time.time()
         summary = (f"{len(now_cuts)} cut{'s' if len(now_cuts) != 1 else ''} now "
                    f"({sum(c['customers'] or 0 for c in now_cuts)} customers), "
-                   f"{len(ahead)} planned, of {len(records)} UKPN records")
+                   f"{len(ahead)} planned, of {len(records)} {OP['short']} records")
     else:
         age = time.time() - float(st.get("last_ok") or 0)
         if age < a.stale_min * 60 and not a.out:
