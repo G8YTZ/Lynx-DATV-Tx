@@ -1310,7 +1310,13 @@ class SrtInput:
                 # before the CPU converts them; the queue gives the
                 # conversion its own thread, so it never holds up the
                 # demuxer, and with it the sound (13 Dec 2026).
-                dec = (f"mppvideodec name=vd_{self.id} format=NV16 width={W} height={H} ! "
+                # fast-mode off: on, rkvdec2 started each picture before the
+                # last was done, tripped over a still-to-clip join from a Lynx
+                # Deck (err 0x23 and 0x107 on both cores), was reset, and the
+                # input hung: sound 30 s adrift, then restarts (Rock, 15 Dec
+                # 2026). A little slower; far quicker than any SRT input needs.
+                dec = (f"mppvideodec name=vd_{self.id} format=NV16 width={W} height={H} "
+                       f"fast-mode=false ! "
                        f"videorate ! video/x-raw,framerate=25/1 ! queue max-size-buffers=10 ! "
                        f"videoconvert n-threads=6 ! videoscale ! "
                        f"{VCAPS},pixel-aspect-ratio=1/1")
