@@ -278,8 +278,8 @@ DEFAULT_CONFIG = {
     # areas and districts ("CT TN23-TN30"); the centre ("51.180 1.150" or a
     # locator) and radius_km catch cuts UKPN give no postcode for. UKPN
     # refresh every 15 minutes. The key is kept in config/ukpn_key.
-    "ttx_powercuts": {"on": False, "page": "820", "area": "", "postcodes": "", "centre": "",
-                      "radius_km": 30, "every_min": 15},
+    "ttx_powercuts": {"on": False, "operator": "ukpn", "page": "820", "area": "", "postcodes": "",
+                      "centre": "", "radius_km": 30, "every_min": 15},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 SRT_INPUTS_FILE = APP_DIR / "config" / "srt_inputs.json"
@@ -321,6 +321,8 @@ TTX_DIR = APP_DIR / "config" / "teletext"      # the pages on air
 QRZ_KEY_PATH = APP_DIR / "config" / "qrz_logbook_key"
 METOFFICE_KEY_PATH = APP_DIR / "config" / "metoffice_key"
 UKPN_KEY_PATH = APP_DIR / "config" / "ukpn_key"
+# Each network operator's key in a file of its own (15 Dec 2026).
+POWERCUTS_KEYS = {"ukpn": UKPN_KEY_PATH, "nged": APP_DIR / "config" / "nged_key"}
 TTX_STARTER = APP_DIR / "teletext"             # the starter pages, in the repo
 # Programme 2's now and next: the carousel writes it at each new still
 # (carousel.py --epg). eitinject reads every config/epg_*.xml.
@@ -4800,7 +4802,9 @@ def powercuts_watch():
         s = ttx_powercuts_settings()
         wait = max(5, int(s.get("every_min") or 15)) * 60
         if s.get("on") and ((s.get("postcodes") or "").strip() or (s.get("centre") or "").strip()):
+            op = s.get("operator") if s.get("operator") in POWERCUTS_KEYS else "ukpn"
             cmd = [sys.executable, str(script), "--page", s["page"], "--area", s.get("area") or "",
+                   "--operator", op, "--key-file", str(POWERCUTS_KEYS[op]),
                    "--radius", str(s.get("radius_km") or 30), "--post", "http://127.0.0.1:8080"]
             if (s.get("postcodes") or "").strip():
                 cmd += ["--postcodes", s["postcodes"]]
@@ -4825,6 +4829,7 @@ def powercuts_watch():
 
 class PowerCutsRequest(BaseModel):
     on: bool
+    operator: str = "ukpn"
     page: str = "820"
     area: str = ""
     postcodes: str = ""
@@ -4839,7 +4844,7 @@ class PowerCutsRequest(BaseModel):
 def api_ttx_powercuts():
     s = ttx_powercuts_settings()
     try:
-        key = UKPN_KEY_PATH.read_text().strip()
+        key = POWERCUTS_KEYS.get(s.get("operator"), UKPN_KEY_PATH).read_text().strip()
     except OSError:
         key = ""
     return {**s, "key_set": bool(key), "key": key,
@@ -4849,6 +4854,9 @@ def api_ttx_powercuts():
 
 @app.post("/api/ttx-powercuts")
 def api_ttx_powercuts_set(req: PowerCutsRequest):
+    if req.operator not in POWERCUTS_KEYS:
+        raise HTTPException(400, "the operator is ukpn (UK Power Networks) or nged (National Grid)")
+    key_path = POWERCUTS_KEYS[req.operator]
     page = req.page.strip().upper()
     if not re.match(r"^[1-8][0-9A-F]{2}$", page):
         raise HTTPException(400, "the page is 100 to 8FF")
@@ -4898,22 +4906,23 @@ def api_ttx_powercuts_set(req: PowerCutsRequest):
         if no in {int(str(int(str(w["first"])) + i), 16) for i in range(towns + 1)}:
             raise HTTPException(400, f"page {page} is a weather page: choose another")
     key = re.sub(r"\s+", "", req.key)
-    if key and not re.match(r"^[\x21-\x7e]{16,400}$", key):
-        raise HTTPException(400, "that does not look like a UKPN open data API key")
-    UKPN_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if key and not re.match(r"^[\x21-\x7e]{16,4000}$", key):
+        raise HTTPException(400, "that does not look like an API key or token")
+    key_path.parent.mkdir(parents=True, exist_ok=True)
     if req.forget_key:
-        UKPN_KEY_PATH.unlink(missing_ok=True)
+        key_path.unlink(missing_ok=True)
     if key:
-        tmp = UKPN_KEY_PATH.with_suffix(".tmp")
+        tmp = key_path.with_suffix(".tmp")
         tmp.write_text(key + "\n")
         os.chmod(tmp, 0o600)
-        os.replace(tmp, UKPN_KEY_PATH)
+        os.replace(tmp, key_path)
     old = ttx_powercuts_settings()
-    config["ttx_powercuts"] = {"on": req.on, "page": page, "area": req.area.strip()[:24],
+    config["ttx_powercuts"] = {"on": req.on, "operator": req.operator, "page": page,
+                               "area": req.area.strip()[:24],
                                "postcodes": postcodes[:200], "centre": centre, "radius_km": round(req.radius_km, 1),
                                "every_min": max(5, min(req.every_min, 120))}
     save_config(config)
-    if (not req.on and old.get("on")) or (old.get("page") != page):
+    if (not req.on and old.get("on")) or old.get("page") != page or old.get("operator") != req.operator:
         _powercuts_take_off()
     POWERCUTS_WAKE.set()        # look now
     return {"success": True, **api_ttx_powercuts()}
@@ -6447,7 +6456,7 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
-        <div class="card-header">&#x26A1; LynxFax power cuts (UK Power Networks)</div>
+        <div class="card-header">&#x26A1; LynxFax power cuts (UK Power Networks, National Grid)</div>
         <div class="card-body">
           <div class="row g-3">
             <div class="col-md-6">
@@ -6455,6 +6464,12 @@ PAGE = """<!DOCTYPE html>
                 <input class="form-check-input" type="checkbox" id="pc-on" onchange="savePowerCuts()">
                 <label class="form-check-label" style="color:#e8eef9" for="pc-on">Keep the power cuts page up to date</label>
               </div>
+              <label class="small text-muted">Network operator</label>
+              <select id="pc-operator" class="form-select form-select-sm bg-dark text-light border-secondary mb-2"
+                      style="color:#fff" onchange="pcTyped = true; powerCutsOperator()">
+                <option value="ukpn">UK Power Networks (London, South East, East of England)</option>
+                <option value="nged">National Grid Electricity Distribution (Midlands, South West, Wales)</option>
+              </select>
               <div class="row g-2 mb-2">
                 <div class="col-2">
                   <label class="small text-muted">Page</label>
@@ -6488,7 +6503,7 @@ PAGE = """<!DOCTYPE html>
               <label class="small text-muted mb-2">Centre and radius catch cuts UKPN have no postcode for yet: a latitude and longitude, or a locator. Examples:
                 <a href="#" style="color:#facc15" onclick="return powerCutsExample('east')">East Kent</a>,
                 <a href="#" style="color:#facc15" onclick="return powerCutsExample('mid')">Mid Kent</a></label>
-              <label class="small text-muted d-block">UKPN open data API key (if the portal asks for one)</label>
+              <label class="small text-muted d-block" id="pc-key-label">UKPN open data API key</label>
               <div class="input-group input-group-sm mb-2">
                 <input type="password" id="pc-key" autocomplete="off" style="color:#fff"
                        class="form-control form-control-sm bg-dark border-secondary">
@@ -6503,13 +6518,15 @@ PAGE = """<!DOCTYPE html>
             <div class="col-md-6">
               <div class="text-muted small">One page of the power cuts now in the area: postcode district
                 and place, customers off, since when, and when supply is expected back; planned work in the
-                next two days follows on a subpage. From UK Power Networks' National Energy Outage data
-                (CC BY 4.0, credited on the page), refreshed by UKPN every 15 minutes. Not every cut is
-                there: UKPN leave out faults of five customers or fewer, so the page says so and gives 105,
+                next two days follows on a subpage. From your network operator's open data: UK Power Networks
+                (National Energy Outage, CC BY 4.0) or National Grid Electricity Distribution (Live Power
+                Cuts), credited on the page, refreshed every 15 minutes. Each operator's key is kept
+                separately. Not every cut is
+                there: operators leave out faults of five customers or fewer, so the page says so and gives 105,
                 the national power cut number. If the data cannot be fetched for an hour, the page says
                 the information is not available rather than showing old cuts as current. Places are named
                 from postcodes.io; the repeater site is never named. The page puts itself on the index.
-                The key, if used, is kept on the ROCK in config/ukpn_key, readable by this user only.</div>
+                The key is kept on the ROCK in config/ukpn_key or config/nged_key, readable by this user only.</div>
             </div>
           </div>
         </div>
@@ -6986,13 +7003,15 @@ weatherPoll();
 setInterval(weatherPoll, 10000);
 
 let pcSaved = 0, pcTyped = false;
-const PC_IDS = ['pc-on', 'pc-page', 'pc-area', 'pc-postcodes', 'pc-centre', 'pc-radius', 'pc-every', 'pc-key'];
+const PC_IDS = ['pc-on', 'pc-operator', 'pc-page', 'pc-area', 'pc-postcodes', 'pc-centre', 'pc-radius', 'pc-every', 'pc-key'];
 async function powerCutsPoll() {
   let j;
   try { j = await (await fetch('/api/ttx-powercuts')).json(); } catch (e) { return; }
   const busy = PC_IDS.some(id => document.activeElement === document.getElementById(id));
   if (!busy && !pcTyped && Date.now() - pcSaved > 4000) {
     document.getElementById('pc-on').checked = !!j.on;
+    document.getElementById('pc-operator').value = j.operator || 'ukpn';
+    powerCutsOperator();
     document.getElementById('pc-page').value = j.page || '820';
     document.getElementById('pc-area').value = j.area || '';
     document.getElementById('pc-postcodes').value = j.postcodes || '';
@@ -7014,6 +7033,7 @@ async function savePowerCuts(extra) {
   pcSaved = Date.now();
   const r = await withSaving('pc-save', () => api('POST', '/api/ttx-powercuts', Object.assign({
     on: document.getElementById('pc-on').checked,
+    operator: document.getElementById('pc-operator').value,
     page: document.getElementById('pc-page').value.trim() || '820',
     area: document.getElementById('pc-area').value.trim(),
     postcodes: document.getElementById('pc-postcodes').value.trim(),
@@ -7025,9 +7045,16 @@ async function savePowerCuts(extra) {
   setTimeout(powerCutsPoll, 1500);
 }
 
+function powerCutsOperator() {
+  const nged = document.getElementById('pc-operator').value === 'nged';
+  document.getElementById('pc-key-label').textContent = nged
+    ? 'National Grid Connected Data API token (your profile, API Tokens)'
+    : 'UKPN open data API key (Portal Settings, API keys)';
+}
+
 async function powerCutsNow() { await api('POST', '/api/ttx-powercuts/now', {}); setTimeout(powerCutsPoll, 8000); }
 async function forgetPowerCutsKey() {
-  if (!confirm('Forget the UKPN key on this ROCK?')) return;
+  if (!confirm('Forget the key for this operator on this ROCK?')) return;
   savePowerCuts({forget_key: true});
 }
 
