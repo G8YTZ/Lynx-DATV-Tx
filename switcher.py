@@ -327,7 +327,7 @@ def media_desc(name):
         # One caps filter, not two in a row: gst_parse_launch reads
         # "caps ! caps" as an element called "video", and every clip failed
         # with 'no element "video"' (8 GB ROCK, 7 Nov 2026).
-        dec = (f"mppvideodec format=NV16 width={W} height={H} ! videorate ! videoscale ! "
+        dec = (f"mppvideodec format=NV16 width={W} height={H} fast-mode=false ! videorate ! videoscale ! "
                f"{VCAPS},pixel-aspect-ratio=1/1")
     desc = (f'filesrc location="{quoted}" ! qtdemux name=d '
             f"d.video_0 ! {Q} ! {parser} ! {dec} ! intervideosink channel=med ")
