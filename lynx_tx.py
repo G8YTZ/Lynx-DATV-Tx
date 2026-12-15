@@ -2531,6 +2531,7 @@ def build_pipeline(dry: bool = False) -> str:
     # injector runs when either is on.
     guide1 = not atsc3 and epg_guide_ready()
     if guide1:
+        _epg_ensure_file()
         nit_stage += f"-P sdt --service-id {ident['service_id']} --eit-pf 1 --eit-schedule 1 "
     if guide1 or carousel_guide():
         EPG_CAROUSEL_XML.unlink(missing_ok=True)  # the carousel writes a fresh one
@@ -3949,8 +3950,26 @@ _epg_lock = threading.Lock()
 
 
 def epg_guide_ready() -> bool:
+    """Programme 1's guide is on air whenever it is switched on (and the
+    time is): with nothing scheduled it goes out empty, so the Media
+    player's clip can still be its now and next (GB3JT, 15 Dec 2026: the
+    Lynx Deck's schedule off, and programme 1 had no guide at all, only
+    programme 2's). The file is written before the stream starts."""
     e = config.get("epg") or {}
-    return bool(e.get("guide") and e.get("time", True) and EPG_XML.exists())
+    return bool(e.get("guide") and e.get("time", True))
+
+
+def _epg_ensure_file():
+    """EPG_XML for eitinject at the start of the stream: from the last
+    programmes kept, or empty."""
+    if EPG_XML.exists():
+        return
+    with _epg_lock:
+        try:
+            progs = json.loads(EPG_CACHE.read_text())
+        except (OSError, ValueError):
+            progs = []
+        _epg_write(progs)
 
 
 def _epg_write(progs: list):
@@ -4009,9 +4028,9 @@ def epg_refresh() -> dict:
             except (OSError, ValueError):
                 progs = []
         epg_status.update(when=time.time(), programmes=len(progs))
-        events = _epg_write(progs) if progs else []
-        if not progs and EPG_XML.exists():
-            EPG_XML.unlink()
+        # Written even when empty: the Media player's clip may fill it
+        # (epg.with_media), and eitinject keeps reading the same file.
+        events = _epg_write(progs)
         return {"programmes": len(progs), "events": len(events)}
 
 
@@ -4065,8 +4084,9 @@ def media_guide_tick(name: str, now=None):
             progs = json.loads(EPG_CACHE.read_text())
         except (OSError, ValueError):
             progs = []
-        if progs or media_guide["on"] or gap:
-            _epg_write(progs)
+        # Always: with no schedule, the clip coming off air must leave the
+        # guide too, not stay in it.
+        _epg_write(progs)
     return True
 
 
@@ -4306,7 +4326,7 @@ def api_epg_set(req: EpgRequest):
                              or old.get("source", "companion") != new.get("source", "companion")
                              or old.get("tz") != new["tz"]):
         epg_refresh()
-    ready_was = bool(old.get("guide") and old.get("time", True)) and EPG_XML.exists()
+    ready_was = bool(old.get("guide") and old.get("time", True))
     changed = any(old.get(k) != new.get(k) for k in ("time", "tz", "country")) \
         or ready_was != epg_guide_ready()
     restarted = False
