@@ -273,6 +273,13 @@ DEFAULT_CONFIG = {
     # hours (the default) is 96 a day, inside the free plan's 360.
     "ttx_weather": {"on": False, "first": "800", "area": "", "every_min": 240,
                     "towns": "", "locator": ""},
+    # Power cuts from UK Power Networks (tools/ttx_powercuts.py): one page of
+    # the cuts now in the area, planned work on a subpage. The area is postcode
+    # areas and districts ("CT TN23-TN30"); the centre ("51.180 1.150" or a
+    # locator) and radius_km catch cuts UKPN give no postcode for. UKPN
+    # refresh every 15 minutes. The key is kept in config/ukpn_key.
+    "ttx_powercuts": {"on": False, "page": "820", "area": "", "postcodes": "", "centre": "",
+                      "radius_km": 30, "every_min": 15},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 SRT_INPUTS_FILE = APP_DIR / "config" / "srt_inputs.json"
@@ -313,6 +320,7 @@ EPG_XML = APP_DIR / "config" / "epg_events.xml"
 TTX_DIR = APP_DIR / "config" / "teletext"      # the pages on air
 QRZ_KEY_PATH = APP_DIR / "config" / "qrz_logbook_key"
 METOFFICE_KEY_PATH = APP_DIR / "config" / "metoffice_key"
+UKPN_KEY_PATH = APP_DIR / "config" / "ukpn_key"
 TTX_STARTER = APP_DIR / "teletext"             # the starter pages, in the repo
 # Programme 2's now and next: the carousel writes it at each new still
 # (carousel.py --epg). eitinject reads every config/epg_*.xml.
@@ -4719,6 +4727,10 @@ def api_ttx_weather_set(req: WeatherRequest):
     if mic.get("on") and re.match(r"^[1-8][0-9A-Fa-f]{2}$", str(mic.get("page") or "")) \
             and int(str(mic["page"]), 16) in numbers:
         raise HTTPException(400, f"page {mic['page']} is the MIC page: start the weather elsewhere")
+    pc = ttx_powercuts_settings()
+    if pc.get("on") and re.match(r"^[1-8][0-9A-Fa-f]{2}$", str(pc.get("page") or "")) \
+            and int(str(pc["page"]), 16) in numbers:
+        raise HTTPException(400, f"page {pc['page']} is the power cuts page: start the weather elsewhere")
     # Any printable characters, spaces and line breaks from the paste taken out:
     # keys differ in form (a new key had characters the first did not, 11 Dec 2026).
     key = re.sub(r"\s+", "", req.key)
@@ -4758,6 +4770,167 @@ def _weather_take_off():
 @app.post("/api/ttx-weather/now")
 def api_ttx_weather_now():
     WEATHER_WAKE.set()
+    return {"success": True}
+
+
+# -- LynxFax power cuts from UK Power Networks ----------------------------------
+
+POWERCUTS = {"when": 0.0, "ok": None, "message": ""}
+POWERCUTS_WAKE = threading.Event()
+CENTRE_LINE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)\s*$")
+
+
+def ttx_powercuts_settings() -> dict:
+    return {**DEFAULT_CONFIG["ttx_powercuts"], **(config.get("ttx_powercuts") or {})}
+
+
+def _powercuts_centre_args(centre: str) -> list:
+    """--centre LAT LON for "51.180 1.150", --locator for JO01HC."""
+    m = CENTRE_LINE.match(centre or "")
+    if m:
+        return ["--centre", m.group(1), m.group(2)]
+    return ["--locator", re.sub(r"[^A-Za-z0-9]", "", centre or "").upper()]
+
+
+def powercuts_watch():
+    """Every quarter of an hour, UK Power Networks' cuts near the repeater as
+    a LynxFax page; sent only when it has changed (tools/ttx_powercuts.py)."""
+    script = APP_DIR / "tools" / "ttx_powercuts.py"
+    while True:
+        s = ttx_powercuts_settings()
+        wait = max(5, int(s.get("every_min") or 15)) * 60
+        if s.get("on") and ((s.get("postcodes") or "").strip() or (s.get("centre") or "").strip()):
+            cmd = [sys.executable, str(script), "--page", s["page"], "--area", s.get("area") or "",
+                   "--radius", str(s.get("radius_km") or 30), "--post", "http://127.0.0.1:8080"]
+            if (s.get("postcodes") or "").strip():
+                cmd += ["--postcodes", s["postcodes"]]
+            if (s.get("centre") or "").strip():
+                cmd += _powercuts_centre_args(s["centre"])
+            w = ttx_weather_settings()
+            if w.get("on") and METOFFICE_KEY_PATH.exists():
+                cmd += ["--weather", str(w.get("first") or "800")]
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=180, cwd=str(APP_DIR))
+                out = (r.stdout.strip().splitlines() or [""])[-1]
+                err = (r.stderr.strip().splitlines() or [""])[-1]
+                POWERCUTS.update(when=time.time(), ok=r.returncode == 0,
+                                 message=out if r.returncode == 0 else (out or err))
+            except Exception as e:
+                POWERCUTS.update(when=time.time(), ok=False, message=str(e))
+            if not POWERCUTS["ok"]:
+                print(f"[powercuts] {POWERCUTS['message']}")
+        POWERCUTS_WAKE.wait(wait)
+        POWERCUTS_WAKE.clear()
+
+
+class PowerCutsRequest(BaseModel):
+    on: bool
+    page: str = "820"
+    area: str = ""
+    postcodes: str = ""
+    centre: str = ""
+    radius_km: float = 30
+    every_min: int = 15
+    key: str = ""               # empty: keep the key already set
+    forget_key: bool = False
+
+
+@app.get("/api/ttx-powercuts")
+def api_ttx_powercuts():
+    s = ttx_powercuts_settings()
+    try:
+        key = UKPN_KEY_PATH.read_text().strip()
+    except OSError:
+        key = ""
+    return {**s, "key_set": bool(key), "key": key,
+            "ago_s": int(time.time() - POWERCUTS["when"]) if POWERCUTS["when"] else None,
+            "ok": POWERCUTS["ok"], "message": POWERCUTS["message"]}
+
+
+@app.post("/api/ttx-powercuts")
+def api_ttx_powercuts_set(req: PowerCutsRequest):
+    page = req.page.strip().upper()
+    if not re.match(r"^[1-8][0-9A-F]{2}$", page):
+        raise HTTPException(400, "the page is 100 to 8FF")
+    no = int(page, 16)
+    if no in (0x100, 0x200, 0x300):
+        raise HTTPException(400, "pages 100, 200 and 300 are LynxFax's own: choose another")
+    centre = req.centre.strip()
+    m = CENTRE_LINE.match(centre)
+    if m:
+        lat, lon = float(m.group(1)), float(m.group(2))
+        if not (49 <= lat <= 61 and -9 <= lon <= 3):
+            raise HTTPException(400, "the centre is a latitude and longitude in Great Britain, such as 51.180 1.150")
+        centre = f"{lat:.3f} {lon:.3f}"
+    elif centre:
+        loc = re.sub(r"[^A-Za-z0-9]", "", centre).upper()
+        if not re.match(r"^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$", loc):
+            raise HTTPException(400, "the centre is a latitude and longitude (51.180 1.150) or a locator (JO01HC)")
+        centre = loc
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ttx_powercuts", APP_DIR / "tools" / "ttx_powercuts.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    postcodes = " ".join(req.postcodes.upper().replace(",", " ").split())
+    try:
+        mod.parse_area(postcodes)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if req.on and not postcodes and not centre:
+        raise HTTPException(400, "give the area: postcode areas and districts (CT TN23-TN30), or a centre")
+    if not 2 <= req.radius_km <= 100:
+        raise HTTPException(400, "the radius is 2 to 100 km")
+    web = ttx_website_settings()
+    if web.get("on"):
+        for line in (web.get("map") or "").splitlines():
+            ref = (line.split() or [""])[0]
+            if re.match(r"^[1-8][0-9A-Fa-f]{2}$", ref) and int(ref, 16) == no:
+                raise HTTPException(400, f"page {page} is a website page: choose another")
+    for ref, _ in wiki_entries():
+        if int(ref, 16) == no:
+            raise HTTPException(400, f"page {page} is a wiki page: choose another")
+    mic = ttx_mic_settings()
+    if mic.get("on") and str(mic.get("page") or "").upper() == page:
+        raise HTTPException(400, f"page {page} is the MIC page: choose another")
+    w = ttx_weather_settings()
+    if w.get("on") and re.match(r"^[1-8][0-9]{2}$", str(w.get("first") or "")):
+        towns = len([t for t in (w.get("towns") or "").splitlines() if t.strip()]) or 1
+        if no in {int(str(int(str(w["first"])) + i), 16) for i in range(towns + 1)}:
+            raise HTTPException(400, f"page {page} is a weather page: choose another")
+    key = re.sub(r"\s+", "", req.key)
+    if key and not re.match(r"^[\x21-\x7e]{16,400}$", key):
+        raise HTTPException(400, "that does not look like a UKPN open data API key")
+    UKPN_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if req.forget_key:
+        UKPN_KEY_PATH.unlink(missing_ok=True)
+    if key:
+        tmp = UKPN_KEY_PATH.with_suffix(".tmp")
+        tmp.write_text(key + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, UKPN_KEY_PATH)
+    old = ttx_powercuts_settings()
+    config["ttx_powercuts"] = {"on": req.on, "page": page, "area": req.area.strip()[:24],
+                               "postcodes": postcodes[:200], "centre": centre, "radius_km": round(req.radius_km, 1),
+                               "every_min": max(5, min(req.every_min, 120))}
+    save_config(config)
+    if (not req.on and old.get("on")) or (old.get("page") != page):
+        _powercuts_take_off()
+    POWERCUTS_WAKE.set()        # look now
+    return {"success": True, **api_ttx_powercuts()}
+
+
+def _powercuts_take_off():
+    """Power cuts turned off or moved: the old page leaves the air (and the
+    index, as the page asked to be on it)."""
+    for f in TTX_DIR.glob("PC[1-8]*.tti"):
+        f.unlink(missing_ok=True)
+    (APP_DIR / "config" / "ttx_powercuts.json").unlink(missing_ok=True)
+    WEBSITE_WAKE.set()
+
+
+@app.post("/api/ttx-powercuts/now")
+def api_ttx_powercuts_now():
+    POWERCUTS_WAKE.set()
     return {"success": True}
 
 
@@ -6265,6 +6438,79 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x26A1; LynxFax power cuts (UK Power Networks)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="pc-on" onchange="savePowerCuts()">
+                <label class="form-check-label" style="color:#e8eef9" for="pc-on">Keep the power cuts page up to date</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-2">
+                  <label class="small text-muted">Page</label>
+                  <input type="text" id="pc-page" maxlength="3" placeholder="820" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase">
+                </div>
+                <div class="col-3">
+                  <label class="small text-muted">Area</label>
+                  <input type="text" id="pc-area" maxlength="24" placeholder="East Kent" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-3">
+                  <label class="small text-muted">Centre (optional)</label>
+                  <input type="text" id="pc-centre" maxlength="24" placeholder="51.180 1.150" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-2">
+                  <label class="small text-muted">Radius km</label>
+                  <input type="number" min="2" max="100" id="pc-radius" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-2">
+                  <label class="small text-muted">Every (min)</label>
+                  <input type="number" min="5" max="120" id="pc-every" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <label class="small text-muted">Postcode areas and districts: an area (CT) takes all its districts; a run (TN23-TN30) or one district (ME13) also works</label>
+              <input type="text" id="pc-postcodes" maxlength="200" placeholder="CT TN23-TN30" style="color:#fff"
+                     class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase mb-1">
+              <label class="small text-muted mb-2">Centre and radius catch cuts UKPN have no postcode for yet: a latitude and longitude, or a locator. Examples:
+                <a href="#" style="color:#facc15" onclick="return powerCutsExample('east')">East Kent</a>,
+                <a href="#" style="color:#facc15" onclick="return powerCutsExample('mid')">Mid Kent</a></label>
+              <label class="small text-muted d-block">UKPN open data API key (if the portal asks for one)</label>
+              <div class="input-group input-group-sm mb-2">
+                <input type="password" id="pc-key" autocomplete="off" style="color:#fff"
+                       class="form-control form-control-sm bg-dark border-secondary">
+                <button class="btn btn-outline-secondary" type="button" title="Show or hide the key"
+                        onclick="const k = document.getElementById('pc-key'); k.type = k.type === 'password' ? 'text' : 'password'">&#x1F441;</button>
+              </div>
+              <button class="btn btn-outline-light btn-sm" id="pc-save" onclick="savePowerCuts()">Save</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="powerCutsNow()">Look now</button>
+              <button class="btn btn-outline-danger btn-sm ms-1" onclick="forgetPowerCutsKey()">Forget key</button>
+              <div class="small mt-2" id="pc-status"></div>
+            </div>
+            <div class="col-md-6">
+              <div class="text-muted small">One page of the power cuts now in the area: postcode district
+                and place, customers off, since when, and when supply is expected back; planned work in the
+                next two days follows on a subpage. From UK Power Networks' National Energy Outage data
+                (CC BY 4.0, credited on the page), refreshed by UKPN every 15 minutes. Not every cut is
+                there: UKPN leave out faults of five customers or fewer, so the page says so and gives 105,
+                the national power cut number. If the data cannot be fetched for an hour, the page says
+                the information is not available rather than showing old cuts as current. Places are named
+                from postcodes.io; the repeater site is never named. The page puts itself on the index.
+                The key, if used, is kept on the ROCK in config/ukpn_key, readable by this user only.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F552; EPG and time</div>
         <div class="card-body">
           <div class="row g-3">
@@ -6725,6 +6971,68 @@ function weatherExample(which) {
   document.getElementById(id).addEventListener('input', () => { wxTyped = true; }));
 weatherPoll();
 setInterval(weatherPoll, 10000);
+
+let pcSaved = 0, pcTyped = false;
+const PC_IDS = ['pc-on', 'pc-page', 'pc-area', 'pc-postcodes', 'pc-centre', 'pc-radius', 'pc-every', 'pc-key'];
+async function powerCutsPoll() {
+  let j;
+  try { j = await (await fetch('/api/ttx-powercuts')).json(); } catch (e) { return; }
+  const busy = PC_IDS.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && !pcTyped && Date.now() - pcSaved > 4000) {
+    document.getElementById('pc-on').checked = !!j.on;
+    document.getElementById('pc-page').value = j.page || '820';
+    document.getElementById('pc-area').value = j.area || '';
+    document.getElementById('pc-postcodes').value = j.postcodes || '';
+    document.getElementById('pc-centre').value = j.centre || '';
+    document.getElementById('pc-radius').value = j.radius_km || 30;
+    document.getElementById('pc-every').value = j.every_min || 15;
+    document.getElementById('pc-key').value = j.key || '';
+    document.getElementById('pc-key').placeholder = 'Not set';
+  }
+  const st = document.getElementById('pc-status');
+  const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.ago_s === null) st.innerHTML = '<span style="color:#e8a33d">Waiting for the first look</span>';
+  else st.innerHTML = '<span style="color:' + (j.ok ? '#4ade80' : '#f87171') + '">' + esc(j.message || '') +
+    '</span> <span class="text-muted">' + ago(j.ago_s) + '</span>';
+}
+
+async function savePowerCuts(extra) {
+  pcSaved = Date.now();
+  const r = await withSaving('pc-save', () => api('POST', '/api/ttx-powercuts', Object.assign({
+    on: document.getElementById('pc-on').checked,
+    page: document.getElementById('pc-page').value.trim() || '820',
+    area: document.getElementById('pc-area').value.trim(),
+    postcodes: document.getElementById('pc-postcodes').value.trim(),
+    centre: document.getElementById('pc-centre').value.trim(),
+    radius_km: parseFloat(document.getElementById('pc-radius').value) || 30,
+    every_min: parseInt(document.getElementById('pc-every').value) || 15,
+    key: document.getElementById('pc-key').value.trim()}, extra || {})));
+  if (r && r.success) pcTyped = false;     // a refusal keeps what was typed
+  setTimeout(powerCutsPoll, 1500);
+}
+
+async function powerCutsNow() { await api('POST', '/api/ttx-powercuts/now', {}); setTimeout(powerCutsPoll, 8000); }
+async function forgetPowerCutsKey() {
+  if (!confirm('Forget the UKPN key on this ROCK?')) return;
+  savePowerCuts({forget_key: true});
+}
+
+const PC_EXAMPLES = {east: ['East Kent', 'CT TN23-TN30', '51.180 1.150', 30],
+                     mid: ['Mid Kent', 'ME TN9-TN12 TN15', '51.290 0.600', 25]};
+function powerCutsExample(which) {
+  const e = PC_EXAMPLES[which];
+  document.getElementById('pc-area').value = e[0];
+  document.getElementById('pc-postcodes').value = e[1];
+  document.getElementById('pc-centre').value = e[2];
+  document.getElementById('pc-radius').value = e[3];
+  pcTyped = true;
+  return false;
+}
+
+PC_IDS.forEach(id => document.getElementById(id).addEventListener('input', () => { pcTyped = true; }));
+powerCutsPoll();
+setInterval(powerCutsPoll, 10000);
 
 let wsSaved = 0, wsTyped = false;
 async function websitePoll() {
@@ -8295,6 +8603,7 @@ if __name__ == "__main__":
     threading.Thread(target=wiki_watch, daemon=True).start()
     threading.Thread(target=mic_watch, daemon=True).start()
     threading.Thread(target=weather_watch, daemon=True).start()
+    threading.Thread(target=powercuts_watch, daemon=True).start()
     threading.Thread(target=media_guide_watch, daemon=True).start()
     feed = lambda: "tx" if tx_running() else ("dry" if dry_running() else "")
     sid = lambda: config["identity"]["service_id"]
