@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: LynxFax Guide: Teletext on Your Repeater
-version: Version 1.1  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.2  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Overview
 
@@ -27,11 +27,12 @@ Most pages make themselves. Lynx-Tx builds them from places you already keep up 
 | Your choice (610 onwards suggested) | Sections of the repeater's wiki page (MediaWiki) | LynxFax wiki |
 | 643 | MIC: every unit's SNMP status points | LynxFax MIC |
 | 800 onwards | Met Office weather: see the Weather Guide | LynxFax weather |
+| 820 | Power cuts from UK Power Networks: see the Power Cuts Guide | LynxFax power cuts |
 | 150 | A seasonal card, such as Christmas | (a tool) |
 
 # 2. Turning Teletext On
 
-Open the **LynxFax teletext (press the red button)** card.
+All the LynxFax cards are on a page of their own: press **LynxFax** in the row of buttons at the top of any Lynx-Tx page (**Transmitter** takes you back). Open the **LynxFax teletext (press the red button)** card, the first on the page.
 
 | Setting | What it does |
 |---|---|
@@ -175,9 +176,11 @@ Each unit needs its SNMP agent on (Lynx-Edge: **Config, Monitoring (SNMP), On**)
 
 > MIC is on an ordinary page number, so viewers can find it too. That is no bad thing: a viewer seeing the transmitter's own figures change is proof the whole chain is working. Keep the site's name off any unit's name, as on every other page.
 
-# 9. The Weather
+# 9. The Weather and Power Cuts
 
 Met Office forecasts for the towns around the repeater, an area page and a page for each town, are covered by their own guide: the **Weather Guide**. While the weather is on, it takes the yellow key on the pages where yellow is spare.
+
+A live power cuts page for the repeater's area, from UK Power Networks' open data (page 820 by default), has its own guide too: the **Power Cuts Guide**. It covers the free UKPN key, choosing the area by postcode, and reading the page.
 
 # 10. Your Own Pages
 
@@ -247,3 +250,4 @@ The Lynx-Tx log shows each card's looks, with any problems: `journalctl -u lynx-
 |---|---|---|
 | 1.0 | 11 December 2026 | First edition: teletext on, page numbers and the coloured keys, the index and How to watch, the logbook, website pages, wiki pages, MIC (the Monitoring & Information Centre), your own pages and the Christmas card |
 | 1.1 | 11 December 2026 | The clock cracker on P123 (Section 10.3); your own pages on the index with `DE,Index:` (Section 10.1) |
+| 1.2 | 15 December 2026 | The LynxFax cards on a page of their own, reached from the buttons at the top (Section 2); power cuts on page 820 (Section 9 and the Power Cuts Guide) |
