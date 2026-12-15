@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+"""LynxFax power cuts from UK Power Networks (the National Energy Outage
+API, near real-time, planned and unplanned).
+
+One page (820 by default, --page): the cuts now in the area (postcode
+areas and districts, --postcodes "CT TN23-TN30"; or within --radius km of a
+centre, for cuts UKPN give no postcode for), one a line (postcode district and place, customers off, since
+when, and when supply is expected back), then the planned work of the next
+two days on a subpage of its own. Run every quarter of an hour by Lynx-Tx
+(the LynxFax power cuts card): UKPN refresh the data every 15 minutes.
+
+    python3 ttx_powercuts.py --postcodes "CT TN23-TN30" --area "East Kent" --post http://127.0.0.1:8080
+    python3 ttx_powercuts.py --centre 51.081 1.166 --out preview/   # just write the page
+    python3 ttx_powercuts.py --save saved.json ...                  # keep UKPN's answer
+    python3 ttx_powercuts.py --from-file saved.json --out preview/  # build from it
+    python3 ttx_powercuts.py --from-file saved.json --fields        # what UKPN sends
+
+UKPN's open data portal key (free: register at
+ukpowernetworks.opendatasoft.com, then Account, API keys) goes in
+config/ukpn_key, or UKPN_KEY; never in the repo. Without one, the call is
+made anyway, for while the dataset is open to all.
+
+The data is UKPN's under CC BY 4.0: every page credits them. It is not
+every cut: UKPN leave out faults of five customers or fewer that they
+cannot group, and place each cut from grouped postcodes, not the exact
+spot. The page says so, and gives 105, the national power cut number.
+
+The repeater site is never named on air: a place found as Paddlesworth is
+shown by its postcode district and council area instead.
+"""
+import argparse
+import datetime
+import json
+import math
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:                     # pragma: no cover
+    ZoneInfo = None
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import teletext  # noqa: E402
+
+RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, WHITE = (chr(c) for c in range(1, 8))
+DOUBLE, NEWBG = "\x0d", "\x1d"
+RULE = "\x14" + "," * 39
+CYCLE_S = 15                            # seconds a subpage shows
+LINES = 13                              # cuts a subpage (rows 6 to 18)
+
+DATASET = "https://ukpowernetworks.opendatasoft.com/api/explore/v2.1/catalog/datasets/ukpn-national-energy-outage"
+POSTCODES = "https://api.postcodes.io/postcodes"     # reverse lookup, no key needed
+AGENT = "LynxFax/1.0 (G8YTZ)"
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG = os.path.join(HERE, "..", "config")
+NEVER_ON_AIR = ("paddlesworth",)        # the site owners' wish (Dec 2026)
+
+# Examples for the card: the middle of the area and how far out to look.
+EXAMPLES = {"East Kent": (51.180, 1.150, 30), "Mid Kent": (51.290, 0.600, 25)}
+
+
+# -- reading UKPN's records -----------------------------------------------------
+# The National Energy Outage fields as UKPN publish them; other names that
+# mean the same are tried too, so a renamed field costs nothing.
+
+FIELDS = {
+    "id": ("fault_id", "incident_id", "incidentid", "reference", "id"),
+    "customers": ("confirmed_off", "customers_affected", "customer_count", "no_of_customers",
+                  "number_of_customers", "customers"),
+    "predicted": ("predicted_off", "estimated_off"),
+    "status": ("status", "incident_status", "job_status"),
+    "planned": ("planned", "is_planned", "outage_type", "type", "category"),
+    "start": ("outage_start_date", "date_of_reported_fault", "planned_outage_start_date",
+              "start_time", "start_date", "loggedtime"),
+    "etr": ("etr", "estimated_restoration_time", "estimated_restoration_date",
+            "planned_outage_end_date", "estimatedtimetillresolution"),
+    "restored": ("date_of_restoration", "restoration_date", "restored_date"),
+    "as_at": ("as_at_date", "upload_date", "last_updated", "updated"),
+    "area": ("licence_area", "area", "region"),
+}
+CLOSED = re.compile(r"complete|resolved|restored|closed|cancel", re.I)
+
+
+def field(rec, what):
+    for name in FIELDS[what]:
+        v = rec.get(name)
+        if v not in (None, ""):
+            return v
+    return None
+
+
+OUTCODE = re.compile(r"\b([A-Z]{1,2}[0-9][0-9A-Z]?)(?:\s+[0-9])?\b")
+
+
+def districts(rec):
+    """The postcode districts a cut covers, in UKPN's order, once each. UKPN
+    send the sectors as a list in a string: '["CT19 5","CT20 1"]', or
+    '["To Be Confirmed"]' while they do not yet know."""
+    raw = rec.get("postcode")
+    if raw is None:
+        raw = next((v for k, v in rec.items() if "postcode" in k.lower()), None)
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            pass
+    items = raw if isinstance(raw, list) else [raw or ""]
+    out = []
+    for item in items:
+        for m in OUTCODE.finditer(str(item).upper()):
+            if m.group(1) not in out:
+                out.append(m.group(1))
+    return out
+
+
+def parse_area(spec):
+    """'CT TN23-TN30 ME13' to a test for a postcode district: a postcode area
+    (CT: every CT district), one district (ME13), or a run of them."""
+    rules = []
+    for tok in re.split(r"[\s,;]+", (spec or "").upper().strip()):
+        if not tok:
+            continue
+        m = re.match(r"^([A-Z]{1,2})(?:(\d{1,2})([A-Z]?)(?:-\1?(\d{1,2})[A-Z]?)?)?$", tok)
+        if not m:
+            raise ValueError(f"'{tok}': postcode areas and districts, such as CT, TN23-TN30, ME13")
+        area, lo, letter, hi = m.group(1), m.group(2), m.group(3), m.group(4)
+        if lo is None:
+            rules.append((area, None, None, ""))
+        else:
+            rules.append((area, int(lo), int(hi) if hi else int(lo), letter if not hi else ""))
+    return rules
+
+
+def in_area(district, rules):
+    m = re.match(r"^([A-Z]{1,2})(\d{1,2})([A-Z]?)$", district)
+    if not m:
+        return False
+    area, num, letter = m.group(1), int(m.group(2)), m.group(3)
+    for a, lo, hi, want_letter in rules:
+        if a != area:
+            continue
+        if lo is None or (lo <= num <= hi and (not want_letter or want_letter == letter)):
+            return True
+    return False
+
+
+def point(rec):
+    """(latitude, longitude) of the cut, or None."""
+    p = rec.get("geo_point_2d")
+    if isinstance(p, dict) and p.get("lat") is not None:
+        return float(p["lat"]), float(p["lon"])
+    if isinstance(p, (list, tuple)) and len(p) == 2:
+        return float(p[0]), float(p[1])
+    for la, lo in (("location_latitude", "location_longitude"), ("latitude", "longitude"),
+                   ("lat", "lon"), ("lat", "lng")):
+        if rec.get(la) not in (None, "") and rec.get(lo) not in (None, ""):
+            return float(rec[la]), float(rec[lo])
+    return None
+
+
+def stamp(v):
+    """An aware UTC datetime from UKPN's ISO times, or None."""
+    if not v:
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(str(v).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:                # no zone given: UK time
+        t = t.replace(tzinfo=ZoneInfo("Europe/London") if ZoneInfo else datetime.timezone.utc)
+    return t.astimezone(datetime.timezone.utc)
+
+
+def number(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def is_planned(rec):
+    v = field(rec, "planned")
+    if isinstance(v, bool):
+        return v
+    v = str(v or "").strip()
+    if re.search(r"unplan", v, re.I):
+        return False
+    return bool(re.search(r"^(true|yes|1)$|plan", v, re.I))
+
+
+def km(a, b):
+    """Great-circle distance between two (lat, lon), in km."""
+    la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
+    h = (math.sin((la2 - la1) / 2) ** 2
+         + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2)
+    return 6371 * 2 * math.asin(math.sqrt(h))
+
+
+def cuts(records, rules, centre, radius, now):
+    """(cuts now, planned work ahead), each a list of dicts, the newest record
+    (as_at) of each fault only. A cut is in the area when one of its postcode
+    districts is (rules), or, with no districts to go on, when its map point
+    is within radius km of the centre."""
+    latest = {}
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        fid = str(field(rec, "id") or "")
+        if not fid:
+            continue
+        at = stamp(field(rec, "as_at")) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+        if fid not in latest or at >= latest[fid][0]:
+            latest[fid] = (at, rec)
+    now_list, ahead = [], []
+    for at, rec in latest.values():
+        # The status says when a cut is over: a restoration time alone does
+        # not, as UKPN give one for the first customers back while others are
+        # still off (Dec 2026: "Awaiting", 30 off, restoration time set).
+        status = str(field(rec, "status") or "")
+        if CLOSED.search(status):
+            continue
+        ds = districts(rec)
+        p = point(rec)
+        if rules and ds:
+            mine = [d for d in ds if in_area(d, rules)]
+            if not mine:
+                continue
+        elif centre and p is not None and km(centre, p) <= radius:
+            mine = ds
+        else:
+            continue
+        n = number(field(rec, "customers"))
+        if n is None:
+            n = number(field(rec, "predicted"))
+        start, etr = stamp(field(rec, "start")), stamp(field(rec, "etr"))
+        c = {"id": str(field(rec, "id")), "where": p, "customers": n, "start": start, "etr": etr,
+             "planned": is_planned(rec), "districts": mine}
+        if start and start > now + datetime.timedelta(minutes=2):
+            if c["planned"] and start < now + datetime.timedelta(days=2):
+                ahead.append(c)
+            continue
+        if n is not None and n <= 0:
+            continue                    # nobody off now
+        now_list.append(c)
+    now_list.sort(key=lambda c: (-(c["customers"] or 0), c["id"]))
+    ahead.sort(key=lambda c: (c["start"], c["id"]))
+    return now_list, ahead
+
+
+def fetch(key):
+    """Every record UKPN have now, in one call (the JSON export)."""
+    url = DATASET + "/exports/json?" + urllib.parse.urlencode({"timezone": "UTC"})
+    headers = {"User-Agent": AGENT, "Accept": "application/json"}
+    if key:
+        headers["Authorization"] = f"Apikey {key}"
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise SystemExit(f"UKPN refused the call (HTTP {e.code}): it needs a key from "
+                             "ukpowernetworks.opendatasoft.com (Account, API keys)")
+        if e.code == 404:
+            raise SystemExit("UKPN: no such dataset (HTTP 404); has it been renamed?")
+        if e.code == 429:
+            raise SystemExit("UKPN: too many calls (HTTP 429); try less often")
+        raise
+    if isinstance(data, dict):
+        data = data.get("results") or data.get("records") or []
+    if not isinstance(data, list):
+        raise SystemExit("UKPN sent something that is not a list of records")
+    return data
+
+
+# -- naming the places ----------------------------------------------------------
+
+def place_label(r):
+    """'CT19 Cheriton' from a postcodes.io answer; never the repeater site."""
+    if not r:
+        return None
+    outcode = r.get("outcode") or ""
+    parish = r.get("parish") or ""
+    if not parish or "unparished" in parish.lower():
+        parish = r.get("admin_ward") or ""
+    parish = re.sub(r"\s*\(.*?\)\s*", "", parish)          # "Folkestone (Harbour)" and the like
+    name = parish or r.get("admin_district") or ""
+    if any(w in name.lower() for w in NEVER_ON_AIR):
+        # The council area instead, its first town only ("Folkestone and Hythe": Folkestone).
+        name = re.split(r" and | & |, ", r.get("admin_district") or "")[0]
+        if any(w in name.lower() for w in NEVER_ON_AIR):
+            name = ""
+    return f"{outcode} {name}".strip() or None
+
+
+def town(r):
+    """The first town of a council area: 'Folkestone and Hythe' to Folkestone."""
+    for name in (r or {}).get("admin_district") or []:
+        name = re.split(r" and | & |, ", name or "")[0].strip()
+        if name and not any(w in name.lower() for w in NEVER_ON_AIR):
+            return name
+    return ""
+
+
+def name_places(found, cache, lookup=True):
+    """A label for every cut: its first postcode district and that district's
+    town (postcodes.io, kept in the cache), '+2' for two more districts.
+    A cut with no districts: named from its map point."""
+    for c in found:
+        for d in c.get("districts") or []:
+            k = "D:" + d
+            if k in cache or not lookup:
+                continue
+            req = urllib.request.Request(f"https://api.postcodes.io/outcodes/{d}",
+                                         headers={"User-Agent": AGENT})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    cache[k] = town(json.loads(r.read().decode("utf-8")).get("result"))
+            except urllib.error.HTTPError as e:
+                cache[k] = "" if e.code == 404 else None
+            except Exception as e:
+                print(f"postcodes.io: {e}", file=sys.stderr)
+                lookup = False                  # names are a nicety: carry on without
+            if cache.get(k) is None:
+                cache.pop(k, None)
+    for c in found:
+        ds = c.get("districts") or []
+        if ds:
+            more = f" +{len(ds) - 1}" if len(ds) > 1 else ""
+            place = cache.get("D:" + ds[0]) or ""
+            c["label"] = (f"{ds[0]} {place}"[:20 - len(more)] + more).strip()
+    rest = [c for c in found if not c.get("districts") and c.get("where")]
+
+    def key(p):
+        return f"{p[0]:.3f},{p[1]:.3f}"
+    todo = [c for c in rest if key(c["where"]) not in cache]
+    if todo and lookup:
+        for i in range(0, len(todo), 100):
+            batch = todo[i:i + 100]
+            body = json.dumps({"geolocations": [
+                {"latitude": c["where"][0], "longitude": c["where"][1], "radius": 2000, "limit": 1}
+                for c in batch]}).encode()
+            req = urllib.request.Request(POSTCODES, data=body, method="POST",
+                                         headers={"Content-Type": "application/json",
+                                                  "User-Agent": AGENT})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    answers = json.loads(r.read().decode("utf-8")).get("result") or []
+            except Exception as e:              # names are a nicety: carry on without
+                print(f"postcodes.io: {e}", file=sys.stderr)
+                break
+            for c, a in zip(batch, answers):
+                got = (a or {}).get("result") or []
+                cache[key(c["where"])] = place_label(got[0] if got else None) or ""
+    for c in rest:
+        label = cache.get(key(c["where"])) or ""
+        c["label"] = label or f"{c['where'][0]:.2f}N {abs(c['where'][1]):.2f}{'E' if c['where'][1] >= 0 else 'W'}"
+    for c in found:
+        c.setdefault("label", "Not yet known")
+
+
+# -- the page -------------------------------------------------------------------
+
+def banner(sub, updated):
+    top = BLUE + NEWBG + YELLOW + DOUBLE + " POWER CUTS"
+    right = f"Updated {updated} " if updated else ""
+    room = 37 - len(right)                  # 40, less the three colour codes
+    line3 = (" " + sub)[:room]
+    return {1: top, 2: top, 3: BLUE + NEWBG + WHITE + f"{line3:<{room}}" + right, 4: RULE}
+
+
+def footer(rows, fast):
+    rows[21] = CYAN + " Not every cut is listed. Power cut?"
+    rows[22] = CYAN + " Call 105, free, any time." + WHITE + " Data:"
+    rows[23] = WHITE + " UK Power Networks, CC BY 4.0"
+    rows[24] = fast
+    return rows
+
+
+def hhmm(t, tz):
+    return (t.astimezone(tz) if tz else t).strftime("%H%M") if t else "  - "
+
+
+def now_line(c, tz, now):
+    """CT19 Cheriton      120 1432 1830: one cut now."""
+    n = c["customers"]
+    since = hhmm(c["start"], tz)
+    if c["start"] and (now - c["start"]) > datetime.timedelta(hours=20):
+        since = (c["start"].astimezone(tz) if tz else c["start"]).strftime("%a")
+    back = hhmm(c["etr"], tz) if c["etr"] and c["etr"] > now - datetime.timedelta(minutes=30) else "  ? "
+    colour = CYAN if c["planned"] else WHITE
+    return (colour + f"{c['label'][:20]:<20}" + YELLOW + (f"{n:>5}" if n is not None else "    ?")
+            + GREEN + f"{since:>4}" + WHITE + " " + f"{back:>4}")
+
+
+def ahead_line(c, tz):
+    """CT20 Folkestone  Wed 0900-1500   40: planned work."""
+    s = c["start"].astimezone(tz) if tz else c["start"]
+    e = (c["etr"].astimezone(tz) if tz else c["etr"]) if c["etr"] else None
+    when = s.strftime("%a %H%M") + ("-" + e.strftime("%H%M") if e else "     ")
+    n = c["customers"]
+    return (WHITE + f"{c['label'][:17]:<17}" + CYAN + f"{when:<14}" + YELLOW
+            + (f"{n:>5}" if n is not None else ""))
+
+
+def tti(no, subs, links, description):
+    lines = [f"DE,{description}", f"CT,{CYCLE_S},T"]
+    many = len(subs) > 1
+    for j, rows in enumerate(subs, 1):
+        lines += [f"PN,{no:03X}{j if many else 0:02X}", f"SC,{j if many else 0:04X}", "PS,8000"]
+        for r in sorted(rows):
+            codes = teletext.from_text(rows[r])[:40]
+            lines.append(f"OL,{r}," + "".join("\x1b" + chr(c + 0x40) if c < 0x20 else chr(c)
+                                              for c in codes))
+        lines.append("FL," + ",".join(f"{p:03X}" for p in links))
+    return "\r\n".join(lines) + "\r\n"
+
+
+def build(now_cuts, ahead, area, page, tz, updated, fast, links, unavailable=False):
+    """The page's TTI text."""
+    where = area or "the area"
+    subs = []
+    if unavailable:
+        rows = banner(where, "")
+        rows[7] = WHITE + " Power cut information is not"
+        rows[8] = WHITE + " available at the moment."
+        rows[10] = WHITE + " For the latest, call 105 or see"
+        rows[11] = WHITE + " ukpowernetworks.co.uk"
+        subs.append(footer(rows, fast))
+    else:
+        total = sum(c["customers"] or 0 for c in now_cuts)
+        chunks = [now_cuts[i:i + LINES] for i in range(0, len(now_cuts), LINES)] or [[]]
+        for k, chunk in enumerate(chunks):
+            rows = banner(where + (f"  {k + 1}/{len(chunks)}" if len(chunks) > 1 else ""), updated)
+            if not now_cuts:
+                rows[7] = GREEN + " No power cuts reported in"
+                rows[8] = GREEN + " " + where[:36] + "."
+                if ahead:
+                    rows[10] = WHITE + " Planned work in the next two days"
+                    rows[11] = WHITE + " follows on the next subpage."
+            else:
+                rows[5] = CYAN + f"{'Area':<20} {'Cust':>5} {'Off':>4}  {'Back':>4}"
+                for i, c in enumerate(chunk):
+                    rows[6 + i] = now_line(c, tz, now_utc())
+                rows[19] = (WHITE + f" {len(now_cuts)} cut{'s' if len(now_cuts) != 1 else ''}, "
+                            + YELLOW + f"{total}" + WHITE + " customers off")
+            subs.append(footer(rows, fast))
+        for k in range(0, len(ahead), LINES):
+            chunk = ahead[k:k + LINES]
+            rows = banner("Planned: next 2 days", updated)
+            rows[5] = CYAN + f"{'Area':<17} {'When':<14} {'Cust':>5}"
+            for i, c in enumerate(chunk):
+                rows[6 + i] = ahead_line(c, tz)
+            subs.append(footer(rows, fast))
+    return tti(page, subs, links, f"Index: Power cuts: {where}")
+
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+# -- running --------------------------------------------------------------------
+
+def send(base, name, text):
+    req = urllib.request.Request(f"{base.rstrip('/')}/api/teletext/page/{name}",
+                                 data=None if text is None else text.encode("latin-1"),
+                                 method="DELETE" if text is None else "POST",
+                                 headers={"Content-Type": "text/plain"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        r.read()
+
+
+def locator_point(loc):
+    """The middle of a Maidenhead square (4, 6 or 8 characters): (lat, lon)."""
+    loc = re.sub(r"[^A-Za-z0-9]", "", loc or "").upper()
+    if not re.match(r"^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$", loc):
+        raise ValueError(f"'{loc}' is not a locator (JO01, JO01HB)")
+    lon = (ord(loc[0]) - 65) * 20 - 180 + int(loc[2]) * 2
+    lat = (ord(loc[1]) - 65) * 10 - 90 + int(loc[3])
+    w, h = 2.0, 1.0
+    if len(loc) >= 6:
+        w, h = w / 24, h / 24
+        lon += (ord(loc[4]) - 65) * w
+        lat += (ord(loc[5]) - 65) * h
+    if len(loc) == 8:
+        w, h = w / 10, h / 10
+        lon += int(loc[6]) * w
+        lat += int(loc[7]) * h
+    return round(lat + h / 2, 4), round(lon + w / 2, 4)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--page", default="820", help="the page (100 to 8FF)")
+    ap.add_argument("--area", default="", help="the area's name on the page (East Kent)")
+    ap.add_argument("--postcodes", default="",
+                    help="the area as postcode areas and districts: \"CT TN23-TN30\"")
+    ap.add_argument("--centre", nargs=2, type=float, metavar=("LAT", "LON"),
+                    help="the middle of the area, for cuts with no postcode")
+    ap.add_argument("--locator", default="", help="or the repeater's locator, as the middle")
+    ap.add_argument("--radius", type=float, default=30, help="km from the middle")
+    ap.add_argument("--weather", default="", help="the weather's page, for the yellow key")
+    ap.add_argument("--tz", default="Europe/London")
+    ap.add_argument("--key-file", default=os.path.join(CONFIG, "ukpn_key"))
+    ap.add_argument("--stale-min", type=int, default=60,
+                    help="minutes without fresh data before the page says it has none")
+    ap.add_argument("--no-names", action="store_true", help="no postcodes.io lookups")
+    ap.add_argument("--from-file", help="UKPN's answer, saved by --save")
+    ap.add_argument("--save", help="also keep UKPN's answer here")
+    ap.add_argument("--fields", action="store_true", help="list the fields UKPN send, and stop")
+    ap.add_argument("--out", help="also write the TTI file here")
+    ap.add_argument("--post", action="append", default=[], help="Lynx-Tx address (repeat)")
+    ap.add_argument("--state", default=os.path.join(CONFIG, "ttx_powercuts.json"))
+    a = ap.parse_args()
+
+    if not re.match(r"^[1-8][0-9A-Fa-f]{2}$", a.page):
+        raise SystemExit("the page is 100 to 8FF")
+    page = int(a.page, 16)
+    try:
+        rules = parse_area(a.postcodes)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    centre = None
+    if a.centre:
+        centre = tuple(a.centre)
+    elif a.locator:
+        centre = locator_point(a.locator)
+    if not rules and not centre:
+        raise SystemExit("give the area: --postcodes \"CT TN23-TN30\", or --centre LAT LON / --locator")
+    tz = ZoneInfo(a.tz) if ZoneInfo and a.tz else None
+    try:
+        with open(a.state) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    st.setdefault("names", {})
+    st.setdefault("sent", {})
+
+    problem = ""
+    records = None
+    try:
+        if a.from_file:
+            with open(a.from_file) as f:
+                records = json.load(f)
+            if isinstance(records, dict):
+                records = records.get("results") or records.get("records") or []
+        else:
+            key = os.environ.get("UKPN_KEY", "").strip()
+            if not key and os.path.exists(a.key_file):
+                key = open(a.key_file).read().strip()
+            records = fetch(key)
+            if a.save:
+                with open(a.save, "w") as f:
+                    json.dump(records, f)
+    except SystemExit as e:
+        problem = str(e)
+    except Exception as e:
+        problem = f"UKPN: {e}"
+
+    if a.fields:
+        if problem:
+            raise SystemExit(problem)
+        keys = {}
+        for rec in records or []:
+            for k, v in rec.items():
+                keys.setdefault(k, v)
+        print(f"{len(records or [])} records; fields:")
+        for k, v in sorted(keys.items()):
+            print(f"  {k}: {json.dumps(v)[:60]}")
+        return
+
+    now = now_utc()
+    if records is not None:
+        recognised = sum(1 for r in records if isinstance(r, dict) and field(r, "id"))
+        if records and not recognised:
+            problem = "UKPN's records have no fault id this script knows: run with --fields"
+            records = None
+    links_weather = int(a.weather, 16) if re.match(r"^[1-8][0-9A-Fa-f]{2}$", a.weather or "") else 0
+    fast = teletext.fastext("Logbook", "Watch", "Weather" if links_weather else "", "Index")
+    links = [0x200, 0x300, links_weather or 0x100, 0x100, 0x100, 0x8FF]
+
+    if records is not None:
+        now_cuts, ahead = cuts(records, rules, centre, a.radius, now)
+        name_places(now_cuts + ahead, st["names"], lookup=not (a.no_names or a.from_file))
+        if len(st["names"]) > 2000:                 # keep the cache small
+            st["names"] = dict(list(st["names"].items())[-1000:])
+        ats = [stamp(field(r, "as_at")) for r in records if isinstance(r, dict)]
+        ats = [t for t in ats if t]
+        fresh = max(ats) if ats else now
+        updated = (fresh.astimezone(tz) if tz else fresh).strftime("%H%M")
+        text = build(now_cuts, ahead, a.area, page, tz, updated, fast, links)
+        if not a.from_file:
+            st["last_ok"] = time.time()
+        summary = (f"{len(now_cuts)} cut{'s' if len(now_cuts) != 1 else ''} now "
+                   f"({sum(c['customers'] or 0 for c in now_cuts)} customers), "
+                   f"{len(ahead)} planned, of {len(records)} UKPN records")
+    else:
+        age = time.time() - float(st.get("last_ok") or 0)
+        if age < a.stale_min * 60 and not a.out:
+            print(f"{problem}; the page on air is {int(age // 60)} min old, kept for now")
+            sys.exit(1)
+        text = build([], [], a.area, page, tz, "", fast, links, unavailable=True)
+        summary = f"{problem}; page shows no information"
+
+    name = f"PC{page:03X}"
+    if a.out:
+        os.makedirs(a.out, exist_ok=True)
+        with open(os.path.join(a.out, name + ".tti"), "w", encoding="latin-1", newline="") as f:
+            f.write(text)
+    sent = failed = 0
+    for base in a.post:
+        had = st["sent"].setdefault(base, {})
+        for old in [n for n in had if n != name]:   # the page moved
+            try:
+                send(base, old, None)
+            except Exception:
+                pass
+            had.pop(old, None)
+        if had.get(name) == text:
+            continue
+        try:
+            send(base, name, text)
+            had[name] = text
+            sent += 1
+        except Exception as e:
+            print(f"{base}: {name} not sent: {e}", file=sys.stderr)
+            failed += 1
+    if not a.from_file:
+        os.makedirs(os.path.dirname(os.path.abspath(a.state)), exist_ok=True)
+        tmp = a.state + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(st, f)
+        os.replace(tmp, a.state)
+    if a.post:
+        summary += ", sent" if sent else ", no change"
+    print(f"Page {page:03X}: {summary}")
+    sys.exit(1 if failed or problem else 0)
+
+
+if __name__ == "__main__":
+    main()
