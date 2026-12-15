@@ -392,8 +392,11 @@ def now_line(c, tz, now):
     """CT19 Cheriton      120 1432 1830: one cut now."""
     n = c["customers"]
     since = hhmm(c["start"], tz)
-    if c["start"] and (now - c["start"]) > datetime.timedelta(hours=20):
-        since = (c["start"].astimezone(tz) if tz else c["start"]).strftime("%a")
+    if c["start"]:                      # before today: the day, as 2306 reads as tonight
+        start_l = c["start"].astimezone(tz) if tz else c["start"]
+        now_l = now.astimezone(tz) if tz else now
+        if start_l.date() != now_l.date():
+            since = start_l.strftime("%a")
     back = hhmm(c["etr"], tz) if c["etr"] and c["etr"] > now - datetime.timedelta(minutes=30) else "  ? "
     colour = CYAN if c["planned"] else WHITE
     return (colour + f"{c['label'][:20]:<20}" + YELLOW + (f"{n:>5}" if n is not None else "    ?")
@@ -475,6 +478,27 @@ def send(base, name, text):
                                  headers={"Content-Type": "text/plain"})
     with urllib.request.urlopen(req, timeout=15) as r:
         r.read()
+
+
+def neighbours(bases, page):
+    """(previous, next) page on air either side of this one, going round at
+    the ends, from Lynx-Tx's own list; None if no Lynx-Tx answered."""
+    for base in bases:
+        try:
+            req = urllib.request.Request(f"{base.rstrip('/')}/api/teletext",
+                                         headers={"User-Agent": AGENT})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                pages = json.loads(r.read().decode("utf-8")).get("pages") or []
+        except Exception:
+            continue
+        nos = sorted({int(x["page"], 16) for x in pages
+                      if re.match(r"^[1-8][0-9A-F]{2}$", str(x.get("page", "")))} - {page})
+        if not nos:
+            return None
+        before = [n for n in nos if n < page]
+        after = [n for n in nos if n > page]
+        return (before[-1] if before else nos[-1]), (after[0] if after else nos[0])
+    return None
 
 
 def locator_point(loc):
@@ -582,9 +606,14 @@ def main():
         if records and not recognised:
             problem = "UKPN's records have no fault id this script knows: run with --fields"
             records = None
-    links_weather = int(a.weather, 16) if re.match(r"^[1-8][0-9A-Fa-f]{2}$", a.weather or "") else 0
-    fast = teletext.fastext("Logbook", "Watch", "Weather" if links_weather else "", "Index")
-    links = [0x200, 0x300, links_weather or 0x100, 0x100, 0x100, 0x8FF]
+    # Green the page before, yellow the page after (Justin, 15 Dec 2026), as
+    # the pages on air stand; with no Lynx-Tx to ask, the weather and the index.
+    near = neighbours(a.post, page)
+    if near is None:
+        w = int(a.weather, 16) if re.match(r"^[1-8][0-9A-Fa-f]{2}$", a.weather or "") else 0x100
+        near = (w, 0x100)
+    fast = teletext.fastext("Logbook", "Previous", "Next", "Index")
+    links = [0x200, near[0], near[1], 0x100, 0x100, 0x8FF]
 
     if records is not None:
         now_cuts, ahead = cuts(records, rules, centre, a.radius, now)
