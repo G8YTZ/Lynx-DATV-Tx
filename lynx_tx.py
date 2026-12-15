@@ -5178,12 +5178,17 @@ PAGE = """<!DOCTYPE html>
   .tweaks .form-range { margin-bottom: 0; }
   .status-off { color: #9ca3af; }
   .big-btn { font-size: 1.3em; padding: 0.6em; }
+  /* Two views of one page (15 Dec 2026): the transmitter at /, LynxFax at
+     /lynxfax. Both keep every card, so the scripts find all they look for. */
+  body.v-lynxfax .tx-view { display: none; }
+  body:not(.v-lynxfax) #view-lynxfax { display: none; }
 </style>
-</head><body>
+</head><body class="%%VIEW%%">
 <div class="container-fluid py-3">
 
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <h4 class="mb-0 me-3">&#x1F4E1; Lynx-Tx</h4>
+    %%NAV%%
     <span class="btn btn-sm" id="tx-badge"
           style="background:#3a4a63;color:#fff;cursor:default">IDLE</span>
     <span class="btn btn-sm" id="call-badge"
@@ -5210,6 +5215,7 @@ PAGE = """<!DOCTYPE html>
     </span>
   </div>
 
+  <div class="tx-view">
   <div class="row g-3">
 
     <div class="col-lg-4">
@@ -6121,6 +6127,9 @@ PAGE = """<!DOCTYPE html>
     </div>
   </div>
 
+  </div>
+
+  <div id="view-lynxfax">
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
@@ -6508,6 +6517,9 @@ PAGE = """<!DOCTYPE html>
     </div>
   </div>
 
+  </div>
+
+  <div class="tx-view">
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
@@ -6583,6 +6595,7 @@ PAGE = """<!DOCTYPE html>
         </div>
       </div>
     </div>
+  </div>
   </div>
 </div>
 
@@ -8183,7 +8196,7 @@ SWITCH_PAGE = """<!DOCTYPE html>
 <div class="container-fluid py-3">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <h4 class="mb-0 me-3">&#x1F39B;&#xFE0F; Lynx-Tx &mdash; Switching</h4>
-    <a href="/" class="btn btn-sm btn-outline-light">&larr; Back to the transmitter</a>
+    %%NAV%%
     <span class="ms-auto small" id="run">&mdash;</span>
   </div>
 
@@ -8332,7 +8345,7 @@ MEDIA_PAGE = """<!DOCTYPE html>
 
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <h4 class="mb-0 me-3">&#x1F4C1; Lynx-Tx &mdash; Media</h4>
-    <a href="/" class="btn btn-sm btn-outline-light">&larr; Back to the transmitter</a>
+    %%NAV%%
     <span class="ms-auto text-muted small" id="disk">&mdash;</span>
   </div>
 
@@ -8549,14 +8562,34 @@ def api_media_delete(name: str):
     return {"success": True}
 
 
+# -- The pages' navigation ------------------------------------------------------
+# One row of buttons along the top of every page (Justin, 15 Dec 2026): add a
+# page here and it appears on all of them.
+NAV_PAGES = [("tx", "/", "&#x1F4E1; Transmitter"),
+             ("lynxfax", "/lynxfax", "&#x1F4FA; LynxFax"),
+             ("switch", "/switch", "&#x1F39B;&#xFE0F; Switching"),
+             ("media", "/media", "&#x1F4C1; Media"),
+             ("monitor", "/monitor", "&#x1F4C8; TX monitor")]
+
+
+def nav(active: str) -> str:
+    return "<span class=\"btn-group btn-group-sm me-2\" role=\"group\">" + "".join(
+        f'<a href="{href}" class="btn btn-sm {"btn-light" if key == active else "btn-outline-light"}">{label}</a>'
+        for key, href, label in NAV_PAGES) + "</span>"
+
+
+def page_view(html: str, active: str, view: str = "") -> str:
+    return html.replace("%%NAV%%", nav(active)).replace("%%VIEW%%", view)
+
+
 @app.get("/media", response_class=HTMLResponse)
 def media_page():
-    return MEDIA_PAGE
+    return page_view(MEDIA_PAGE, "media")
 
 
 @app.get("/switch", response_class=HTMLResponse)
 def switch_page():
-    return SWITCH_PAGE
+    return page_view(SWITCH_PAGE, "switch")
 
 
 # The TX monitor: a live spectrum from the LibreSDR's own receiver
@@ -8581,7 +8614,13 @@ except Exception as e:
 
 @app.get("/", response_class=HTMLResponse)
 def page():
-    return PAGE
+    return page_view(PAGE, "tx")
+
+
+@app.get("/lynxfax", response_class=HTMLResponse)
+def page_lynxfax():
+    """The LynxFax cards: the same page, showing only them."""
+    return page_view(PAGE, "lynxfax", "v-lynxfax")
 
 
 if __name__ == "__main__":
