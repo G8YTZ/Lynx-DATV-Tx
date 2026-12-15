@@ -60,7 +60,6 @@ RULE = "\x14" + "," * 39
 CYCLE_S = 15                            # seconds a subpage shows
 LINES = 13                              # cuts a subpage (rows 6 to 18)
 
-DATASET = "https://ukpowernetworks.opendatasoft.com/api/explore/v2.1/catalog/datasets/ukpn-national-energy-outage"
 NGED_API = "https://connecteddata.nationalgrid.co.uk/api/3/action/datastore_search"
 NGED_RESOURCE = "a1365982-4e05-463c-8304-8323a2ba0ccd"     # Live Detailed Power Cuts
 
@@ -74,9 +73,20 @@ OPERATORS = {
              "credit": " National Grid Electricity Distribution", "web": " nationalgrid.co.uk",
              "key_file": "nged_key", "env": "NGED_KEY"},
     "ssen": {"name": "SSEN Distribution", "short": "SSEN",
-             "credit": " SSEN Distribution open data", "web": " ssen.co.uk/powertrack",
+             "credit": " SSEN Distribution, CC BY 4.0", "web": " ssen.co.uk/powertrack",
              "key_file": "ssen_key", "env": "SSEN_KEY"},
+    "npg": {"name": "Northern Powergrid", "short": "Northern Powergrid",
+            "credit": " Northern Powergrid open data", "web": " northernpowergrid.com",
+            "key_file": "npg_key", "env": "NPG_KEY",
+            "portal": "https://northernpowergrid.opendatasoft.com", "dataset": "live-power-cuts-data"},
+    "spen": {"name": "SP Energy Networks", "short": "SPEN",
+             "credit": " SP Energy Networks, CC BY 4.0", "web": " spenergynetworks.co.uk",
+             "key_file": "spen_key", "env": "SPEN_KEY",
+             "portal": "https://spenergynetworks.opendatasoft.com",
+             "dataset": "distribution-network-live-outages"},
 }
+OPERATORS["ukpn"].update(portal="https://ukpowernetworks.opendatasoft.com",
+                         dataset="ukpn-national-energy-outage")
 SSEN_API = "https://external.distribution.prd.ssen.co.uk/opendataportal-prd/v4/api/getallfaults"
 # SSEN's job states seen on cuts still live (A, I, IN, OR); anything else on
 # an HV or LV fault is taken as over, not guessed at. PSI is planned work.
@@ -293,7 +303,32 @@ def fetch(key):
         return fetch_nged(key)
     if OP is OPERATORS["ssen"]:
         return fetch_ssen()
-    return fetch_ukpn(key)
+    rows = fetch_huwise(key)
+    if OP is OPERATORS["npg"]:
+        return [npg_record(r) for r in rows if isinstance(r, dict)]
+    return rows
+
+
+# Northern Powergrid keep a planned job's status number once it is done, so
+# their own message decides (a sample of their feed, Oct 2026: "The
+# scheduled work has now been completed" on status 6, as live faults are).
+NPG_OVER = re.compile(r"has now been completed|restored power to all|power (has been|is now) restored", re.I)
+
+
+def npg_record(r):
+    """One Northern Powergrid row (a row a postcode) in the national names."""
+    planned = bool(re.search(r"planned", str(r.get("natureofoutage") or ""), re.I))
+    over = bool(NPG_OVER.search(str(r.get("customerstagesequencemessage") or "")))
+    pcs = r.get("postcode")
+    return {"fault_id": r.get("incidentid") or r.get("reference"),
+            "confirmed_off": r.get("totalconfirmedpowercut"),
+            "status": "Complete" if over else ("Awaiting" if planned else "In Progress"),
+            "planned": "TRUE" if planned else "FALSE",
+            "outage_start_date": r.get("loggedtime"),
+            "etr": r.get("estimatedtimetillresolution"),
+            "postcode": json.dumps(pcs if isinstance(pcs, list) else [pcs or ""]),
+            "geo_point_2d": {"lat": r.get("lat"), "lon": r.get("lng")} if r.get("lat") is not None else {},
+            "as_at_date": r.get("updatedate") or r.get("insertdate")}
 
 
 def fetch_ssen():
@@ -365,9 +400,12 @@ def fetch_nged(key):
             return out
 
 
-def fetch_ukpn(key):
-    """Every record UKPN have now, in one call (the JSON export)."""
-    url = DATASET + "/exports/json?" + urllib.parse.urlencode({"timezone": "UTC"})
+def fetch_huwise(key):
+    """Every record the operator's Huwise (formerly Opendatasoft) portal has
+    now, in one call (the JSON export): UKPN, Northern Powergrid, SPEN."""
+    who = OP["short"]
+    url = (f"{OP['portal']}/api/explore/v2.1/catalog/datasets/{OP['dataset']}/exports/json?"
+           + urllib.parse.urlencode({"timezone": "UTC"}))
     headers = {"User-Agent": AGENT, "Accept": "application/json"}
     if key:
         headers["Authorization"] = f"Apikey {key}"
@@ -377,17 +415,17 @@ def fetch_ukpn(key):
             data = json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise SystemExit(f"UKPN refused the call (HTTP {e.code}): it needs a key from "
-                             "ukpowernetworks.opendatasoft.com (Account, API keys)")
+            raise SystemExit(f"{who} refused the call (HTTP {e.code}): it needs a key from "
+                             f"{OP['portal'].split('//')[1]} (Portal Settings, API keys)")
         if e.code == 404:
-            raise SystemExit("UKPN: no such dataset (HTTP 404); has it been renamed?")
+            raise SystemExit(f"{who}: no such dataset (HTTP 404); has it been renamed?")
         if e.code == 429:
-            raise SystemExit("UKPN: too many calls (HTTP 429); try less often")
+            raise SystemExit(f"{who}: too many calls (HTTP 429); try less often")
         raise
     if isinstance(data, dict):
         data = data.get("results") or data.get("records") or []
     if not isinstance(data, list):
-        raise SystemExit("UKPN sent something that is not a list of records")
+        raise SystemExit(f"{who} sent something that is not a list of records")
     return data
 
 
