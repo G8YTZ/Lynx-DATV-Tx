@@ -322,7 +322,8 @@ QRZ_KEY_PATH = APP_DIR / "config" / "qrz_logbook_key"
 METOFFICE_KEY_PATH = APP_DIR / "config" / "metoffice_key"
 UKPN_KEY_PATH = APP_DIR / "config" / "ukpn_key"
 # Each network operator's key in a file of its own (15 Dec 2026).
-POWERCUTS_KEYS = {"ukpn": UKPN_KEY_PATH, "nged": APP_DIR / "config" / "nged_key"}
+POWERCUTS_KEYS = {"ukpn": UKPN_KEY_PATH, "nged": APP_DIR / "config" / "nged_key",
+                  "ssen": APP_DIR / "config" / "ssen_key"}      # SSEN's is open: no key
 TTX_STARTER = APP_DIR / "teletext"             # the starter pages, in the repo
 # Programme 2's now and next: the carousel writes it at each new still
 # (carousel.py --epg). eitinject reads every config/epg_*.xml.
@@ -4855,7 +4856,7 @@ def api_ttx_powercuts():
 @app.post("/api/ttx-powercuts")
 def api_ttx_powercuts_set(req: PowerCutsRequest):
     if req.operator not in POWERCUTS_KEYS:
-        raise HTTPException(400, "the operator is ukpn (UK Power Networks) or nged (National Grid)")
+        raise HTTPException(400, "the operator is ukpn (UK Power Networks), nged (National Grid) or ssen (SSEN)")
     key_path = POWERCUTS_KEYS[req.operator]
     page = req.page.strip().upper()
     if not re.match(r"^[1-8][0-9A-F]{2}$", page):
@@ -6456,7 +6457,7 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
-        <div class="card-header">&#x26A1; LynxFax power cuts (UK Power Networks, National Grid)</div>
+        <div class="card-header">&#x26A1; LynxFax power cuts (UK Power Networks, National Grid, SSEN)</div>
         <div class="card-body">
           <div class="row g-3">
             <div class="col-md-6">
@@ -6469,6 +6470,7 @@ PAGE = """<!DOCTYPE html>
                       style="color:#fff" onchange="pcTyped = true; powerCutsOperator()">
                 <option value="ukpn">UK Power Networks (London, South East, East of England)</option>
                 <option value="nged">National Grid Electricity Distribution (Midlands, South West, Wales)</option>
+                <option value="ssen">SSEN Distribution (north Scotland, central southern England)</option>
               </select>
               <div class="row g-2 mb-2">
                 <div class="col-2">
@@ -6519,8 +6521,8 @@ PAGE = """<!DOCTYPE html>
               <div class="text-muted small">One page of the power cuts now in the area: postcode district
                 and place, customers off, since when, and when supply is expected back; planned work in the
                 next two days follows on a subpage. From your network operator's open data: UK Power Networks
-                (National Energy Outage, CC BY 4.0) or National Grid Electricity Distribution (Live Power
-                Cuts), credited on the page, refreshed every 15 minutes. Each operator's key is kept
+                (National Energy Outage, CC BY 4.0), National Grid Electricity Distribution (Live Power
+                Cuts) or SSEN (PowerTrack, no key needed), credited on the page, refreshed every 15 minutes. Each operator's key is kept
                 separately. Not every cut is
                 there: operators leave out faults of five customers or fewer, so the page says so and gives 105,
                 the national power cut number. If the data cannot be fetched for an hour, the page says
@@ -7046,10 +7048,11 @@ async function savePowerCuts(extra) {
 }
 
 function powerCutsOperator() {
-  const nged = document.getElementById('pc-operator').value === 'nged';
-  document.getElementById('pc-key-label').textContent = nged
-    ? 'National Grid Connected Data API token (your profile, API Tokens)'
-    : 'UKPN open data API key (Portal Settings, API keys)';
+  const op = document.getElementById('pc-operator').value;
+  document.getElementById('pc-key-label').textContent = {
+    nged: 'National Grid Connected Data API token (your profile, API Tokens)',
+    ssen: 'No key needed: SSEN\u2019s PowerTrack data is open',
+    ukpn: 'UKPN open data API key (Portal Settings, API keys)'}[op] || 'API key';
 }
 
 async function powerCutsNow() { await api('POST', '/api/ttx-powercuts/now', {}); setTimeout(powerCutsPoll, 8000); }
