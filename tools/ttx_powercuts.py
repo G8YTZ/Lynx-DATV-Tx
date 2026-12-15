@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""LynxFax power cuts from UK Power Networks (the National Energy Outage
-API, near real-time, planned and unplanned).
+"""LynxFax power cuts from the electricity network operator: UK Power
+Networks (the National Energy Outage API) or National Grid Electricity
+Distribution (Live Power Cuts), near real-time, planned and unplanned.
+Both follow the Energy Networks Association's national format; only the
+portals differ (--operator ukpn or nged).
 
 One page (820 by default, --page): the cuts now in the area (postcode
 areas and districts, --postcodes "CT TN23-TN30"; or within --radius km of a
@@ -15,10 +18,11 @@ two days on a subpage of its own. Run every quarter of an hour by Lynx-Tx
     python3 ttx_powercuts.py --from-file saved.json --out preview/  # build from it
     python3 ttx_powercuts.py --from-file saved.json --fields        # what UKPN sends
 
-UKPN's open data portal key (free: register at
-ukpowernetworks.opendatasoft.com, then Account, API keys) goes in
-config/ukpn_key, or UKPN_KEY; never in the repo. Without one, the call is
-made anyway, for while the dataset is open to all.
+The operator's key goes in config/ukpn_key (UKPN_KEY) or config/nged_key
+(NGED_KEY); never in the repo. UKPN: free, at ukpowernetworks.opendatasoft.com
+(Huwise, formerly Opendatasoft), Portal Settings, API keys. National Grid:
+free, at connecteddata.nationalgrid.co.uk, your profile, API Tokens.
+Without one, the call is made anyway, for while the data is open to all.
 
 The data is UKPN's under CC BY 4.0: every page credits them. It is not
 every cut: UKPN leave out faults of five customers or fewer that they
@@ -56,6 +60,20 @@ CYCLE_S = 15                            # seconds a subpage shows
 LINES = 13                              # cuts a subpage (rows 6 to 18)
 
 DATASET = "https://ukpowernetworks.opendatasoft.com/api/explore/v2.1/catalog/datasets/ukpn-national-energy-outage"
+NGED_API = "https://connecteddata.nationalgrid.co.uk/api/3/action/datastore_search"
+NGED_RESOURCE = "a1365982-4e05-463c-8304-8323a2ba0ccd"     # Live Detailed Power Cuts
+
+# The network operators, as the card offers them (15 Dec 2026). The credit
+# and the website are on the page; the key file is the operator's own.
+OPERATORS = {
+    "ukpn": {"name": "UK Power Networks", "short": "UKPN",
+             "credit": " UK Power Networks, CC BY 4.0", "web": " ukpowernetworks.co.uk",
+             "key_file": "ukpn_key", "env": "UKPN_KEY"},
+    "nged": {"name": "National Grid Electricity Distribution", "short": "National Grid",
+             "credit": " National Grid Electricity Distribution", "web": " nationalgrid.co.uk",
+             "key_file": "nged_key", "env": "NGED_KEY"},
+}
+OP = OPERATORS["ukpn"]
 POSTCODES = "https://api.postcodes.io/postcodes"     # reverse lookup, no key needed
 AGENT = "LynxFax/1.0 (G8YTZ)"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -208,7 +226,7 @@ def cuts(records, rules, centre, radius, now):
     (as_at) of each fault only. A cut is in the area when one of its postcode
     districts is (rules), or, with no districts to go on, when its map point
     is within radius km of the centre."""
-    latest = {}
+    latest, every = {}, {}
     for rec in records:
         if not isinstance(rec, dict):
             continue
@@ -218,6 +236,10 @@ def cuts(records, rules, centre, radius, now):
         at = stamp(field(rec, "as_at")) or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
         if fid not in latest or at >= latest[fid][0]:
             latest[fid] = (at, rec)
+        for d in districts(rec):        # a fault on several rows: all its districts
+            every.setdefault(fid, [])
+            if d not in every[fid]:
+                every[fid].append(d)
     now_list, ahead = [], []
     for at, rec in latest.values():
         # The status says when a cut is over: a restoration time alone does
@@ -226,7 +248,7 @@ def cuts(records, rules, centre, radius, now):
         status = str(field(rec, "status") or "")
         if CLOSED.search(status):
             continue
-        ds = districts(rec)
+        ds = every.get(str(field(rec, "id")), [])
         p = point(rec)
         if rules and ds:
             mine = [d for d in ds if in_area(d, rules)]
@@ -240,6 +262,9 @@ def cuts(records, rules, centre, radius, now):
         if n is None:
             n = number(field(rec, "predicted"))
         start, etr = stamp(field(rec, "start")), stamp(field(rec, "etr"))
+        if is_planned(rec):             # National Grid keep planned times apart
+            start = stamp(rec.get("planned_outage_start_date")) or start
+            etr = etr or stamp(rec.get("planned_outage_end_date"))
         c = {"id": str(field(rec, "id")), "where": p, "customers": n, "start": start, "etr": etr,
              "planned": is_planned(rec), "districts": mine}
         if start and start > now + datetime.timedelta(minutes=2):
@@ -255,6 +280,43 @@ def cuts(records, rules, centre, radius, now):
 
 
 def fetch(key):
+    """Every record the chosen operator has now."""
+    return fetch_nged(key) if OP is OPERATORS["nged"] else fetch_ukpn(key)
+
+
+def fetch_nged(key):
+    """National Grid's Live Detailed Power Cuts table (a CKAN portal), a
+    thousand rows a call. The token goes in Authorization on its own."""
+    headers = {"User-Agent": AGENT, "Accept": "application/json"}
+    if key:
+        headers["Authorization"] = key
+    out, offset = [], 0
+    while True:
+        q = urllib.parse.urlencode({"resource_id": NGED_RESOURCE, "limit": 1000, "offset": offset})
+        req = urllib.request.Request(f"{NGED_API}?{q}", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise SystemExit(f"National Grid refused the call (HTTP {e.code}): it needs a token "
+                                 "from connecteddata.nationalgrid.co.uk (your profile, API Tokens)")
+            if e.code == 404:
+                raise SystemExit("National Grid: no such table (HTTP 404); has it been renamed?")
+            if e.code == 429:
+                raise SystemExit("National Grid: too many calls (HTTP 429); try less often")
+            raise
+        result = (data or {}).get("result") or {}
+        if not data.get("success") or not isinstance(result.get("records"), list):
+            raise SystemExit("National Grid sent something that is not a table of records")
+        rows = result["records"]
+        out += rows
+        offset += len(rows)
+        if not rows or offset >= int(result.get("total") or 0) or offset > 20000:
+            return out
+
+
+def fetch_ukpn(key):
     """Every record UKPN have now, in one call (the JSON export)."""
     url = DATASET + "/exports/json?" + urllib.parse.urlencode({"timezone": "UTC"})
     headers = {"User-Agent": AGENT, "Accept": "application/json"}
@@ -379,7 +441,7 @@ def banner(sub, updated):
 def footer(rows, fast):
     rows[21] = CYAN + " Not every cut is listed. Power cut?"
     rows[22] = CYAN + " Call 105, free, any time." + WHITE + " Data:"
-    rows[23] = WHITE + " UK Power Networks, CC BY 4.0"
+    rows[23] = WHITE + OP["credit"]
     rows[24] = fast
     return rows
 
@@ -435,7 +497,7 @@ def build(now_cuts, ahead, area, page, tz, updated, fast, links, unavailable=Fal
         rows[7] = WHITE + " Power cut information is not"
         rows[8] = WHITE + " available at the moment."
         rows[10] = WHITE + " For the latest, call 105 or see"
-        rows[11] = WHITE + " ukpowernetworks.co.uk"
+        rows[11] = WHITE + OP["web"]
         subs.append(footer(rows, fast))
     else:
         total = sum(c["customers"] or 0 for c in now_cuts)
@@ -532,7 +594,9 @@ def main():
     ap.add_argument("--radius", type=float, default=30, help="km from the middle")
     ap.add_argument("--weather", default="", help="the weather's page, for the yellow key")
     ap.add_argument("--tz", default="Europe/London")
-    ap.add_argument("--key-file", default=os.path.join(CONFIG, "ukpn_key"))
+    ap.add_argument("--operator", default="ukpn", choices=sorted(OPERATORS),
+                    help="ukpn: UK Power Networks; nged: National Grid Electricity Distribution")
+    ap.add_argument("--key-file", default="", help="the operator's key (config/ukpn_key or nged_key)")
     ap.add_argument("--stale-min", type=int, default=60,
                     help="minutes without fresh data before the page says it has none")
     ap.add_argument("--no-names", action="store_true", help="no postcodes.io lookups")
@@ -544,6 +608,8 @@ def main():
     ap.add_argument("--state", default=os.path.join(CONFIG, "ttx_powercuts.json"))
     a = ap.parse_args()
 
+    global OP
+    OP = OPERATORS[a.operator]
     if not re.match(r"^[1-8][0-9A-Fa-f]{2}$", a.page):
         raise SystemExit("the page is 100 to 8FF")
     page = int(a.page, 16)
@@ -576,9 +642,10 @@ def main():
             if isinstance(records, dict):
                 records = records.get("results") or records.get("records") or []
         else:
-            key = os.environ.get("UKPN_KEY", "").strip()
-            if not key and os.path.exists(a.key_file):
-                key = open(a.key_file).read().strip()
+            key = os.environ.get(OP["env"], "").strip()
+            key_file = a.key_file or os.path.join(CONFIG, OP["key_file"])
+            if not key and os.path.exists(key_file):
+                key = open(key_file).read().strip()
             records = fetch(key)
             if a.save:
                 with open(a.save, "w") as f:
@@ -586,7 +653,7 @@ def main():
     except SystemExit as e:
         problem = str(e)
     except Exception as e:
-        problem = f"UKPN: {e}"
+        problem = f"{OP['short']}: {e}"
 
     if a.fields:
         if problem:
