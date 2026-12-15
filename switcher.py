@@ -925,6 +925,14 @@ vpads = selector_pads(vsel)
 apads = {ch: amix.get_static_pad(f"sink_{n}") for n, ch in enumerate(CHANNELS)}
 for pad in apads.values():
     pad.set_property("mute", True)            # nothing heard until the first take
+# Built on the chosen input, not on the first (the camera): the take a second
+# after start came too late, and every mixer restart put a second of colour
+# bars on air from an input nobody had chosen (Rock, 14 Dec 2026). Until the
+# chosen input's first picture, the programme shows black, never another
+# source. The take at 1 s still runs (key frame, sound layout).
+if a.start in vpads:
+    vsel.set_property("active-pad", vpads[a.start])
+    apads[a.start].set_property("mute", False)
 
 # ---- running the inputs ----------------------------------------------------
 pipes = {ch: None for ch in CHANNELS}
