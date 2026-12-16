@@ -515,6 +515,13 @@ def main():
             every = fetch(key, a.save)
             records = [r for r in every if in_area(r, centre, a.radius, roads)]
             total = len(every)
+            # Unplanned closures (on the feed since March 2025) have not yet been
+            # seen (16 Dec 2026: every record "roadworks"): count the sources, so
+            # the status line shows the first one.
+            sources = {}
+            for r in every:
+                sources[r["source"] or "?"] = sources.get(r["source"] or "?", 0) + 1
+            st["sources"] = sources
             st.update(fetched=time.time(), area=area_key, records=records, total=total)
     except SystemExit as e:
         problem = str(e)
@@ -540,7 +547,9 @@ def main():
         summary = (f"{problem}; " if problem else "") + (f"{full} closure{'s' if full != 1 else ''} and {len(entries) - full} lane "
                    f"closure{'s' if len(entries) - full != 1 else ''} in the area"
                    + (f", from the feed kept {int((time.time() - st['fetched']) // 60)} min ago" if kept
-                      else f", of {total or len(records)} National Highways records"))
+                      else f", of {total or len(records)} National Highways records"
+                      + "".join(f"; {n} {k}" for k, n in sorted((st.get("sources") or {}).items())
+                                if k != "roadworks")))
     else:
         text = build([], a.area, page, tz, "", fast, links, a.hours, now, unavailable=True)
         summary = f"{problem}; page shows no information"
