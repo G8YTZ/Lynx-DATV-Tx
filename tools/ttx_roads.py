@@ -639,7 +639,7 @@ def main():
     if a.post:
         summary += ", sent" if sent else ", no change"
     print(f"Page {page:03X}: {summary}")
-    sys.exit(1 if failed or problem else 0)
+    sys.exit(1 if failed or problem or u_problem else 0)
 
 
 if __name__ == "__main__":
