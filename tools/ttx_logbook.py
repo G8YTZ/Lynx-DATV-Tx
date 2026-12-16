@@ -41,6 +41,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import teletext  # noqa: E402
+import lynxfax_net  # noqa: E402
 
 RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, WHITE = (chr(c) for c in range(1, 8))
 DOUBLE, NEWBG = "\x0d", "\x1d"
@@ -137,7 +138,7 @@ def qrz_status(key):
     req = urllib.request.Request(QRZ_API, data=body, headers={"User-Agent": QRZ_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
-            raw = urllib.parse.unquote_plus(r.read().decode("utf-8", "replace"))
+            raw = urllib.parse.unquote_plus(lynxfax_net.read(r).decode("utf-8", "replace"))
     except Exception:
         return None, None
     m = re.search(r"(?:^|[&\s=])COUNT=(\d+)", raw)
@@ -153,7 +154,7 @@ def qrz_request(key, option):
     body = urllib.parse.urlencode({"KEY": key, "ACTION": "FETCH", "OPTION": option}).encode()
     req = urllib.request.Request(QRZ_API, data=body, headers={"User-Agent": QRZ_AGENT})
     with urllib.request.urlopen(req, timeout=30) as r:
-        raw = r.read().decode("utf-8", "replace")
+        raw = lynxfax_net.read(r).decode("utf-8", "replace")
     # name=value pairs; the ADIF inside is HTML-escaped, so split only where
     # the next upper-case NAME= starts.
     fields = {}

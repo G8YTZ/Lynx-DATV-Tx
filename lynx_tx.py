@@ -4896,6 +4896,12 @@ def ttx_roads_settings() -> dict:
     return {**DEFAULT_CONFIG["ttx_roads"], **(config.get("ttx_roads") or {})}
 
 
+def lynxfax_rate_env():
+    """Every LynxFax download is paced (tools/lynxfax_net.py), at the rate set
+    on the road closures card: the tools inherit it from this environment."""
+    os.environ["LYNXFAX_KBPS"] = str(int(ttx_roads_settings().get("rate_kbps") or 250))
+
+
 def roads_watch():
     """Every quarter of an hour, National Highways' closures near the repeater
     as a LynxFax page (tools/ttx_roads.py); the 18 MB feed itself only every
@@ -5024,6 +5030,7 @@ def api_ttx_roads_set(req: RoadsRequest):
                            "fetch_min": max(30, min(req.fetch_min, 1440)),
                            "rate_kbps": max(50, min(req.rate_kbps, 10000))}
     save_config(config)
+    lynxfax_rate_env()
     if (not req.on and old.get("on")) or old.get("page") != page:
         _roads_take_off()
     elif (old.get("centre"), old.get("radius_km"), old.get("roads")) != (centre, round(req.radius_km, 1), roads):
@@ -6626,7 +6633,7 @@ PAGE = """<!DOCTYPE html>
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-3">
-                  <label class="small text-muted">At most (kB/s)</label>
+                  <label class="small text-muted" title="Every LynxFax download, not only this one">All downloads kB/s</label>
                   <input type="number" min="50" max="10000" id="rd-rate" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
@@ -6657,8 +6664,10 @@ PAGE = """<!DOCTYPE html>
                 bridges are there; local roads, Scotland and the rest of Wales are not. Planned works, and
                 unplanned closures where the gantry signs are set. The feed is the whole of England in one
                 go, about 18 MB, and cannot be asked for one area, so it is downloaded every four hours (about
-                108 MB a day), no faster than the kB/s set here (250 kB/s, 2 Mb/s, takes about 75 seconds)
-                so it never crowds the repeater's own traffic, read at the lowest priority, and the page rebuilt every quarter of an hour from
+                108 MB a day), read at the lowest priority. Every LynxFax download (this one, weather, power
+                cuts, logbook, website and wiki pages) comes in no faster than All downloads kB/s (250 kB/s,
+                2 Mb/s: about 75 seconds for this feed), so a refresh never arrives as a burst that upsets
+                the streams coming in to the repeater. and the page rebuilt every quarter of an hour from
                 the area kept. If a download fails it is tried again after half an hour; the last good page
                 stands for ten hours, then says the information is not available.
                 The key is free from developer.data.nationalhighways.co.uk (subscribe to Road and Lane
@@ -8701,6 +8710,7 @@ if __name__ == "__main__":
     threading.Thread(target=pa_watch, daemon=True).start()
     threading.Thread(target=drive_loop, daemon=True).start()
     threading.Thread(target=epg_watch, daemon=True).start()
+    lynxfax_rate_env()          # before any LynxFax tool runs: every download paced
     threading.Thread(target=logbook_watch, daemon=True).start()
     threading.Thread(target=website_watch, daemon=True).start()
     threading.Thread(target=wiki_watch, daemon=True).start()

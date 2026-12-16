@@ -40,6 +40,7 @@ except ImportError:                     # pragma: no cover
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import teletext  # noqa: E402
+import lynxfax_net  # noqa: E402
 
 RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, WHITE = (chr(c) for c in range(1, 8))
 DOUBLE, NEWBG = "\x0d", "\x1d"
@@ -156,7 +157,7 @@ def find_place(name, near=None):
     q = urllib.parse.urlencode({"q": name, "limit": 50})
     req = urllib.request.Request(f"{PLACES}?{q}", headers={"User-Agent": AGENT})
     with urllib.request.urlopen(req, timeout=20) as r:
-        found = json.loads(r.read().decode("utf-8")).get("result") or []
+        found = json.loads(lynxfax_net.read(r).decode("utf-8")).get("result") or []
     want = re.sub(r"[^a-z]", "", name.lower())
     same = [p for p in found if re.sub(r"[^a-z]", "", str(p.get("name_1", "")).lower()) == want]
     places = same or found
@@ -222,7 +223,7 @@ def get(kind, lat, lon, key):
                                           "User-Agent": AGENT})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read().decode("utf-8"))
+            return json.loads(lynxfax_net.read(r).decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise SystemExit(f"the Met Office refused the key (HTTP {e.code}): it needs the "

@@ -40,6 +40,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import teletext  # noqa: E402
+import lynxfax_net  # noqa: E402
 
 SITE = "https://gb3oo.co.uk"
 HOST = "gb3oo.co.uk"          # shown on the pages: set from --site
@@ -448,7 +449,7 @@ def index_page(entries, green=None, yellow=None):
 def _get(url):
     req = urllib.request.Request(url, headers={"User-Agent": "LynxFax/1.0 (G8YTZ)"})
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode("utf-8"))
+        return json.loads(lynxfax_net.read(r).decode("utf-8"))
 
 
 def modified_dates(site, from_dir=None):
@@ -521,7 +522,7 @@ def resolve(site, ref, cache):
     if not slug[0]:
         req = urllib.request.Request(site + "/", headers={"User-Agent": "LynxFax/1.0 (G8YTZ)"})
         with urllib.request.urlopen(req, timeout=30) as r:
-            m = re.search(r'<body[^>]*\bpage-id-(\d+)', r.read().decode("utf-8", "replace"))
+            m = re.search(r'<body[^>]*\bpage-id-(\d+)', lynxfax_net.read(r).decode("utf-8", "replace"))
         if not m:
             raise RuntimeError("the home page is not a WordPress page")
         wp_id = int(m.group(1))

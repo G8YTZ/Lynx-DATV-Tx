@@ -53,6 +53,7 @@ except ImportError:                     # pragma: no cover
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import teletext  # noqa: E402
+import lynxfax_net  # noqa: E402
 
 RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, WHITE = (chr(c) for c in range(1, 8))
 DOUBLE, NEWBG = "\x0d", "\x1d"
@@ -359,7 +360,7 @@ def fetch_ssen():
     req = urllib.request.Request(SSEN_API, headers={"User-Agent": AGENT, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            doc = json.loads(r.read().decode("utf-8"))
+            doc = json.loads(lynxfax_net.read(r).decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code == 429:
             raise SystemExit("SSEN: too many calls (HTTP 429); try less often")
@@ -402,7 +403,7 @@ def fetch_nged(key):
         req = urllib.request.Request(f"{NGED_API}?{q}", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
-                data = json.loads(r.read().decode("utf-8"))
+                data = json.loads(lynxfax_net.read(r).decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 raise SystemExit(f"National Grid refused the call (HTTP {e.code}): it needs a token "
@@ -434,7 +435,7 @@ def fetch_huwise(key):
     req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            data = json.loads(r.read().decode("utf-8"))
+            data = json.loads(lynxfax_net.read(r).decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise SystemExit(f"{who} refused the call (HTTP {e.code}): it needs a key from "
@@ -493,7 +494,7 @@ def name_places(found, cache, lookup=True):
                                          headers={"User-Agent": AGENT})
             try:
                 with urllib.request.urlopen(req, timeout=20) as r:
-                    cache[k] = town(json.loads(r.read().decode("utf-8")).get("result"))
+                    cache[k] = town(json.loads(lynxfax_net.read(r).decode("utf-8")).get("result"))
             except urllib.error.HTTPError as e:
                 cache[k] = "" if e.code == 404 else None
             except Exception as e:
@@ -525,7 +526,7 @@ def name_places(found, cache, lookup=True):
                                                   "User-Agent": AGENT})
             try:
                 with urllib.request.urlopen(req, timeout=30) as r:
-                    answers = json.loads(r.read().decode("utf-8")).get("result") or []
+                    answers = json.loads(lynxfax_net.read(r).decode("utf-8")).get("result") or []
             except Exception as e:              # names are a nicety: carry on without
                 print(f"postcodes.io: {e}", file=sys.stderr)
                 break

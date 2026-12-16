@@ -31,6 +31,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import teletext  # noqa: E402
+import lynxfax_net  # noqa: E402
 import ttx_website as web  # noqa: E402
 
 UA = {"User-Agent": "LynxFax/1.0 (G8YTZ; Lynx-Tx teletext)"}
@@ -39,7 +40,7 @@ OWN = (0x100, 0x200, 0x300)      # index, logbook, how to watch
 
 def _get(url):
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
-        return json.loads(r.read().decode("utf-8"))
+        return json.loads(lynxfax_net.read(r).decode("utf-8"))
 
 
 def page_ref(page):

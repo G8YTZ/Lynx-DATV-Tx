@@ -56,6 +56,7 @@ except ImportError:                     # pragma: no cover
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import teletext  # noqa: E402
+import lynxfax_net  # noqa: E402
 
 RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, WHITE = (chr(c) for c in range(1, 8))
 DOUBLE, NEWBG = "\x0d", "\x1d"
@@ -147,23 +148,7 @@ class Unreadable(Exception):
     pass
 
 
-def paced_read(r, kbps):
-    """The whole body, at no more than kbps kB/s, so the download never takes
-    the repeater's line from the pictures (Justin, 16 Dec 2026)."""
-    if not kbps or kbps <= 0:
-        return r.read()
-    block, out, t0 = 16 * 1024, bytearray(), time.monotonic()
-    while True:
-        b = r.read(block)
-        if not b:
-            return bytes(out)
-        out += b
-        ahead = len(out) / (kbps * 1024) - (time.monotonic() - t0)
-        if ahead > 0:
-            time.sleep(ahead)
-
-
-def fetch(key, save_dir=None, kbps=250):
+def fetch(key, save_dir=None, kbps=None):
     """Every record in the feed, following the pages."""
     if not key:
         raise SystemExit("no National Highways key: put it in config/nh_key")
@@ -176,7 +161,7 @@ def fetch(key, save_dir=None, kbps=250):
                                                    "Accept-Encoding": "gzip", "User-Agent": AGENT})
         try:
             with urllib.request.urlopen(req, timeout=180) as r:
-                body = paced_read(r, kbps)
+                body = lynxfax_net.read(r, kbps)   # never a burst on the repeater's line
                 if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
                     body = gzip.decompress(body)
                 nxt = r.headers.get("x-next")
@@ -486,8 +471,8 @@ def main():
     ap.add_argument("--key-file", default=os.path.join(CONFIG, "nh_key"))
     ap.add_argument("--fetch-min", type=int, default=240,
                     help="download the feed at most this often (it is 18 MB); rebuild from the kept area in between")
-    ap.add_argument("--rate", type=float, default=250,
-                    help="download at no more than this many kB/s (0: no limit)")
+    ap.add_argument("--rate", type=float, default=None,
+                    help="download at no more than this many kB/s (0: no limit; default LYNXFAX_KBPS or 250)")
     ap.add_argument("--stale-min", type=int, default=600,
                     help="minutes without fresh data before the page says it has none")
     ap.add_argument("--from-file", nargs="+", help="pages saved by --save")
