@@ -137,7 +137,7 @@ def records_from(stream):
                     "source": child_text(r, "source/sourceIdentification"),
                     "cause": child_text(r, "cause/causeType"),
                     "comment": child_text(r, "generalPublicComment/comment") or "",
-                    "roads": roads, "dirs": dirs, "places": places,
+                    "roads": roads, "dirs": dirs, "places": places, "unplanned": False,
                     "points": points[::4] + points[-1:],   # every fourth point is plenty
                 })
         e.clear()
@@ -148,11 +148,14 @@ class Unreadable(Exception):
     pass
 
 
-def fetch(key, save_dir=None, kbps=None):
-    """Every record in the feed, following the pages."""
+def fetch(key, save_dir=None, kbps=None, kind="planned"):
+    """Every record of one closure type (planned: roadworks, the 18 MB list;
+    unplanned: closures set on the signs now, a few kB), following the pages.
+    A plain request brings the planned only (16 Dec 2026), so both are asked
+    for by name."""
     if not key:
         raise SystemExit("no National Highways key: put it in config/nh_key")
-    url, n, records = API, 0, []
+    url, n, records = f"{API}?closureType={kind}", 0, []
     while url and n < 20:
         n += 1
         if n > 1:
@@ -179,7 +182,7 @@ def fetch(key, save_dir=None, kbps=None):
             raise SystemExit(f"National Highways: {e.reason}")
         if save_dir:
             os.makedirs(save_dir, exist_ok=True)
-            with open(os.path.join(save_dir, f"page{n}.xml"), "wb") as f:
+            with open(os.path.join(save_dir, f"{kind}{n}.xml"), "wb") as f:
                 f.write(body)
         try:
             records += records_from(io.BytesIO(body))
@@ -235,8 +238,25 @@ def wording(r, road):
     return (t[:1].upper() + t[1:]) if t else "Closure"
 
 
+FULL_TYPES = ("carriagewayClosures", "roadClosed", "closedPermanentlyForTheWinter")
+
+
 def is_full(r):
-    return (r["type"] or "") == "carriagewayClosures"
+    return (r["type"] or "") in FULL_TYPES
+
+
+def unplanned_wording(r, road):
+    """Closures set on the signs carry no words of their own (the comment is
+    just "laneClosures"): the place, less the road and direction."""
+    place = (r["places"] or [""])[0]
+    t = re.sub(r"^\s*" + re.escape(road) + r"\b\s*", "", place, flags=re.I)
+    t = DIR_WORD.sub("", t, count=1)
+    t = re.sub(r"\bJunction\b|\bJct\.?", "J", t, flags=re.I)
+    t = re.sub(r"\s+", " ", t).strip(" ,")
+    for word in NEVER_ON_AIR:
+        t = re.sub(word, "Folkestone area", t, flags=re.I)
+    what = ("Road closed" if is_full(r) else "Lanes closed") + " on the signs"
+    return f"{what}: {t[:1].lower() + t[1:]}" if t else what
 
 
 def in_area(r, centre, radius, roads):
@@ -256,6 +276,9 @@ def chosen(records, centre, radius, roads, now, hours, closures_only):
         if (r["status"] or "").lower() not in ("active", "planned"):
             continue                              # suspended: not happening
         start, end = stamp(r["start"]), stamp(r["end"])
+        unplanned = bool(r.get("unplanned"))
+        if unplanned:
+            start, end = min(start or now, now), None    # their end rolls on 15 minutes at a time
         if not start or (end and end <= now) or start > until:
             continue
         full = is_full(r)
@@ -266,7 +289,8 @@ def chosen(records, centre, radius, roads, now, hours, closures_only):
         if not in_area(r, centre, radius, roads):
             continue
         road = road_of(r)
-        e = {"road": road, "dir": direction_of(r), "what": wording(r, road), "full": full,
+        e = {"road": road, "dir": direction_of(r), "full": full, "unplanned": unplanned,
+             "what": unplanned_wording(r, road) if unplanned else wording(r, road),
              "start": start, "end": end, "now": start <= now, "id": r["id"]}
         k = (road, e["dir"], e["what"].lower())
         if k in seen:                             # the same work, booked twice or planned and active
@@ -275,10 +299,11 @@ def chosen(records, centre, radius, roads, now, hours, closures_only):
             was["start"] = min(was["start"], start)
             if end and was["end"]:
                 was["end"] = max(was["end"], end)
+            was["full"] = was["full"] or full
             continue
         seen[k] = e
         out.append(e)
-    out.sort(key=lambda e: (not e["now"], not e["full"], e["start"], e["road"]))
+    out.sort(key=lambda e: (not e["unplanned"], not e["now"], not e["full"], e["start"], e["road"]))
     return out
 
 
@@ -289,6 +314,8 @@ def when(e, tz, now):
     t = e["end"].astimezone(tz) if (tz and e["end"]) else e["end"]
     n = now.astimezone(tz) if tz else now
     long_run = t is not None and t - s > datetime.timedelta(days=2)
+    if e.get("unplanned"):
+        return "Now, unplanned"
     if e["now"]:
         if t is None:
             return "Now"
@@ -475,7 +502,9 @@ def main():
                     help="download at no more than this many kB/s (0: no limit; default LYNXFAX_KBPS or 250)")
     ap.add_argument("--stale-min", type=int, default=600,
                     help="minutes without fresh data before the page says it has none")
-    ap.add_argument("--from-file", nargs="+", help="pages saved by --save")
+    ap.add_argument("--from-file", nargs="+", help="planned pages saved by --save")
+    ap.add_argument("--from-unplanned", help="an unplanned page saved by --save")
+    ap.add_argument("--no-unplanned", action="store_true", help="leave out the closures set on the signs")
     ap.add_argument("--save", help="also keep the feed's pages in this folder")
     ap.add_argument("--out", help="also write the TTI file here")
     ap.add_argument("--post", action="append", default=[], help="Lynx-Tx address (repeat)")
@@ -501,6 +530,9 @@ def main():
     st.setdefault("sent", {})
 
     problem, records, kept, total = "", None, False, None
+    key = os.environ.get("NH_KEY", "").strip()
+    if not key and os.path.exists(a.key_file):
+        key = open(a.key_file).read().strip()
     area_key = [centre, a.radius, roads]
     area_key = json.loads(json.dumps(area_key))     # as it reads back from the state file
     try:
@@ -515,20 +547,11 @@ def main():
             records, kept = st["records"], True     # rebuilt from the area kept last time
         else:
             st["tried"] = time.time()             # a failure waits half an hour, not a run
-            key = os.environ.get("NH_KEY", "").strip()
-            if not key and os.path.exists(a.key_file):
-                key = open(a.key_file).read().strip()
-            every = fetch(key, a.save, a.rate)
+            every = fetch(key, a.save, a.rate, "planned")
             records = [r for r in every if in_area(r, centre, a.radius, roads)]
             total = len(every)
-            # Unplanned closures (on the feed since March 2025) have not yet been
-            # seen (16 Dec 2026: every record "roadworks"): count the sources, so
-            # the status line shows the first one.
-            sources = {}
-            for r in every:
-                sources[r["source"] or "?"] = sources.get(r["source"] or "?", 0) + 1
-            st["sources"] = sources
             st.update(fetched=time.time(), area=area_key, records=records, total=total)
+            time.sleep(PAGE_GAP_S)                # before the unplanned call: ten a minute at most
     except SystemExit as e:
         problem = str(e)
     except Exception as e:
@@ -537,6 +560,30 @@ def main():
     if (records is None and isinstance(st.get("records"), list) and st.get("area") == area_key
             and time.time() - float(st.get("fetched") or 0) < a.stale_min * 60):
         records, kept = st["records"], True         # the feed failed: the last good one, as it stands
+
+    # Unplanned closures, the ones set on the signs now (an accident, a
+    # breakdown, debris): every run, a few kB (16 Dec 2026: 6 in England, 48 kB).
+    unplanned, u_problem = [], ""
+    try:
+        if a.from_unplanned:
+            with open(a.from_unplanned, "rb") as f:
+                got = records_from(f)
+        elif a.from_file or a.no_unplanned:
+            got = None
+        else:
+            got = fetch(key, a.save, a.rate, "unplanned")
+        if got is not None:
+            for r in got:
+                r["unplanned"] = True
+            unplanned = [r for r in got if in_area(r, centre, a.radius, roads)]
+            if not a.from_unplanned:
+                st.update(unplanned=unplanned, unplanned_at=time.time())
+    except (SystemExit, Exception) as e:
+        u_problem = f"unplanned: {e}"
+        if time.time() - float(st.get("unplanned_at") or 0) < 30 * 60:
+            unplanned = st.get("unplanned") or []   # signs change: nothing older than half an hour
+    if records is not None:
+        records = records + unplanned
 
     now = now_utc()
     near = neighbours(a.post, page) or (0x100, 0x100)
@@ -550,12 +597,12 @@ def main():
         updated = (got.astimezone(tz) if tz else got).strftime("%H%M")
         text = build(entries, a.area, page, tz, updated, fast, links, a.hours, now)
         full = sum(1 for e in entries if e["full"])
-        summary = (f"{problem}; " if problem else "") + (f"{full} closure{'s' if full != 1 else ''} and {len(entries) - full} lane "
+        signs = sum(1 for e in entries if e["unplanned"])
+        summary = (f"{problem}; " if problem else "") + (f"{u_problem}; " if u_problem else "") + (
+            f"{signs} unplanned now, " if signs else "") + (f"{full} closure{'s' if full != 1 else ''} and {len(entries) - full} lane "
                    f"closure{'s' if len(entries) - full != 1 else ''} in the area"
                    + (f", from the feed kept {int((time.time() - st['fetched']) // 60)} min ago" if kept
-                      else f", of {total or len(records)} National Highways records"
-                      + "".join(f"; {n} {k}" for k, n in sorted((st.get("sources") or {}).items())
-                                if k != "roadworks")))
+                      else f", of {total or len(records)} National Highways records"))
     else:
         text = build([], a.area, page, tz, "", fast, links, a.hours, now, unavailable=True)
         summary = f"{problem}; page shows no information"

@@ -6660,7 +6660,9 @@ PAGE = """<!DOCTYPE html>
               <div class="text-muted small">One page of the closures on National Highways roads in the area
                 now and in the next 24 hours: full closures of carriageways, slip and link roads and tunnels
                 first (CLOSED, in red), then lane closures. Each gives the road, direction and when, then
-                National Highways' own description. England only: the M25 and Dartford Crossing and both Severn
+                National Highways' own description. At the top, closures set on the motorway signs now
+                (an accident, a breakdown, debris: "Now, unplanned"), checked every quarter of an hour, a
+                few kB each time. England only: the M25 and Dartford Crossing and both Severn
                 bridges are there; local roads, Scotland and the rest of Wales are not. Planned works, and
                 unplanned closures where the gantry signs are set. The feed is the whole of England in one
                 go, about 18 MB, and cannot be asked for one area, so it is downloaded every four hours (about
