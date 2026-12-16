@@ -18,9 +18,10 @@ The feed: Road and Lane Closures v2.0, DATEX II 3.4 as XML, the whole of
 England in pages of about 10 MB (the x-next header gives the next page;
 18 MB in all on 16 Dec 2026, 0.8 MB gzipped, so it is asked for gzipped).
 It cannot be asked for one area and is not sent compressed, so it is
-downloaded only every --fetch-min minutes (120): the area's records are kept
+downloaded only every --fetch-min minutes (240): the area's records are kept
 in the state file, and the runs in between (every 15 minutes) rebuild the
-page from them, so "Now" and "Tonight" stay true. About 215 MB a day.
+page from them, so "Now" and "Tonight" stay true. About 108 MB a day.
+A failed download is tried again after half an hour, not every run.
 Ten calls a minute at most per key, so seven seconds between pages. The key
 (free, developer.data.nationalhighways.co.uk, Road and Lane Closures v2.0)
 goes in config/nh_key or NH_KEY; never in the repo.
@@ -467,9 +468,9 @@ def main():
     ap.add_argument("--closures-only", action="store_true", help="leave out lane closures")
     ap.add_argument("--tz", default="Europe/London")
     ap.add_argument("--key-file", default=os.path.join(CONFIG, "nh_key"))
-    ap.add_argument("--fetch-min", type=int, default=120,
+    ap.add_argument("--fetch-min", type=int, default=240,
                     help="download the feed at most this often (it is 18 MB); rebuild from the kept area in between")
-    ap.add_argument("--stale-min", type=int, default=360,
+    ap.add_argument("--stale-min", type=int, default=600,
                     help="minutes without fresh data before the page says it has none")
     ap.add_argument("--from-file", nargs="+", help="pages saved by --save")
     ap.add_argument("--save", help="also keep the feed's pages in this folder")
@@ -505,10 +506,12 @@ def main():
             for path in a.from_file:
                 with open(path, "rb") as f:
                     records += records_from(f)
-        elif (time.time() - float(st.get("fetched") or 0) < a.fetch_min * 60
-              and st.get("area") == area_key and isinstance(st.get("records"), list)):
+        elif (st.get("area") == area_key and isinstance(st.get("records"), list)
+              and (time.time() - float(st.get("fetched") or 0) < a.fetch_min * 60
+                   or time.time() - float(st.get("tried") or 0) < 30 * 60)):
             records, kept = st["records"], True     # rebuilt from the area kept last time
         else:
+            st["tried"] = time.time()             # a failure waits half an hour, not a run
             key = os.environ.get("NH_KEY", "").strip()
             if not key and os.path.exists(a.key_file):
                 key = open(a.key_file).read().strip()
