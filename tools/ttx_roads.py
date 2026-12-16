@@ -147,7 +147,23 @@ class Unreadable(Exception):
     pass
 
 
-def fetch(key, save_dir=None):
+def paced_read(r, kbps):
+    """The whole body, at no more than kbps kB/s, so the download never takes
+    the repeater's line from the pictures (Justin, 16 Dec 2026)."""
+    if not kbps or kbps <= 0:
+        return r.read()
+    block, out, t0 = 16 * 1024, bytearray(), time.monotonic()
+    while True:
+        b = r.read(block)
+        if not b:
+            return bytes(out)
+        out += b
+        ahead = len(out) / (kbps * 1024) - (time.monotonic() - t0)
+        if ahead > 0:
+            time.sleep(ahead)
+
+
+def fetch(key, save_dir=None, kbps=250):
     """Every record in the feed, following the pages."""
     if not key:
         raise SystemExit("no National Highways key: put it in config/nh_key")
@@ -160,7 +176,7 @@ def fetch(key, save_dir=None):
                                                    "Accept-Encoding": "gzip", "User-Agent": AGENT})
         try:
             with urllib.request.urlopen(req, timeout=180) as r:
-                body = r.read()
+                body = paced_read(r, kbps)
                 if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
                     body = gzip.decompress(body)
                 nxt = r.headers.get("x-next")
@@ -470,6 +486,8 @@ def main():
     ap.add_argument("--key-file", default=os.path.join(CONFIG, "nh_key"))
     ap.add_argument("--fetch-min", type=int, default=240,
                     help="download the feed at most this often (it is 18 MB); rebuild from the kept area in between")
+    ap.add_argument("--rate", type=float, default=250,
+                    help="download at no more than this many kB/s (0: no limit)")
     ap.add_argument("--stale-min", type=int, default=600,
                     help="minutes without fresh data before the page says it has none")
     ap.add_argument("--from-file", nargs="+", help="pages saved by --save")
@@ -515,7 +533,7 @@ def main():
             key = os.environ.get("NH_KEY", "").strip()
             if not key and os.path.exists(a.key_file):
                 key = open(a.key_file).read().strip()
-            every = fetch(key, a.save)
+            every = fetch(key, a.save, a.rate)
             records = [r for r in every if in_area(r, centre, a.radius, roads)]
             total = len(every)
             # Unplanned closures (on the feed since March 2025) have not yet been

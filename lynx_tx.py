@@ -280,7 +280,8 @@ DEFAULT_CONFIG = {
     # England (18 MB, not compressed), so it is downloaded every fetch_min (4 h)
     # and the page rebuilt from the area kept, every_min. Key: config/nh_key.
     "ttx_roads": {"on": False, "page": "830", "area": "", "centre": "", "radius_km": 50,
-                  "roads": "", "closures_only": False, "every_min": 15, "fetch_min": 240},
+                  "roads": "", "closures_only": False, "every_min": 15, "fetch_min": 240,
+                  "rate_kbps": 250},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
@@ -4906,7 +4907,8 @@ def roads_watch():
         if s.get("on") and ((s.get("centre") or "").strip() or (s.get("roads") or "").strip()):
             cmd = [sys.executable, str(script), "--page", s["page"], "--area", s.get("area") or "",
                    "--key-file", str(NH_KEY_PATH), "--radius", str(s.get("radius_km") or 50),
-                   "--fetch-min", str(int(s.get("fetch_min") or 240)), "--post", "http://127.0.0.1:8080"]
+                   "--fetch-min", str(int(s.get("fetch_min") or 240)),
+                   "--rate", str(int(s.get("rate_kbps") or 250)), "--post", "http://127.0.0.1:8080"]
             cmd = ["nice", "-n", "19"] + cmd        # the 18 MB parse at the lowest priority
             if (s.get("centre") or "").strip():
                 cmd += _powercuts_centre_args(s["centre"])
@@ -4915,7 +4917,7 @@ def roads_watch():
             if s.get("closures_only"):
                 cmd.append("--closures-only")
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=str(APP_DIR))
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, cwd=str(APP_DIR))
                 out = (r.stdout.strip().splitlines() or [""])[-1]
                 err = (r.stderr.strip().splitlines() or [""])[-1]
                 ROADS.update(when=time.time(), ok=r.returncode == 0,
@@ -4938,6 +4940,7 @@ class RoadsRequest(BaseModel):
     closures_only: bool = False
     every_min: int = 15
     fetch_min: int = 240
+    rate_kbps: int = 250
     key: str = ""               # empty: keep the key already set
     forget_key: bool = False
 
@@ -5018,7 +5021,8 @@ def api_ttx_roads_set(req: RoadsRequest):
                            "radius_km": round(req.radius_km, 1), "roads": roads[:200],
                            "closures_only": bool(req.closures_only),
                            "every_min": max(5, min(req.every_min, 120)),
-                           "fetch_min": max(30, min(req.fetch_min, 1440))}
+                           "fetch_min": max(30, min(req.fetch_min, 1440)),
+                           "rate_kbps": max(50, min(req.rate_kbps, 10000))}
     save_config(config)
     if (not req.on and old.get("on")) or old.get("page") != page:
         _roads_take_off()
@@ -6611,17 +6615,22 @@ PAGE = """<!DOCTYPE html>
               <input type="text" id="rd-roads" maxlength="200" placeholder="M20 M2 M25 A282 A2 A20 A299 A249" style="color:#fff"
                      class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase mb-2">
               <div class="row g-2 mb-2">
-                <div class="col-4">
+                <div class="col-3">
                   <label class="small text-muted">Page every (min)</label>
                   <input type="number" min="5" max="120" id="rd-every" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
-                <div class="col-4">
+                <div class="col-3">
                   <label class="small text-muted">Download every (min)</label>
                   <input type="number" min="30" max="1440" id="rd-fetch" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
-                <div class="col-4 d-flex align-items-end">
+                <div class="col-3">
+                  <label class="small text-muted">At most (kB/s)</label>
+                  <input type="number" min="50" max="10000" id="rd-rate" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-3 d-flex align-items-end">
                   <div class="form-check mb-1">
                     <input class="form-check-input" type="checkbox" id="rd-closures">
                     <label class="form-check-label small" style="color:#e8eef9" for="rd-closures">Full closures only</label>
@@ -6648,7 +6657,8 @@ PAGE = """<!DOCTYPE html>
                 bridges are there; local roads, Scotland and the rest of Wales are not. Planned works, and
                 unplanned closures where the gantry signs are set. The feed is the whole of England in one
                 go, about 18 MB, and cannot be asked for one area, so it is downloaded every four hours (about
-                108 MB a day), read at the lowest priority, and the page rebuilt every quarter of an hour from
+                108 MB a day), no faster than the kB/s set here (250 kB/s, 2 Mb/s, takes about 75 seconds)
+                so it never crowds the repeater's own traffic, read at the lowest priority, and the page rebuilt every quarter of an hour from
                 the area kept. If a download fails it is tried again after half an hour; the last good page
                 stands for ten hours, then says the information is not available.
                 The key is free from developer.data.nationalhighways.co.uk (subscribe to Road and Lane
@@ -7207,7 +7217,7 @@ powerCutsPoll();
 setInterval(powerCutsPoll, 10000);
 
 let rdSaved = 0, rdTyped = false;
-const RD_IDS = ['rd-on', 'rd-page', 'rd-area', 'rd-centre', 'rd-radius', 'rd-roads', 'rd-every', 'rd-fetch', 'rd-closures', 'rd-key'];
+const RD_IDS = ['rd-on', 'rd-page', 'rd-area', 'rd-centre', 'rd-radius', 'rd-roads', 'rd-every', 'rd-fetch', 'rd-rate', 'rd-closures', 'rd-key'];
 async function roadsPoll() {
   let j;
   try { j = await (await fetch('/api/ttx-roads')).json(); } catch (e) { return; }
@@ -7221,6 +7231,7 @@ async function roadsPoll() {
     document.getElementById('rd-roads').value = j.roads || '';
     document.getElementById('rd-every').value = j.every_min || 15;
     document.getElementById('rd-fetch').value = j.fetch_min || 240;
+    document.getElementById('rd-rate').value = j.rate_kbps || 250;
     document.getElementById('rd-closures').checked = !!j.closures_only;
     document.getElementById('rd-key').value = j.key || '';
     document.getElementById('rd-key').placeholder = 'Not set';
@@ -7245,6 +7256,7 @@ async function saveRoads(extra) {
     closures_only: document.getElementById('rd-closures').checked,
     every_min: parseInt(document.getElementById('rd-every').value) || 15,
     fetch_min: parseInt(document.getElementById('rd-fetch').value) || 240,
+    rate_kbps: parseInt(document.getElementById('rd-rate').value) || 250,
     key: document.getElementById('rd-key').value.trim()}, extra || {})));
   if (r && r.success) rdTyped = false;     // a refusal keeps what was typed
   setTimeout(roadsPoll, 1500);
