@@ -392,14 +392,9 @@ LynxFax can carry the closures on National Highways' roads around the repeater: 
 - **Each entry has two rows:** the road (yellow), the direction, CLOSED or Lanes, and when (green: **Now until 0530**, **Tonight 2200-0530**, **Thu 2000-0600**); then what, in National Highways' own words (**J5 entry slip road closure**). Long lists run on to rotating subpages.
 - **The bottom rows** say "Plans change: check before you travel" and carry National Highways' credit.
 
-```
-M25    ACW  Lanes   Now, unplanned
- Lanes closed on the signs: within J28
-M20    W    CLOSED  Tonight 2000-0600
- J5 entry slip road closure
-A282   N    CLOSED  Tonight 2100-0530
- Dartford Crossing West Tunnel closure
-```
+![Page 830 on GB3JT: the evening's closures across the South East](img/roads_page.jpg){5.5}
+
+A closure set on the signs reads, at the top: **M25  ACW  Lanes  Now, unplanned**, then **Lanes closed on the signs: within J28**.
 
 **England only.** Local roads are not included, nor are Scotland (Traffic Scotland), Wales beyond the Severn bridges (Traffic Wales), or crossings with their own operators (the Humber Bridge, the Mersey Gateway, the Tamar Bridge). Those publish their own feeds, which LynxFax does not read yet.
 
