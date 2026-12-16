@@ -274,6 +274,13 @@ DEFAULT_CONFIG = {
     # refresh every 15 minutes. The key is kept in config/ukpn_key.
     "ttx_powercuts": {"on": False, "operator": "ukpn", "page": "820", "area": "", "postcodes": "",
                       "centre": "", "radius_km": 30, "every_min": 15},
+    # Road closures from National Highways (tools/ttx_roads.py): England's
+    # motorways and major A roads, now and in the next day. The area is a
+    # centre and radius, and/or a list of roads. The feed is the whole of
+    # England (18 MB, not compressed), so it is downloaded every fetch_min
+    # and the page rebuilt from the area kept, every_min. Key: config/nh_key.
+    "ttx_roads": {"on": False, "page": "830", "area": "", "centre": "", "radius_km": 50,
+                  "roads": "", "closures_only": False, "every_min": 15, "fetch_min": 120},
 }
 CHAT_HIDDEN = APP_DIR / "config" / "chat_hidden.json"
 # The guide: eitinject reads EPG_XML (rewritten when the schedule changes);
@@ -284,6 +291,7 @@ TTX_DIR = APP_DIR / "config" / "teletext"      # the pages on air
 QRZ_KEY_PATH = APP_DIR / "config" / "qrz_logbook_key"
 METOFFICE_KEY_PATH = APP_DIR / "config" / "metoffice_key"
 UKPN_KEY_PATH = APP_DIR / "config" / "ukpn_key"
+NH_KEY_PATH = APP_DIR / "config" / "nh_key"         # National Highways (road closures)
 # Each network operator's key in a file of its own (15 Dec 2026).
 POWERCUTS_KEYS = {"ukpn": UKPN_KEY_PATH, "nged": APP_DIR / "config" / "nged_key",
                   "ssen": APP_DIR / "config" / "ssen_key",      # SSEN's is open: no key
@@ -4833,6 +4841,9 @@ def api_ttx_powercuts_set(req: PowerCutsRequest):
     mic = ttx_mic_settings()
     if mic.get("on") and str(mic.get("page") or "").upper() == page:
         raise HTTPException(400, f"page {page} is the MIC page: choose another")
+    rd = ttx_roads_settings()
+    if rd.get("on") and str(rd.get("page") or "").upper() == page:
+        raise HTTPException(400, f"page {page} is the road closures page: choose another")
     w = ttx_weather_settings()
     if w.get("on") and re.match(r"^[1-8][0-9]{2}$", str(w.get("first") or "")):
         towns = len([t for t in (w.get("towns") or "").splitlines() if t.strip()]) or 1
@@ -4873,6 +4884,160 @@ def _powercuts_take_off():
 @app.post("/api/ttx-powercuts/now")
 def api_ttx_powercuts_now():
     POWERCUTS_WAKE.set()
+    return {"success": True}
+
+
+ROADS = {"when": 0.0, "ok": None, "message": ""}
+ROADS_WAKE = threading.Event()
+
+
+def ttx_roads_settings() -> dict:
+    return {**DEFAULT_CONFIG["ttx_roads"], **(config.get("ttx_roads") or {})}
+
+
+def roads_watch():
+    """Every quarter of an hour, National Highways' closures near the repeater
+    as a LynxFax page (tools/ttx_roads.py); the 18 MB feed itself only every
+    fetch_min, the page rebuilt from the area kept in between."""
+    script = APP_DIR / "tools" / "ttx_roads.py"
+    while True:
+        s = ttx_roads_settings()
+        wait = max(5, int(s.get("every_min") or 15)) * 60
+        if s.get("on") and ((s.get("centre") or "").strip() or (s.get("roads") or "").strip()):
+            cmd = [sys.executable, str(script), "--page", s["page"], "--area", s.get("area") or "",
+                   "--key-file", str(NH_KEY_PATH), "--radius", str(s.get("radius_km") or 50),
+                   "--fetch-min", str(int(s.get("fetch_min") or 120)), "--post", "http://127.0.0.1:8080"]
+            if (s.get("centre") or "").strip():
+                cmd += _powercuts_centre_args(s["centre"])
+            if (s.get("roads") or "").strip():
+                cmd += ["--roads", s["roads"]]
+            if s.get("closures_only"):
+                cmd.append("--closures-only")
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=str(APP_DIR))
+                out = (r.stdout.strip().splitlines() or [""])[-1]
+                err = (r.stderr.strip().splitlines() or [""])[-1]
+                ROADS.update(when=time.time(), ok=r.returncode == 0,
+                             message=out if r.returncode == 0 else (out or err))
+            except Exception as e:
+                ROADS.update(when=time.time(), ok=False, message=str(e))
+            if not ROADS["ok"]:
+                print(f"[roads] {ROADS['message']}")
+        ROADS_WAKE.wait(wait)
+        ROADS_WAKE.clear()
+
+
+class RoadsRequest(BaseModel):
+    on: bool
+    page: str = "830"
+    area: str = ""
+    centre: str = ""
+    radius_km: float = 50
+    roads: str = ""
+    closures_only: bool = False
+    every_min: int = 15
+    fetch_min: int = 120
+    key: str = ""               # empty: keep the key already set
+    forget_key: bool = False
+
+
+@app.get("/api/ttx-roads")
+def api_ttx_roads():
+    s = ttx_roads_settings()
+    try:
+        key = NH_KEY_PATH.read_text().strip()
+    except OSError:
+        key = ""
+    return {**s, "key_set": bool(key), "key": key,
+            "ago_s": int(time.time() - ROADS["when"]) if ROADS["when"] else None,
+            "ok": ROADS["ok"], "message": ROADS["message"]}
+
+
+@app.post("/api/ttx-roads")
+def api_ttx_roads_set(req: RoadsRequest):
+    page = req.page.strip().upper()
+    if not re.match(r"^[1-8][0-9A-F]{2}$", page):
+        raise HTTPException(400, "the page is 100 to 8FF")
+    no = int(page, 16)
+    if no in (0x100, 0x200, 0x300):
+        raise HTTPException(400, "pages 100, 200 and 300 are LynxFax's own: choose another")
+    pc = ttx_powercuts_settings()
+    if pc.get("on") and str(pc.get("page") or "").upper() == page:
+        raise HTTPException(400, f"page {page} is the power cuts page: choose another")
+    mic = ttx_mic_settings()
+    if mic.get("on") and str(mic.get("page") or "").upper() == page:
+        raise HTTPException(400, f"page {page} is the MIC page: choose another")
+    web = ttx_website_settings()
+    if web.get("on"):
+        for line in (web.get("map") or "").splitlines():
+            ref = (line.split() or [""])[0]
+            if re.match(r"^[1-8][0-9A-Fa-f]{2}$", ref) and int(ref, 16) == no:
+                raise HTTPException(400, f"page {page} is a website page: choose another")
+    for ref, _ in wiki_entries():
+        if int(ref, 16) == no:
+            raise HTTPException(400, f"page {page} is a wiki page: choose another")
+    w = ttx_weather_settings()
+    if w.get("on") and re.match(r"^[1-8][0-9]{2}$", str(w.get("first") or "")):
+        towns = len([t for t in (w.get("towns") or "").splitlines() if t.strip()]) or 1
+        if no in {int(str(int(str(w["first"])) + i), 16) for i in range(towns + 1)}:
+            raise HTTPException(400, f"page {page} is a weather page: choose another")
+    centre = req.centre.strip()
+    m = CENTRE_LINE.match(centre)
+    if m:
+        lat, lon = float(m.group(1)), float(m.group(2))
+        if not (49 <= lat <= 56 and -7 <= lon <= 2):
+            raise HTTPException(400, "the centre is a latitude and longitude in England, such as 51.180 1.150")
+        centre = f"{lat:.3f} {lon:.3f}"
+    elif centre:
+        loc = re.sub(r"[^A-Za-z0-9]", "", centre).upper()
+        if not re.match(r"^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$", loc):
+            raise HTTPException(400, "the centre is a latitude and longitude (51.180 1.150) or a locator (JO01NE)")
+        centre = loc
+    roads = " ".join(x.upper() for x in re.split(r"[\s,]+", req.roads) if x)
+    for x in roads.split():
+        if not re.match(r"^(M\d{1,3}|A\d{1,4}(\(M\))?)$", x):
+            raise HTTPException(400, f"'{x}' is not a road number (M20, A2, A1(M))")
+    if req.on and not centre and not roads:
+        raise HTTPException(400, "give the area: a centre and radius, or a list of roads, or both")
+    if not 5 <= req.radius_km <= 200:
+        raise HTTPException(400, "the radius is 5 to 200 km")
+    key = re.sub(r"\s+", "", req.key)
+    if key and not re.match(r"^[0-9A-Za-z]{16,128}$", key):
+        raise HTTPException(400, "that does not look like a National Highways subscription key")
+    NH_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if req.forget_key:
+        NH_KEY_PATH.unlink(missing_ok=True)
+    if key:
+        tmp = NH_KEY_PATH.with_suffix(".tmp")
+        tmp.write_text(key + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, NH_KEY_PATH)
+    old = ttx_roads_settings()
+    config["ttx_roads"] = {"on": req.on, "page": page, "area": req.area.strip()[:24], "centre": centre,
+                           "radius_km": round(req.radius_km, 1), "roads": roads[:200],
+                           "closures_only": bool(req.closures_only),
+                           "every_min": max(5, min(req.every_min, 120)),
+                           "fetch_min": max(30, min(req.fetch_min, 1440))}
+    save_config(config)
+    if (not req.on and old.get("on")) or old.get("page") != page:
+        _roads_take_off()
+    elif (old.get("centre"), old.get("radius_km"), old.get("roads")) != (centre, round(req.radius_km, 1), roads):
+        (APP_DIR / "config" / "ttx_roads.json").unlink(missing_ok=True)    # a new area: fetch afresh
+    ROADS_WAKE.set()            # look now
+    return {"success": True, **api_ttx_roads()}
+
+
+def _roads_take_off():
+    """Road closures turned off or moved: the old page leaves the air."""
+    for f in TTX_DIR.glob("RD[1-8]*.tti"):
+        f.unlink(missing_ok=True)
+    (APP_DIR / "config" / "ttx_roads.json").unlink(missing_ok=True)
+    WEBSITE_WAKE.set()
+
+
+@app.post("/api/ttx-roads/now")
+def api_ttx_roads_now():
+    ROADS_WAKE.set()
     return {"success": True}
 
 
@@ -6408,6 +6573,93 @@ PAGE = """<!DOCTYPE html>
     </div>
   </div>
 
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
+        <div class="card-header">&#x1F6A7; LynxFax road closures (National Highways, England)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="rd-on" onchange="saveRoads()">
+                <label class="form-check-label" style="color:#e8eef9" for="rd-on">Keep the road closures page up to date</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-2">
+                  <label class="small text-muted">Page</label>
+                  <input type="text" id="rd-page" maxlength="3" placeholder="830" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase">
+                </div>
+                <div class="col-3">
+                  <label class="small text-muted">Area</label>
+                  <input type="text" id="rd-area" maxlength="24" placeholder="Kent" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Centre</label>
+                  <input type="text" id="rd-centre" maxlength="24" placeholder="51.180 1.150" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-3">
+                  <label class="small text-muted">Radius km</label>
+                  <input type="number" min="5" max="200" id="rd-radius" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <label class="small text-muted">Only these roads (optional; blank: every National Highways road within the radius)</label>
+              <input type="text" id="rd-roads" maxlength="200" placeholder="M20 M2 M25 A282 A2 A20 A299 A249" style="color:#fff"
+                     class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase mb-2">
+              <div class="row g-2 mb-2">
+                <div class="col-4">
+                  <label class="small text-muted">Page every (min)</label>
+                  <input type="number" min="5" max="120" id="rd-every" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Download every (min)</label>
+                  <input type="number" min="30" max="1440" id="rd-fetch" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4 d-flex align-items-end">
+                  <div class="form-check mb-1">
+                    <input class="form-check-input" type="checkbox" id="rd-closures">
+                    <label class="form-check-label small" style="color:#e8eef9" for="rd-closures">Full closures only</label>
+                  </div>
+                </div>
+              </div>
+              <label class="small text-muted d-block">National Highways subscription key (Road and Lane Closures v2.0)</label>
+              <div class="input-group input-group-sm mb-2">
+                <input type="password" id="rd-key" autocomplete="off" style="color:#fff"
+                       class="form-control form-control-sm bg-dark border-secondary">
+                <button class="btn btn-outline-secondary" type="button" title="Show or hide the key"
+                        onclick="const k = document.getElementById('rd-key'); k.type = k.type === 'password' ? 'text' : 'password'">&#x1F441;</button>
+              </div>
+              <button class="btn btn-outline-light btn-sm" id="rd-save" onclick="saveRoads()">Save</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="roadsNow()">Look now</button>
+              <button class="btn btn-outline-danger btn-sm ms-1" onclick="forgetRoadsKey()">Forget key</button>
+              <div class="small mt-2" id="rd-status"></div>
+            </div>
+            <div class="col-md-6">
+              <div class="text-muted small">One page of the closures on National Highways roads in the area
+                now and in the next 24 hours: full closures of carriageways, slip and link roads and tunnels
+                first (CLOSED, in red), then lane closures. Each gives the road, direction and when, then
+                National Highways' own description. England only: the M25 and Dartford Crossing and both Severn
+                bridges are there; local roads, Scotland and the rest of Wales are not. Planned works, and
+                unplanned closures where the gantry signs are set. The feed is the whole of England in one
+                go, about 18 MB, and cannot be asked for one area, so it is downloaded every two hours (about
+                215 MB a day) and the page rebuilt every quarter of an hour from the area kept. If a download
+                fails, the last good page stands for six hours, then says the information is not available.
+                The key is free from developer.data.nationalhighways.co.uk (subscribe to Road and Lane
+                Closures v2.0); it is kept on the ROCK in config/nh_key, readable by this user only. The page
+                carries "Powered by National Highways' Transport Data Feeds", as their licence asks, and
+                puts itself on the index.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   </div>
 
   <div class="tx-view">
@@ -6951,6 +7203,60 @@ function powerCutsExample(which) {
 PC_IDS.forEach(id => document.getElementById(id).addEventListener('input', () => { pcTyped = true; }));
 powerCutsPoll();
 setInterval(powerCutsPoll, 10000);
+
+let rdSaved = 0, rdTyped = false;
+const RD_IDS = ['rd-on', 'rd-page', 'rd-area', 'rd-centre', 'rd-radius', 'rd-roads', 'rd-every', 'rd-fetch', 'rd-closures', 'rd-key'];
+async function roadsPoll() {
+  let j;
+  try { j = await (await fetch('/api/ttx-roads')).json(); } catch (e) { return; }
+  const busy = RD_IDS.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && !rdTyped && Date.now() - rdSaved > 4000) {
+    document.getElementById('rd-on').checked = !!j.on;
+    document.getElementById('rd-page').value = j.page || '830';
+    document.getElementById('rd-area').value = j.area || '';
+    document.getElementById('rd-centre').value = j.centre || '';
+    document.getElementById('rd-radius').value = j.radius_km || 50;
+    document.getElementById('rd-roads').value = j.roads || '';
+    document.getElementById('rd-every').value = j.every_min || 15;
+    document.getElementById('rd-fetch').value = j.fetch_min || 120;
+    document.getElementById('rd-closures').checked = !!j.closures_only;
+    document.getElementById('rd-key').value = j.key || '';
+    document.getElementById('rd-key').placeholder = 'Not set';
+  }
+  const st = document.getElementById('rd-status');
+  const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.ago_s === null) st.innerHTML = '<span style="color:#e8a33d">Waiting for the first look</span>';
+  else st.innerHTML = '<span style="color:' + (j.ok ? '#4ade80' : '#f87171') + '">' + esc(j.message || '') +
+    '</span> <span class="text-muted">' + ago(j.ago_s) + '</span>';
+}
+
+async function saveRoads(extra) {
+  rdSaved = Date.now();
+  const r = await withSaving('rd-save', () => api('POST', '/api/ttx-roads', Object.assign({
+    on: document.getElementById('rd-on').checked,
+    page: document.getElementById('rd-page').value.trim() || '830',
+    area: document.getElementById('rd-area').value.trim(),
+    centre: document.getElementById('rd-centre').value.trim(),
+    radius_km: parseFloat(document.getElementById('rd-radius').value) || 50,
+    roads: document.getElementById('rd-roads').value.trim(),
+    closures_only: document.getElementById('rd-closures').checked,
+    every_min: parseInt(document.getElementById('rd-every').value) || 15,
+    fetch_min: parseInt(document.getElementById('rd-fetch').value) || 120,
+    key: document.getElementById('rd-key').value.trim()}, extra || {})));
+  if (r && r.success) rdTyped = false;     // a refusal keeps what was typed
+  setTimeout(roadsPoll, 1500);
+}
+
+async function roadsNow() { await api('POST', '/api/ttx-roads/now', {}); setTimeout(roadsPoll, 30000); }
+async function forgetRoadsKey() {
+  if (!confirm('Forget the National Highways key on this ROCK?')) return;
+  saveRoads({forget_key: true});
+}
+
+RD_IDS.forEach(id => document.getElementById(id).addEventListener('input', () => { rdTyped = true; }));
+roadsPoll();
+setInterval(roadsPoll, 10000);
 
 let wsSaved = 0, wsTyped = false;
 async function websitePoll() {
@@ -8387,6 +8693,7 @@ if __name__ == "__main__":
     threading.Thread(target=mic_watch, daemon=True).start()
     threading.Thread(target=weather_watch, daemon=True).start()
     threading.Thread(target=powercuts_watch, daemon=True).start()
+    threading.Thread(target=roads_watch, daemon=True).start()
     threading.Thread(target=media_guide_watch, daemon=True).start()
     feed = lambda: "tx" if tx_running() else ("dry" if dry_running() else "")
     sid = lambda: config["identity"]["service_id"]
