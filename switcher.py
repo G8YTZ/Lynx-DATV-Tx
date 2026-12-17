@@ -340,6 +340,17 @@ def hdmi_remap(data):
     phys = g[:, GST_OF_SLOT]
     now = time.monotonic()
     seen = hdmi_snd["seen"]
+    if not phys.any():
+        # A break in the sound (a clip ending, looping or changing): the
+        # source restarts its stream and the receiver its output, and the
+        # capture can come back a slot out of step (17 Dec 2026: a 5.1 clip
+        # repeated, muddled). After a break, find the alignment afresh.
+        if now - hdmi_snd.get("quiet_since", now) > 0.2 and hdmi_snd["rot_ok"]:
+            hdmi_snd["rot_ok"] = False
+            hdmi_snd["seen"] = seen = [-1e9] * 8
+        hdmi_snd.setdefault("quiet_since", now)
+    else:
+        hdmi_snd.pop("quiet_since", None)
     for k in np.flatnonzero(phys.any(axis=0)):
         seen[int(k)] = now
     active = {k for k in range(8) if now - seen[k] < ROT_WINDOW_S}
