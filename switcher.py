@@ -308,6 +308,41 @@ hdmi_snd = {}
 
 HDMIRX_AUDIO = "/usr/local/sbin/lynx-hdmirx-audio"
 
+# ---- Lynx signalling: the programme's sound, told by its source ---------
+# A Lynx source (the Deck today; the inputs of the Lynx mixer later) tells
+# the Tx what its programme's sound is, at each change and every couple of
+# seconds after, while it keeps its HDMI sound format constant (changing
+# that knocked the ROCK's receiver over, 17 Dec 2026):
+#   POST /sound  {"lynx": 1, "type": "sound", "input": "cam",
+#                 "channels": 6 | 2, "src": "Lynx-Deck-GB3JT",
+#                 "clip": "...", "ttl": 6}
+# It holds for ttl seconds (default 6) from each message: a source that
+# stops telling is no longer believed. Precedence: a live message, then
+# the receiver's own count of the stream's channels, then stereo. A
+# message cannot ask for more channels than the stream carries.
+SIGNAL_TTL_S = 6.0
+
+
+def sound_signal(msg, peer):
+    if not isinstance(msg, dict) or msg.get("type", "sound") != "sound":
+        return False, "not a sound message"
+    try:
+        ch = int(msg.get("channels"))
+    except (TypeError, ValueError):
+        return False, "channels must be 2 or 6"
+    if ch not in (1, 2, 6, 8):
+        return False, "channels must be 2 or 6"
+    if msg.get("input", "cam") != "cam":
+        return False, "only the HDMI input (cam) takes sound signalling"
+    ttl = min(30.0, max(2.0, float(msg.get("ttl") or SIGNAL_TTL_S)))
+    prev = hdmi_snd.get("msg_ch")
+    hdmi_snd.update(msg_ch=ch, msg_until=time.monotonic() + ttl,
+                    msg_src=str(msg.get("src") or peer)[:40], msg_clip=str(msg.get("clip") or "")[:80])
+    if prev != ch:
+        log(f"sound signal: {hdmi_snd['msg_src']} says {'5.1' if ch > 2 else 'stereo'}"
+            + (f" ({hdmi_snd['msg_clip']})" if hdmi_snd["msg_clip"] else ""))
+    return True, "held for %.0f s" % ttl
+
 
 def _hdmi_signal_poller():
     """Twice a second: how many channels the HDMI stream carries, from the
@@ -344,7 +379,14 @@ def hdmi_remap(data):
     phys = g[:, GST_OF_SLOT]
     now = time.monotonic()
     hw = hdmi_snd.get("hw_ch", 0)
-    if hw and now - hdmi_snd.get("hw_at", 0.0) < 2.0:
+    hw_ok = bool(hw) and now - hdmi_snd.get("hw_at", 0.0) < 2.0
+    if hdmi_snd.get("msg_ch") and now < hdmi_snd.get("msg_until", 0.0):
+        # Told: the source's own Lynx message for its programme. Never more
+        # channels than the stream carries.
+        ch = 6 if hdmi_snd["msg_ch"] > 2 and (not hw_ok or hw > 2) else 2
+        how = f"told by {hdmi_snd.get('msg_src', 'the source')}"
+        state["hdmi_signal"] = "message"
+    elif hw_ok:
         # Signalled: the receiver's own count of the stream's channels (the
         # source's audio infoframe, as an AV amp reads it).
         ch, how = (6 if hw > 2 else 2), "signalled by the source"
@@ -1609,6 +1651,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, '{"error":"name needed"}')
             GLib.idle_add(chat.hide, name, u.path == "/chat/hide")
             return self._send(200, json.dumps({"name": name, "hidden": u.path == "/chat/hide"}))
+        if u.path == "/sound":
+            # Lynx signalling: a source tells the Tx what its programme's
+            # sound is (5.1 or stereo), for the input it feeds.
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                msg = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            except (ValueError, OSError):
+                return self._send(400, '{"error":"JSON body needed"}')
+            ok, why = sound_signal(msg, self.client_address[0])
+            return self._send(200 if ok else 400, json.dumps({"ok": ok, "why": why}))
         if u.path == "/keyframe":
             GLib.idle_add(keyframe)
             return self._send(200, '{"keyframe": true}')
