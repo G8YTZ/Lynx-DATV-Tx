@@ -2193,6 +2193,7 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--rc-rate {picture_channel_bps} "
                 f"--audio-bitrate-stereo {stereo_br} "
                 f"--video-bonus-stereo {video_bonus} --rc-bonus-stereo {rc_bonus} "
+                f"--hdmi-sound-delay-ms {int(enc.get('hdmi_sound_delay_ms', 0))} "
                 f"--look {float(enc.get('look_ahead', 0.5))} "
                 f"--rc-target {float(enc.get('rc_target', 0.3))} "
                 f"--width {w} --height {h} "

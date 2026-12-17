@@ -87,6 +87,8 @@ ap.add_argument("--hdmi-map-stereo", default="0,1",
                 help="5.1 mode: the HDMI capture slots for FL FR while the source sends stereo")
 ap.add_argument("--audio-bitrate-stereo", type=int, default=192000,
                 help="5.1 mode: the AC-3 2.0 rate, sent while a stereo source is on air")
+ap.add_argument("--hdmi-sound-delay-ms", type=int, default=0,
+                help="lip sync for the HDMI input: added to the measured camera latency")
 ap.add_argument("--video-bonus-stereo", type=int, default=0,
                 help="5.1 mode: b/s added to the encoder's target while AC-3 2.0 is on air "
                      "(the channel the 5.1 sound no longer takes)")
@@ -763,6 +765,11 @@ def on_audio(sink, data):
     if rt < 0 or rt == Gst.CLOCK_TIME_NONE:
         return Gst.FlowReturn.OK
     pts = p.get_base_time() + rt - pb + A_LEAD
+    if ch == "cam" and p is pipes.get("cam_snd"):
+        # The HDMI sound, from its own pipeline: stamped at capture, while
+        # the camera's pictures reach the programme only after the camera
+        # pipeline's latency (capture buffers, the colour conversion).
+        pts += cam_sv.get("latency", 0)
     if pts < 0:
         return Gst.FlowReturn.OK                     # from before the programme started
     nxt = a_next[ch]
@@ -1265,6 +1272,7 @@ def start_camera(bars=False):
     state["camera"] = ("unstable" if bars and cam_unstable() else "bars") if bars else "live"
     if not bars and not a.sim:
         start_hdmi_sound(live=True)
+        GLib.timeout_add(1500, _cam_latency)
     return False
 
 
@@ -1276,6 +1284,25 @@ def start_camera(bars=False):
 # source, 19 Oct 2026: the driver re-locked every second) rather than
 # hammering the driver.
 cam_sv = {"started": 0.0, "frame": 0.0, "fails": deque(), "tried": 0.0}
+
+
+def _cam_latency():
+    """The camera pipeline's latency: how long a picture takes from capture
+    to the programme. The HDMI sound is held back by the same (G8YTZ, 17 Dec
+    2026: sound 400 ms early from a Lynx Deck over HDMI)."""
+    p = pipes.get("cam")
+    if p is None or state.get("camera") != "live":
+        return False
+    q = Gst.Query.new_latency()
+    if p.query(q):
+        live, lo, hi = q.parse_latency()
+        lat = int(lo) + a.hdmi_sound_delay_ms * 1_000_000
+        if abs(lat - cam_sv.get("latency", -1)) > 5_000_000:
+            log(f"camera: pictures {lo / 1e6:.0f} ms behind capture"
+                + (f", {a.hdmi_sound_delay_ms:+d} ms trim" if a.hdmi_sound_delay_ms else "")
+                + ": the HDMI sound held back to match")
+        cam_sv["latency"] = max(0, lat)
+    return False
 
 
 def tap_cam(p):
