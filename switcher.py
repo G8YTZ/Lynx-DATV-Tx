@@ -281,15 +281,22 @@ def hdmi_sound_desc(live):
 # Fixed 17 Dec 2026, later still: the I/O errors were arecord's default
 # buffer sizes (10 ms periods, as the Tx uses, record fine), and with the
 # driver's override NOT set the receiver delivers true 5.1, no underflows.
-# Radxa's driver sets it, so HDMI 5.1 needs the Lynx build of the driver
-# (tools/hdmirx-lab, loaded with lab_ovr=0); with Radxa's own, stereo as
-# before. Measured with speaker-test, channel by channel: the capture's
+# Radxa's older driver sets it; their kernel 6.1.84-9-rk2410 has the fix
+# (or the Lynx lab build, tools/hdmirx-lab with lab_ovr=0). With an older
+# kernel, stereo as before. Measured with speaker-test, channel by channel: the capture's
 # slots carry FL LFE FR RL FC RR (0-5) for 5.1, and L R in 0 and 1 for
 # stereo, 2-7 silent. The maps below are in GStreamer's order (it reorders
 # the slots by the capture's ALSA labels FL FR RL RR FC LFE SL SR).
 
 
 def _fixed_hdmirx_driver() -> bool:
+    """Radxa fixed it themselves (cd3a74e, Sep 2026: "fix 5.1-channel audio
+    capture", the same change), shipped in kernel 6.1.84-9-rk2410: 5.1
+    confirmed on the ROCK with it, 17 Dec 2026. Or the Lynx lab build."""
+    import platform, re
+    m = re.match(r"6\.1\.84-(\d+)-rk2410", platform.release())
+    if m and int(m.group(1)) >= 9:
+        return True
     try:
         return Path("/sys/module/rk_hdmirx_lab/parameters/lab_ovr").read_text().strip() == "0"
     except OSError:
