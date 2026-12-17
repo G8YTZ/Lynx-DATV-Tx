@@ -230,16 +230,24 @@ def camera_desc(bars):
             scale = "videoscale n-threads=4 ! videorate"
         log(f"camera {cw}x{ch} scaled to {W}x{H} ({a.cam_scale})")
         return (f"v4l2src device={a.video_device} ! {cam} ! {Q} ! {scale} ! "
-                f"{VCAPS},pixel-aspect-ratio=1/1 ! {Q} ! intervideosink channel=cam "
-                f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
-                f"{HDMI_SOUND}audioresample ! {ACAPS} ! "
-                f"{Q} ! interaudiosink channel=cam_a")
+                f"{VCAPS},pixel-aspect-ratio=1/1 ! {Q} ! intervideosink channel=cam")
     src = (f"v4l2src device={a.video_device} ! "
            + (f"video/x-raw,format={fmt},width={W},height={H},framerate=25/1 ! {conv}" if conv else ""))
-    return (f"{src}{VCAPS} ! {Q} ! intervideosink channel=cam "
-            f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
-            f"{HDMI_SOUND}audioresample ! {ACAPS} ! "
-            f"{Q} ! interaudiosink channel=cam_a")
+    return f"{src}{VCAPS} ! {Q} ! intervideosink channel=cam"
+
+
+# The HDMI sound runs in a pipeline of its own (17 Dec 2026). In one
+# pipeline with the picture, a source sending no sound (a Lynx Deck on a
+# still: no audio at all) failed the sound capture ("Input/output error")
+# and took the picture down with it: "no frames", colour bars, with a good
+# 1080p25 signal locked. The picture must never depend on the sound: with
+# none from HDMI the camera's sound is silence, and HDMI is tried again.
+def hdmi_sound_desc(live):
+    if not live:
+        return (f"audiotestsrc is-live=true wave=silence ! {ACAPS} ! {Q} ! "
+                f"interaudiosink channel=cam_a")
+    return (f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
+            f"{HDMI_SOUND}audioresample ! {ACAPS} ! {Q} ! interaudiosink channel=cam_a")
 
 
 # ---- 5.1 over HDMI (G8YTZ, 17 Dec 2026) -------------------------------------
@@ -261,6 +269,12 @@ def camera_desc(bars):
 # overloaded on loud passages (crackles). So HDMI sound is stereo on this
 # board: never offered or captured as more. 5.1 comes in by SRT or from
 # the Tx's own player. The 8-channel path stays for a board that can.
+# Later the same night the cause was found in the receiver driver (Radxa
+# 6.1 rk_hdmirx): with the source truly sending 5.1 (3 sub-packets, none
+# flat), the driver's multichannel setting (SPEAKER_ALLOC_OVR_EN) makes the
+# receiver's audio FIFO underflow every 200 ms, each reset stopping the I2S
+# clock; cleared, the FIFO runs but nothing reaches the capture. A driver
+# fix, not ours: see docs/rk3588-hdmirx-multichannel.md.
 HDMI_8 = False
 HDMI_HOLD_S = 10.0
 if HDMI_8:
@@ -370,6 +384,12 @@ def set_hdmi_edid():
             return
         tmp = Path("/tmp/lynx-edid.hex")
         tmp.write_text(new.hex())
+        # Clear first: on the ROCK a plain re-set left the source reading
+        # the old EDID, even across its reboot; clear (hot-plug drops),
+        # pause, then set, and the source read the new one (17 Dec 2026).
+        subprocess.run(["v4l2-ctl", "-d", a.video_device, "--clear-edid"],
+                       capture_output=True, timeout=5)
+        time.sleep(2)
         r = subprocess.run(["v4l2-ctl", "-d", a.video_device, f"--set-edid=file={tmp},format=hex"],
                            capture_output=True, text=True, timeout=5)
         log("HDMI input: EDID now offers " + ("8-channel PCM, 5.1 speakers" if HDMI_8
@@ -948,7 +968,7 @@ for pad in apads.values():
     pad.set_property("mute", True)            # nothing heard until the first take
 
 # ---- running the inputs ----------------------------------------------------
-pipes = {"cam": None, "med": None}
+pipes = {"cam": None, "med": None, "cam_snd": None}
 
 
 def watch(p, name):
@@ -1005,9 +1025,67 @@ def hdmi_signal():
     return False
 
 
+snd_sv = {"live": False, "started": 0.0, "buf": 0.0, "tried": 0.0}
+
+
+def stop_hdmi_sound():
+    if pipes["cam_snd"]:
+        pipes["cam_snd"].set_state(Gst.State.NULL)
+        pipes["cam_snd"] = None
+
+
+def start_hdmi_sound(live=True):
+    """The camera's sound: HDMI's own if live, else silence."""
+    stop_hdmi_sound()
+    try:
+        p = launch_input(hdmi_sound_desc(live))
+    except GLib.Error as e:
+        if not live:
+            raise
+        if not snd_sv.get("muted"):
+            log(f"camera sound: cannot build ({e.message}) - silence")
+            snd_sv["muted"] = True
+        return start_hdmi_sound(live=False)
+    watch(p, "cam_snd")
+    pipes["cam_snd"] = p
+    now = time.monotonic()
+    snd_sv.update(live=live, started=now, buf=now, tried=now)
+    sink = p.get_by_name("ab_cam")
+    if sink is not None:
+        sink.get_static_pad("sink").add_probe(
+            Gst.PadProbeType.BUFFER,
+            lambda pad, info: (snd_sv.__setitem__("buf", time.monotonic()),
+                               Gst.PadProbeReturn.OK)[1])
+    if live:
+        GLib.timeout_add(4000, _snd_back)
+        tap = p.get_by_name("hdmi_ch")
+        if tap is not None:
+            tap.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_channels)
+    elif source_ch.get("cam", 2) != 2:
+        source_ch["cam"] = 2
+        GLib.idle_add(sound_layout)
+    if p.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE and live:
+        return snd_failed("would not start")
+    return False
+
+
+def snd_failed(why):
+    """No sound from HDMI: silence in its place; the picture carries on."""
+    if snd_sv["live"] and not snd_sv.get("muted"):
+        log(f"camera sound: none from HDMI ({why}) - silence, picture unaffected")
+        snd_sv["muted"] = True
+    if state.get("camera") == "live":
+        start_hdmi_sound(live=False)
+    else:
+        stop_hdmi_sound()
+    return False
+
+
 def start_camera(bars=False):
     if pipes["cam"]:
         pipes["cam"].set_state(Gst.State.NULL)
+    if bars:
+        stop_hdmi_sound()          # the fallback picture brings its own silence
     try:
         p = launch_input(camera_desc(bars))
     except GLib.Error as e:
@@ -1020,14 +1098,13 @@ def start_camera(bars=False):
     if not bars:
         cam_sv["started"] = cam_sv["frame"] = time.monotonic()
         tap_cam(p)
-        tap = p.get_by_name("hdmi_ch")
-        if tap is not None:
-            tap.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_channels)
     elif source_ch.get("cam", 2) != 2:
         source_ch["cam"] = 2                          # the fallback picture: silence
         GLib.idle_add(sound_layout)
     p.set_state(Gst.State.PLAYING)
     state["camera"] = ("unstable" if bars and cam_unstable() else "bars") if bars else "live"
+    if not bars and not a.sim:
+        start_hdmi_sound(live=True)
     return False
 
 
@@ -1076,6 +1153,13 @@ def supervise_camera():
     if state["camera"] == "live":
         if now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
             cam_failed("no frames for 3 s")
+        elif snd_sv["live"]:
+            if now - snd_sv["buf"] > 3 and now - snd_sv["started"] > 5:
+                snd_failed("nothing for 3 s")
+        elif now - snd_sv["tried"] >= 10:
+            # Silence in place of HDMI sound: try HDMI again, quietly; it
+            # says so only when sound arrives.
+            start_hdmi_sound(live=True)
     else:
         wait = 30 if cam_unstable() else 5
         if now - cam_sv["tried"] >= wait and hdmi_signal():
@@ -1085,6 +1169,14 @@ def supervise_camera():
         elif state["camera"] == "unstable" and not cam_unstable():
             state["camera"] = "bars"
     return True
+
+
+def _snd_back():
+    """4 s after HDMI sound is tried: say so once if it came back."""
+    if snd_sv["live"] and snd_sv["buf"] > snd_sv["started"] and snd_sv.get("muted"):
+        log("camera sound: HDMI sound back")
+        snd_sv["muted"] = False
+    return False
 
 
 GLib.timeout_add(2000, supervise_camera)
@@ -1211,6 +1303,8 @@ def on_msg(bus, msg, name, pipe):
             shutdown()                              # the encoder side: fatal
         elif name == "cam":
             GLib.idle_add(cam_failed, "no usable HDMI signal")
+        elif name == "cam_snd":
+            GLib.idle_add(snd_failed, err.message)
         elif name == "med":
             state["media_state"] = f"error: {err.message}"
             GLib.idle_add(load_black)
