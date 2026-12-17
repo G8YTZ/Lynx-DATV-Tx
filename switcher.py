@@ -80,8 +80,11 @@ ap.add_argument("--qp-floor", type=int, default=34,
                 help="finest QP the encoder may use (its floor when the picture is easy); "
                      "lower = sharper still detail, bigger keyframes")
 ap.add_argument("--audio-bitrate", type=int, default=192000)
-ap.add_argument("--hdmi-map", default="0,1,5,4,2,3",
-                help="5.1 mode: the captured HDMI channel for each of FL FR FC LFE SL SR")
+ap.add_argument("--hdmi-map", default="0,4,2,1,5,3",
+                help="5.1 mode: the captured HDMI channel for each of FL FR FC LFE SL SR "
+                     "while the source sends 5.1")
+ap.add_argument("--hdmi-map-stereo", default="0,1",
+                help="5.1 mode: the captured HDMI channels for FL FR while the source sends stereo")
 ap.add_argument("--audio-bitrate-stereo", type=int, default=192000,
                 help="5.1 mode: the AC-3 2.0 rate, sent while a stereo source is on air")
 ap.add_argument("--audio-format", choices=("stereo", "5.1"), default="stereo",
@@ -247,7 +250,7 @@ def hdmi_sound_desc(live):
         return (f"audiotestsrc is-live=true wave=silence ! {ACAPS} ! {Q} ! "
                 f"interaudiosink channel=cam_a")
     return (f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
-            f"{HDMI_SOUND}audioresample ! {ACAPS} ! {Q} ! interaudiosink channel=cam_a")
+            f"{hdmi_sound(hdmi_snd['layout'])}audioresample ! {ACAPS} ! {Q} ! interaudiosink channel=cam_a")
 
 
 # ---- 5.1 over HDMI (G8YTZ, 17 Dec 2026) -------------------------------------
@@ -275,7 +278,25 @@ def hdmi_sound_desc(live):
 # receiver's audio FIFO underflow every 200 ms, each reset stopping the I2S
 # clock; cleared, the FIFO runs but nothing reaches the capture. A driver
 # fix, not ours: see docs/rk3588-hdmirx-multichannel.md.
-HDMI_8 = False
+# Fixed 17 Dec 2026, later still: the I/O errors were arecord's default
+# buffer sizes (10 ms periods, as the Tx uses, record fine), and with the
+# driver's override NOT set the receiver delivers true 5.1, no underflows.
+# Radxa's driver sets it, so HDMI 5.1 needs the Lynx build of the driver
+# (tools/hdmirx-lab, loaded with lab_ovr=0); with Radxa's own, stereo as
+# before. Measured with speaker-test, channel by channel: the capture's
+# slots carry FL LFE FR RL FC RR (0-5) for 5.1, and L R in 0 and 1 for
+# stereo, 2-7 silent. The maps below are in GStreamer's order (it reorders
+# the slots by the capture's ALSA labels FL FR RL RR FC LFE SL SR).
+
+
+def _fixed_hdmirx_driver() -> bool:
+    try:
+        return Path("/sys/module/rk_hdmirx_lab/parameters/lab_ovr").read_text().strip() == "0"
+    except OSError:
+        return False
+
+
+HDMI_8 = a.audio_format == "5.1" and not a.sim and _fixed_hdmirx_driver()
 HDMI_HOLD_S = 10.0
 if HDMI_8:
     # Which captured channel feeds each bus channel (FL FR FC LFE SL SR, mask
@@ -286,14 +307,20 @@ if HDMI_8:
     # SR, so the real ones arrive at 0, 1, 5 (FC), 4 (LFE), 2 (RL), 3 (RR).
     # To be confirmed by ear with a speaker-by-speaker test clip;
     # --hdmi-map changes it without a new release.
-    _src = tuple(int(x) for x in a.hdmi_map.split(","))
-    _m8 = ",".join("<" + ",".join("(float)1.0" if c == _src[r] else "(float)0.0" for c in range(8)) + ">"
-                   for r in range(6))
-    HDMI_SOUND = ("audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=8 ! "
-                  f'identity name=hdmi_ch ! audioconvert mix-matrix="<{_m8}>" ! ')
+    def _matrix(src):
+        rows = [("<" + ",".join("(float)1.0" if c == src[r] else "(float)0.0" for c in range(8)) + ">")
+                if r < len(src) else "<" + ",".join(["(float)0.0"] * 8) + ">" for r in range(6)]
+        return ",".join(rows)
+    _M = {6: _matrix(tuple(int(x) for x in a.hdmi_map.split(","))),
+          2: _matrix(tuple(int(x) for x in a.hdmi_map_stereo.split(",")))}
+
+    def hdmi_sound(layout):
+        return ("audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=8 ! "
+                f'identity name=hdmi_ch ! audioconvert mix-matrix="<{_M[layout]}>" ! ')
 else:
-    HDMI_SOUND = f"audio/x-raw,rate=48000,channels=2 ! {UP2}"
-hdmi_snd = {"last": -1e9}
+    def hdmi_sound(layout):
+        return f"audio/x-raw,rate=48000,channels=2 ! {UP2}"
+hdmi_snd = {"last": -1e9, "layout": 2}
 
 
 def _hdmi_channels(pad, info):
@@ -315,7 +342,20 @@ def _hdmi_channels(pad, info):
         source_ch["cam"] = ch
         log(f"camera sound: {'5.1' if ch == 6 else 'stereo'} (from the HDMI sound itself)")
         GLib.idle_add(sound_layout)
+    if ch != hdmi_snd["layout"] and not hdmi_snd.get("switching"):
+        # The receiver puts R in slot 1 for stereo, LFE there for 5.1: the
+        # map must follow. Restart the sound with the other one.
+        hdmi_snd["switching"] = True
+        GLib.idle_add(_hdmi_relayout, ch)
     return Gst.PadProbeReturn.OK
+
+
+def _hdmi_relayout(ch):
+    hdmi_snd["layout"] = ch
+    hdmi_snd["switching"] = False
+    if snd_sv["live"] and state.get("camera") == "live":
+        start_hdmi_sound(live=True)
+    return False
 
 
 def edid_audio(edid, eight):
