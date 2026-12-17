@@ -98,6 +98,9 @@ def ts90(b):
            (b[3] << 7) | (b[4] >> 1)
 
 
+KEY_LOOK = 16                 # packets of a picture searched for its settings (about 2.9 kB)
+
+
 def carries_settings(pes):
     """A PES whose first packet holds a picture's settings: HEVC VPS or SPS
     (NAL 32, 33), H.264 SPS (NAL 7) or an MPEG-2 sequence header, which
@@ -135,15 +138,35 @@ class Elementary:
         # break-up at the start of every transmission, whatever the margin.
         self.wait_key = wait_key
         self.held_back = 0
+        self.trial = []                         # the first packets of a picture being looked at
 
     def add(self, p, start, payload_at):
         if self.wait_key:
-            if not (start and payload_at + 14 <= 188 and carries_settings(p[payload_at:])):
+            # A picture's settings may come after other data (an SEI of a few
+            # hundred bytes), so its first packets are gathered and looked at
+            # together, up to KEY_LOOK packets, before it is let in or not.
+            if start:
+                self.held_back += len(self.trial)
+                self.trial = [(p, start, payload_at)]
+            elif self.trial:
+                self.trial.append((p, start, payload_at))
+            else:
                 self.held_back += 1
                 return
-            self.wait_key = False
-            log(f"first picture with its settings: starting there "
-                f"({self.held_back} packets of pictures before it held back)")
+            first, _, at = self.trial[0]
+            body = first[at:] + b"".join(q[a:] for q, _, a in self.trial[1:])
+            if carries_settings(body):
+                self.wait_key = False
+                log(f"first picture with its settings: starting there "
+                    f"({self.held_back} packets of pictures before it held back)")
+                trial, self.trial = self.trial, []
+                for q, st, a in trial:
+                    self.add(q, st, a)
+                return
+            if len(self.trial) >= KEY_LOOK:
+                self.held_back += len(self.trial)
+                self.trial = []
+            return
         if start and payload_at + 14 <= 188:
             pes = p[payload_at:]
             if pes[0:3] == b"\x00\x00\x01":
