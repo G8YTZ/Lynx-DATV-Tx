@@ -1245,7 +1245,8 @@ def start_camera(bars=False):
     state["camera"] = ("unstable" if bars and cam_unstable() else "bars") if bars else "live"
     if not bars and not a.sim:
         start_hdmi_sound(live=True)
-        GLib.timeout_add(1500, _cam_latency)
+        if not cam_sv.get("lat_timer"):
+            cam_sv["lat_timer"] = GLib.timeout_add(5000, _cam_latency)
     return False
 
 
@@ -1265,17 +1266,20 @@ def _cam_latency():
     2026: sound 400 ms early from a Lynx Deck over HDMI)."""
     p = pipes.get("cam")
     if p is None or state.get("camera") != "live":
-        return False
+        cam_sv.pop("lat_timer", None)
+        return False                    # stops; the next camera start sets it again
     q = Gst.Query.new_latency()
     if p.query(q):
         live, lo, hi = q.parse_latency()
+        if not live or lo == 0:
+            return True                 # not worked out yet (read 0 at times): again in 5 s
         lat = int(lo) + a.hdmi_sound_delay_ms * 1_000_000
         if abs(lat - cam_sv.get("latency", -1)) > 5_000_000:
             log(f"camera: pictures {lo / 1e6:.0f} ms behind capture"
                 + (f", {a.hdmi_sound_delay_ms:+d} ms trim" if a.hdmi_sound_delay_ms else "")
                 + ": the HDMI sound held back to match")
         cam_sv["latency"] = max(0, lat)
-    return False
+    return True                         # every 5 s: it can settle after the start
 
 
 def tap_cam(p):
