@@ -283,7 +283,7 @@ def hdmi_sound_desc(live):
 # a Lynx Deck sent 5.1, the Tx took the copies for a centre and surrounds,
 # sent "5.1" with the front pair in all six, and receivers' downmixes
 # overloaded on loud passages (crackles). So HDMI sound is stereo on this
-# board: never offered or captured as more. 5.1 comes in by SRT or from
+# board: never offered or captured as more. 5.1 came in from
 # the Tx's own player. The 8-channel path stays for a board that can.
 # Later the same night the cause was found in the receiver driver (Radxa
 # 6.1 rk_hdmirx): with the source truly sending 5.1 (3 sub-packets, none
@@ -317,12 +317,16 @@ def _fixed_hdmirx_driver() -> bool:
 
 
 HDMI_8 = a.audio_format == "5.1" and not a.sim and _fixed_hdmirx_driver()
-# 5.1 the moment the centre, LFE or surrounds carry anything; back to 2.0
-# only after HDMI_HOLD_S of none. Not judged afresh at every break: with
-# exact silence between items (a test, or 16-bit sound) that flipped 2.0
-# and 5.1 at each one, with a capture restart and a dropout each time (17
-# Dec 2026). A stereo programme meanwhile sounds right either way.
-HDMI_HOLD_S = 6.0
+# 5.1 the moment the centre, LFE or surrounds carry anything. Back to 2.0
+# only when the programme has plainly changed: every channel at exact
+# silence for HDMI_BREAK_S (a clip change, a still), then stereo; or no
+# surround at all for HDMI_HOLD_S. A 5.1 programme can leave its surrounds
+# silent for many seconds (the surround test's front-only passages flipped
+# it to 2.0 at 6 s, 17 Dec 2026), and short silent gaps between items
+# must not count (with 16-bit sound they are exact zero: flipping at each
+# gave a dropout each time). A stereo programme sounds right either way.
+HDMI_HOLD_S = 30.0
+HDMI_BREAK_S = 2.0
 # The capture's slots, in GStreamer's order: it reorders them by the
 # capture's ALSA labels (FL FR RL RR FC LFE SL SR -> FL FR FC LFE RL RR SL
 # SR), so capture slot k is GStreamer channel GST_OF_SLOT[k].
@@ -356,6 +360,12 @@ def hdmi_remap(data):
     phys = g[:, GST_OF_SLOT]
     now = time.monotonic()
     seen = hdmi_snd["seen"]
+    if not phys.any():
+        q = hdmi_snd.setdefault("quiet_since", now)
+        if now - q > HDMI_BREAK_S:
+            hdmi_snd["last"] = -1e9          # a real break: the next sound judged afresh
+    else:
+        hdmi_snd.pop("quiet_since", None)
     # (A fresh capture after every break, tried for shuffled channels, is
     # no longer needed: the 16-bit capture was the cause; at 32 bits it held
     # through 18 restarts. It only made dropouts.)
@@ -1211,6 +1221,7 @@ def start_hdmi_sound(live=True):
 
 def snd_failed(why):
     """No sound from HDMI: silence in its place; the picture carries on."""
+    hdmi_snd["last"] = -1e9            # a real break: the next sound judged afresh
     if snd_sv["live"] and not snd_sv.get("muted"):
         log(f"camera sound: none from HDMI ({why}) - silence, picture unaffected")
         snd_sv["muted"] = True
