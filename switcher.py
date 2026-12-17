@@ -331,6 +331,22 @@ ROT_WINDOW_S = 10.0     # long enough that a speaker-by-speaker test shows all s
 hdmi_snd = {"last": -1e9, "seen": [-1e9] * 8, "rot": 0, "rot_ok": False}
 
 
+def _recapture(why):
+    """A fresh HDMI sound capture in half a second (called from the
+    streaming thread: done on the main loop). At most one every 3 s."""
+    now = time.monotonic()
+    if now - hdmi_snd.get("recap", 0.0) < 3.0:
+        return
+    hdmi_snd["recap"] = now
+
+    def go():
+        if snd_sv["live"] and state.get("camera") == "live":
+            log(f"camera sound: capture restarted ({why})")
+            start_hdmi_sound(live=True)
+        return False
+    GLib.timeout_add(500, go)
+
+
 def hdmi_remap(data):
     """8 captured channels (S16, GStreamer's order) -> the 6-channel bus,
     in step and in the source's own layout. Also sets the camera's channels."""
@@ -341,16 +357,18 @@ def hdmi_remap(data):
     now = time.monotonic()
     seen = hdmi_snd["seen"]
     if not phys.any():
-        # A break in the sound (a clip ending, looping or changing): the
-        # source restarts its stream and the receiver its output, and the
-        # capture can come back a slot out of step (17 Dec 2026: a 5.1 clip
-        # repeated, muddled). After a break, find the alignment afresh.
-        if now - hdmi_snd.get("quiet_since", now) > 0.2 and hdmi_snd["rot_ok"]:
-            hdmi_snd["rot_ok"] = False
-            hdmi_snd["seen"] = seen = [-1e9] * 8
         hdmi_snd.setdefault("quiet_since", now)
     else:
-        hdmi_snd.pop("quiet_since", None)
+        q = hdmi_snd.pop("quiet_since", None)
+        if q is not None and now - q > 0.2:
+            # Sound back after a break (a clip ending, looping or changing):
+            # the source restarted its stream and the receiver its output,
+            # perhaps in another layout, under a capture still running, and
+            # the capture's framing no longer matched (17 Dec 2026: a 5.1
+            # clip looped; front left came out of rear right, centre from
+            # the sub). Every fresh capture start has framed correctly: so
+            # start one, once the receiver has settled.
+            _recapture("sound back after a break")
     for k in np.flatnonzero(phys.any(axis=0)):
         seen[int(k)] = now
     active = {k for k in range(8) if now - seen[k] < ROT_WINDOW_S}
@@ -375,6 +393,8 @@ def hdmi_remap(data):
             hdmi_snd["last"] = now
     ch = 6 if now - hdmi_snd["last"] < HDMI_HOLD_S else 2
     if source_ch.get("cam") != ch:
+        if source_ch.get("cam") is not None:
+            _recapture("stereo/5.1 change")
         source_ch["cam"] = ch
         log(f"camera sound: {'5.1' if ch == 6 else 'stereo'} (from the HDMI sound itself)")
         GLib.idle_add(sound_layout)
