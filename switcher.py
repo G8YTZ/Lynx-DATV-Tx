@@ -80,6 +80,8 @@ ap.add_argument("--qp-floor", type=int, default=34,
                 help="finest QP the encoder may use (its floor when the picture is easy); "
                      "lower = sharper still detail, bigger keyframes")
 ap.add_argument("--audio-bitrate", type=int, default=192000)
+ap.add_argument("--hdmi-map", default="0,1,5,4,2,3",
+                help="5.1 mode: the captured HDMI channel for each of FL FR FC LFE SL SR")
 ap.add_argument("--audio-bitrate-stereo", type=int, default=192000,
                 help="5.1 mode: the AC-3 2.0 rate, sent while a stereo source is on air")
 ap.add_argument("--audio-format", choices=("stereo", "5.1"), default="stereo",
@@ -220,12 +222,141 @@ def camera_desc(bars):
         return (f"v4l2src device={a.video_device} ! {cam} ! {Q} ! {scale} ! "
                 f"{VCAPS},pixel-aspect-ratio=1/1 ! {Q} ! intervideosink channel=cam "
                 f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
-                f"audio/x-raw,rate=48000,channels=2 ! {UP2}audioresample ! {ACAPS} ! "
+                f"{HDMI_SOUND}audioresample ! {ACAPS} ! "
                 f"{Q} ! interaudiosink channel=cam_a")
     return (f"v4l2src device={a.video_device} ! {VCAPS} ! {Q} ! intervideosink channel=cam "
             f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
-            f"audio/x-raw,rate=48000,channels=2 ! {UP2}audioresample ! {ACAPS} ! "
+            f"{HDMI_SOUND}audioresample ! {ACAPS} ! "
             f"{Q} ! interaudiosink channel=cam_a")
+
+
+# ---- 5.1 over HDMI (G8YTZ, 17 Dec 2026) -------------------------------------
+# The ROCK's HDMI input captures up to 8 channels, but its EDID told sources
+# "2-channel PCM only", so a Lynx Deck (or anything) sent stereo. In 5.1
+# mode the EDID offers 8-channel PCM and a 5.1 speaker layout too, the
+# input is captured as 8 channels, mapped onto the 5.1 bus, and the sound
+# itself says which it is: a stereo source leaves slots 3 to 8 at exact
+# digital zero, a 5.1 one fills them. AC-3 5.1 the moment the centre, LFE
+# or surrounds carry anything, back to 2.0 after HDMI_HOLD_S of zero (a
+# quiet passage in a 5.1 clip must not flip it). In stereo mode the EDID
+# goes back to stereo only, so no source sends 5.1 into a 2-channel capture
+# and loses its centre (the dialogue).
+HDMI_8 = a.audio_format == "5.1" and not a.sim
+HDMI_HOLD_S = 10.0
+if HDMI_8:
+    # Which captured channel feeds each bus channel (FL FR FC LFE SL SR, mask
+    # 0xc0f). HDMI sends 5.1 in slots FL FR LFE FC RL RR (CEA-861 allocation
+    # 0x0B), but the capture labels its 8 channels as ALSA's default 7.1
+    # (FL FR RL RR FC LFE SL SR: mask 0xc3f, seen on the ROCK, 17 Dec 2026)
+    # and GStreamer reorders them by those labels to FL FR FC LFE RL RR SL
+    # SR, so the real ones arrive at 0, 1, 5 (FC), 4 (LFE), 2 (RL), 3 (RR).
+    # To be confirmed by ear with a speaker-by-speaker test clip;
+    # --hdmi-map changes it without a new release.
+    _src = tuple(int(x) for x in a.hdmi_map.split(","))
+    _m8 = ",".join("<" + ",".join("(float)1.0" if c == _src[r] else "(float)0.0" for c in range(8)) + ">"
+                   for r in range(6))
+    HDMI_SOUND = ("audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=8 ! "
+                  f'identity name=hdmi_ch ! audioconvert mix-matrix="<{_m8}>" ! ')
+else:
+    HDMI_SOUND = f"audio/x-raw,rate=48000,channels=2 ! {UP2}"
+hdmi_snd = {"last": -1e9}
+
+
+def _hdmi_channels(pad, info):
+    """The camera's 8 captured channels: does anything reach the centre, LFE
+    or surrounds? Sets the camera's channels, so the AC-3 follows."""
+    import numpy as np
+    buf = info.get_buffer()
+    ok, m = buf.map(Gst.MapFlags.READ)
+    if ok:
+        try:
+            s = np.frombuffer(m.data, dtype=np.int16)
+            s = s[:len(s) // 8 * 8].reshape(-1, 8)
+            if len(s) and int(np.abs(s[:, 2:6].astype(np.int32)).max()) > 1:
+                hdmi_snd["last"] = time.monotonic()
+        finally:
+            buf.unmap(m)
+    ch = 6 if time.monotonic() - hdmi_snd["last"] < HDMI_HOLD_S else 2
+    if source_ch.get("cam") != ch:
+        source_ch["cam"] = ch
+        log(f"camera sound: {'5.1' if ch == 6 else 'stereo'} (from the HDMI sound itself)")
+        GLib.idle_add(sound_layout)
+    return Gst.PadProbeReturn.OK
+
+
+def edid_audio(edid, eight):
+    """The EDID with its CEA audio entries set: 2-channel PCM, plus 8-channel
+    PCM and a 5.1 speaker layout if eight; 1080p25 among its video modes.
+    Other audio formats kept. None if it has no CEA extension to change."""
+    if len(edid) < 256 or edid[128] != 0x02:
+        return None
+    blk = edid[128:256]
+    d = blk[2]
+    if not 4 <= d <= 127:
+        return None
+    blocks, i = [], 4
+    while i < d:
+        tag, n = blk[i] >> 5, blk[i] & 0x1F
+        blocks.append((tag, bytes(blk[i + 1:i + 1 + n])))
+        i += 1 + n
+    dtds, j = b"", d
+    while j + 18 <= 127 and (blk[j] or blk[j + 1]):
+        dtds += bytes(blk[j:j + 18])
+        j += 18
+    sads = b"\x09\x07\x07" + (b"\x0f\x07\x07" if eight else b"")
+    out, had_a, had_s = [], False, False
+    for tag, pl in blocks:
+        if tag == 1:
+            keep = b"".join(pl[k:k + 3] for k in range(0, len(pl) - 2, 3) if (pl[k] >> 3) & 0x0F != 1)
+            out.append((1, sads + keep))
+            had_a = True
+        elif tag == 4:
+            out.append((4, bytes([0x0F if eight else 0x01, 0, 0])))
+            had_s = True
+        elif tag == 2 and not any(v & 0x7F == 33 for v in pl):
+            # 1080p25 (VIC 33), what the programme runs at: the ROCK's own
+            # EDID offers 24, 30, 50 and 60 but not 25, so a Pi had to be
+            # forced to it (video=...@25e) to be accepted (17 Dec 2026).
+            out.append((2, pl + bytes([33])))
+        else:
+            out.append((tag, pl))
+    if not had_a:
+        out.insert(0, (1, sads))
+    if not had_s:
+        out.append((4, bytes([0x0F if eight else 0x01, 0, 0])))
+    body = b"".join(bytes([(t << 5) | len(pl)]) + pl for t, pl in out)
+    nb = bytearray(blk[0:4])
+    nb[2] = 4 + len(body)
+    nb += body + dtds
+    if len(nb) > 127:
+        return None
+    nb += bytes(127 - len(nb))
+    nb.append((-sum(nb)) & 0xFF)
+    return bytes(edid[:128]) + bytes(nb) + bytes(edid[256:])
+
+
+def set_hdmi_edid():
+    """Offer 8-channel PCM on the HDMI input in 5.1 mode, stereo only in
+    stereo mode. Only changed when it differs: a new EDID makes the source
+    look again, a second's blip, so never at every start."""
+    if a.sim:
+        return
+    try:
+        r = subprocess.run(["v4l2-ctl", "-d", a.video_device, "--get-edid", "format=hex"],
+                           capture_output=True, text=True, timeout=5)
+        edid = bytes.fromhex("".join(r.stdout.split()))
+        new = edid_audio(edid, a.audio_format == "5.1")
+        if new is None or new == edid:
+            return
+        tmp = Path("/tmp/lynx-edid.hex")
+        tmp.write_text(new.hex())
+        r = subprocess.run(["v4l2-ctl", "-d", a.video_device, f"--set-edid=file={tmp},format=hex"],
+                           capture_output=True, text=True, timeout=5)
+        log("HDMI input: EDID now offers " + ("8-channel PCM, 5.1 speakers" if a.audio_format == "5.1"
+                                              else "stereo PCM only")
+            + ("" if r.returncode == 0 else f" (failed: {r.stderr.strip()[:120]})"))
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log(f"HDMI input: EDID not changed ({e})")
 
 
 def probe_file(path):
@@ -850,6 +981,12 @@ def start_camera(bars=False):
     if not bars:
         cam_sv["started"] = cam_sv["frame"] = time.monotonic()
         tap_cam(p)
+        tap = p.get_by_name("hdmi_ch")
+        if tap is not None:
+            tap.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_channels)
+    elif source_ch.get("cam", 2) != 2:
+        source_ch["cam"] = 2                          # the fallback picture: silence
+        GLib.idle_add(sound_layout)
     p.set_state(Gst.State.PLAYING)
     state["camera"] = ("unstable" if bars and cam_unstable() else "bars") if bars else "live"
     return False
@@ -1200,6 +1337,7 @@ def serve():
 threading.Thread(target=serve, daemon=True).start()
 
 # ---- go --------------------------------------------------------------------
+set_hdmi_edid()
 start_camera(bars=False)
 if a.media:
     load(a.media)
