@@ -267,39 +267,17 @@ def hdmi_sound_desc(live):
 
 
 # ---- 5.1 over HDMI (G8YTZ, 17 Dec 2026) -------------------------------------
-# The ROCK's HDMI input captures up to 8 channels, but its EDID told sources
-# "2-channel PCM only", so a Lynx Deck (or anything) sent stereo. In 5.1
-# mode the EDID offers 8-channel PCM and a 5.1 speaker layout too, the
-# input is captured as 8 channels, mapped onto the 5.1 bus, and the sound
-# itself says which it is: a stereo source leaves slots 3 to 8 at exact
-# digital zero, a 5.1 one fills them. AC-3 5.1 the moment the centre, LFE
-# or surrounds carry anything, back to 2.0 after HDMI_HOLD_S of zero (a
-# quiet passage in a 5.1 clip must not flip it). In stereo mode the EDID
-# goes back to stereo only, so no source sends 5.1 into a 2-channel capture
-# and loses its centre (the dialogue).
-# Measured on the ROCK (17 Dec 2026): its capture offers 8 channels, but
-# carries ONE stereo pair copied four times (slots 0, 2, 4, 6 the same
-# channel; 1, 3, 5, 7 the other; correlation 0.98-1.0). Offered 8 channels,
-# a Lynx Deck sent 5.1, the Tx took the copies for a centre and surrounds,
-# sent "5.1" with the front pair in all six, and receivers' downmixes
-# overloaded on loud passages (crackles). So HDMI sound is stereo on this
-# board: never offered or captured as more. 5.1 came in from
-# the Tx's own player. The 8-channel path stays for a board that can.
-# Later the same night the cause was found in the receiver driver (Radxa
-# 6.1 rk_hdmirx): with the source truly sending 5.1 (3 sub-packets, none
-# flat), the driver's multichannel setting (SPEAKER_ALLOC_OVR_EN) makes the
-# receiver's audio FIFO underflow every 200 ms, each reset stopping the I2S
-# clock; cleared, the FIFO runs but nothing reaches the capture. A driver
-# fix, not ours: see docs/rk3588-hdmirx-multichannel.md.
-# Fixed 17 Dec 2026, later still: the I/O errors were arecord's default
-# buffer sizes (10 ms periods, as the Tx uses, record fine), and with the
-# driver's override NOT set the receiver delivers true 5.1, no underflows.
-# Radxa's older driver sets it; their kernel 6.1.84-9-rk2410 has the fix
-# (or the Lynx lab build, tools/hdmirx-lab with lab_ovr=0). With an older
-# kernel, stereo as before. Measured with speaker-test, channel by channel: the capture's
-# slots carry FL LFE FR RL FC RR (0-5) for 5.1, and L R in 0 and 1 for
-# stereo, 2-7 silent. The maps below are in GStreamer's order (it reorders
-# the slots by the capture's ALSA labels FL FR RL RR FC LFE SL SR).
+# In 5.1 mode the EDID offers 8-channel PCM and a 5.1 speaker layout, the
+# input is captured as 8 channels at 32 bits, and the source's own signal
+# says which it sends: the receiver counts the audio sub-packets in the
+# stream (one for 2-channel, three for 5.1, as the source's infoframe
+# declares), read by tools/lynx-hdmirx-audio.sh. AC-3 5.1 or 2.0 follows
+# that, never the sound itself. In stereo mode the EDID offers stereo only.
+# Needs Radxa's kernel 6.1.84-9-rk2410 or later: older drivers set a
+# multichannel override that starved the receiver's audio buffer (their fix
+# cd3a74e; see docs/rk3588-hdmirx-multichannel.md). With an older kernel,
+# stereo. Measured channel by channel through the Tx: FL FR LFE FC RL RR in
+# slots 0-5 for 5.1, L R in 0 and 1 for stereo.
 
 
 def _fixed_hdmirx_driver() -> bool:
@@ -317,34 +295,14 @@ def _fixed_hdmirx_driver() -> bool:
 
 
 HDMI_8 = a.audio_format == "5.1" and not a.sim and _fixed_hdmirx_driver()
-# 5.1 the moment the centre, LFE or surrounds carry anything. Back to 2.0
-# only when the programme has plainly changed: every channel at exact
-# silence for HDMI_BREAK_S (a clip change, a still), then stereo; or no
-# surround at all for HDMI_HOLD_S. A 5.1 programme can leave its surrounds
-# silent for many seconds (the surround test's front-only passages flipped
-# it to 2.0 at 6 s, 17 Dec 2026), and short silent gaps between items
-# must not count (with 16-bit sound they are exact zero: flipping at each
-# gave a dropout each time). A stereo programme sounds right either way.
-HDMI_HOLD_S = 30.0
-HDMI_BREAK_S = 2.0
 # The capture's slots, in GStreamer's order: it reorders them by the
 # capture's ALSA labels (FL FR RL RR FC LFE SL SR -> FL FR FC LFE RL RR SL
 # SR), so capture slot k is GStreamer channel GST_OF_SLOT[k].
 GST_OF_SLOT = (0, 1, 4, 5, 2, 3, 6, 7)
 MAP6 = tuple(int(x) for x in a.hdmi_map.split(","))         # FL FR FC LFE SL SR
 MAP2 = tuple(int(x) for x in a.hdmi_map_stereo.split(","))  # FL FR
-# The 8-channel capture can start a slot (or more) out of step: every
-# channel one along (17 Dec 2026, after a restart: "centre is rear left, a
-# normal channel on the LFE"). The sound shows where it starts: 5.1 never
-# fills the last two slots, stereo only the first two, and unused slots are
-# exact digital zero. So the map is applied here, to the raw 8 channels, in
-# step with wherever the capture starts (rot), and the capture never has to
-# be restarted to change between stereo and 5.1 (which is what knocked it
-# out of step).
-ROT_WINDOW_S = 10.0     # long enough that a speaker-by-speaker test shows all six
-# Measured through the Tx itself (speaker-test, 17 Dec 2026): FL FR LFE FC
-# RL RR in slots 0-5, the CEA-861 order; 6 and 7 unused.
-hdmi_snd = {"last": -1e9, "seen": [-1e9] * 8, "rot": 0, "rot_ok": False}
+hdmi_snd = {}
+
 
 
 
@@ -372,66 +330,62 @@ if HDMI_8 and os.path.exists(HDMIRX_AUDIO):
 
 
 def hdmi_remap(data):
-    """8 captured channels (S16, GStreamer's order) -> the 6-channel bus,
-    in step and in the source's own layout. Also sets the camera's channels."""
+    """8 captured channels (S32, GStreamer's order) -> the 6-channel bus,
+    as the source signals it: 5.1 or stereo, by the receiver's own count of
+    the stream's channels. Nothing is judged from the sound itself."""
     import numpy as np
     # 32-bit capture: the receiver's I2S always runs 32-bit slots. Captured
     # as 16-bit, the port was framed 16-bit on a 32-bit stream, and where the
     # frames fell depended on when the capture started: the channels came
-    # back shuffled after some restarts and not others (17 Dec 2026).
+    # back shuffled after some restarts and not others (17 Dec 2026). At 32
+    # bits the order held through 18 restarts: FL FR LFE FC RL RR, fixed.
     g = (np.frombuffer(data, dtype=np.int32) >> 16).astype(np.int16)
     g = g[:len(g) // 8 * 8].reshape(-1, 8)
     phys = g[:, GST_OF_SLOT]
     now = time.monotonic()
-    seen = hdmi_snd["seen"]
-    if not phys.any():
-        q = hdmi_snd.setdefault("quiet_since", now)
-        if now - q > HDMI_BREAK_S:
-            hdmi_snd["last"] = -1e9          # a real break: the next sound judged afresh
-    else:
-        hdmi_snd.pop("quiet_since", None)
-    # (A fresh capture after every break, tried for shuffled channels, is
-    # no longer needed: the 16-bit capture was the cause; at 32 bits it held
-    # through 18 restarts. It only made dropouts.)
-    for k in np.flatnonzero(phys.any(axis=0)):
-        seen[int(k)] = now
-    active = {k for k in range(8) if now - seen[k] < ROT_WINDOW_S}
-    r = hdmi_snd["rot"]
-    if active:
-        # The alignment belongs to the capture: found once after it starts
-        # (rot_ok), then held. A test tone or a quiet passage sounding one
-        # or two channels at a time must not move it.
-        pair = [p for p in range(8) if active == {p, (p + 1) % 8}]
-        fits = [p for p in range(8) if active <= {(p + i) % 8 for i in range(6)}]
-        if len(active) >= 4 and len(fits) == 1:
-            # 5.1, enough of it to be sure: six slots in a row, spares silent.
-            r = fits[0]
-            hdmi_snd["rot_ok"] = True
-        elif pair and not hdmi_snd["rot_ok"]:
-            r = pair[0]                      # stereo: its pair is slots 0 and 1
-        if r != hdmi_snd["rot"]:
-            log(f"camera sound: capture {r} slot(s) out of step - realigned")
-            hdmi_snd["rot"] = r
-    for k in (2, 3, 4, 5):
-        if phys[:, (r + k) % 8].any():
-            hdmi_snd["last"] = now
     hw = hdmi_snd.get("hw_ch", 0)
     if hw and now - hdmi_snd.get("hw_at", 0.0) < 2.0:
         # Signalled: the receiver's own count of the stream's channels (the
-        # source's audio infoframe, as an AV amp reads it). No listening.
+        # source's audio infoframe, as an AV amp reads it).
         ch, how = (6 if hw > 2 else 2), "signalled by the source"
+        state["hdmi_signal"] = "ok"
     else:
-        # No signal to read (the helper not installed): listen, as before.
-        ch, how = (6 if now - hdmi_snd["last"] < HDMI_HOLD_S else 2), "from the HDMI sound itself"
+        # No signal to read: stereo, and say so. Never a guess from the
+        # sound itself (a VOX): each time it wrongly decided "stereo" it
+        # broke the sound on air, and front-only passages fooled it (Justin,
+        # 17 Dec 2026: the BBC's local radio stereo-line VOX that switched
+        # transmitters to mono for a half-track tape). A 5.1 programme
+        # meanwhile goes out folded down to 2.0: never wrong-sounding.
+        ch, how = 2, "no signal from the receiver: stereo"
+        if not hdmi_snd.get("warned"):
+            hdmi_snd["warned"] = True
+            log("HDMI sound: cannot read the source's channel count "
+                f"({HDMIRX_AUDIO} missing or not allowed): sending stereo")
+        state["hdmi_signal"] = "missing"
     if source_ch.get("cam") != ch:
         source_ch["cam"] = ch
         log(f"camera sound: {'5.1' if ch == 6 else 'stereo'} ({how})")
         GLib.idle_add(sound_layout)
     lv = np.sqrt((phys.astype(np.float32) ** 2).mean(axis=0)) / 32768.0
-    state["hdmi_slots"] = {"rot": r, "dbfs": [round(float(20 * np.log10(x + 1e-9)), 1) for x in lv]}
+    state["hdmi_slots"] = {"dbfs": [round(float(20 * np.log10(x + 1e-9)), 1) for x in lv]}
     out = np.zeros((len(phys), 6), dtype=np.int16)
-    for bus, slot in enumerate(MAP6 if ch == 6 else MAP2):
-        out[:, bus] = phys[:, (r + slot) % 8]
+    if ch == 6:
+        for bus, slot in enumerate(MAP6):
+            out[:, bus] = phys[:, slot]
+    else:
+        # A stereo programme in a 5.1 stream (or the signal missing): its
+        # fronts as stereo, the rest left out (AC-3 2.0 folds them down
+        # only when the encoder is fed six: here it is fed the pair).
+        for bus, slot in enumerate(MAP2):
+            out[:, bus] = phys[:, slot]
+        if hw > 2 or not hw:
+            # 5.1 arriving but going out as stereo: fold the centre, LFE
+            # and surrounds into the pair, so nothing is lost.
+            c, lfe, sl, sr = (phys[:, MAP6[k]].astype(np.int32) for k in (2, 3, 4, 5))
+            l = phys[:, MAP6[0]].astype(np.int32) + (c * 707 + sl * 707) // 1000
+            r = phys[:, MAP6[1]].astype(np.int32) + (c * 707 + sr * 707) // 1000
+            out[:, 0] = np.clip(l, -32768, 32767)
+            out[:, 1] = np.clip(r, -32768, 32767)
     return out.tobytes()
 
 
@@ -1240,7 +1194,6 @@ def start_hdmi_sound(live=True):
             lambda pad, info: (snd_sv.__setitem__("buf", time.monotonic()),
                                Gst.PadProbeReturn.OK)[1])
     if live:
-        hdmi_snd["rot_ok"] = False           # a new capture: find its alignment again
         GLib.timeout_add(4000, _snd_back)
     elif source_ch.get("cam", 2) != 2:
         source_ch["cam"] = 2
@@ -1252,7 +1205,6 @@ def start_hdmi_sound(live=True):
 
 def snd_failed(why):
     """No sound from HDMI: silence in its place; the picture carries on."""
-    hdmi_snd["last"] = -1e9            # a real break: the next sound judged afresh
     if snd_sv["live"] and not snd_sv.get("muted"):
         log(f"camera sound: none from HDMI ({why}) - silence, picture unaffected")
         snd_sv["muted"] = True
