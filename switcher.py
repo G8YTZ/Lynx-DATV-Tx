@@ -205,10 +205,20 @@ def camera_desc(bars):
                 f"{Q} ! intervideosink channel=cam audiotestsrc is-live=true freq=440 ! {ACAPS} ! "
                 f"{Q} ! interaudiosink channel=cam_a")
     cw, ch = hdmi_size()
+    # The picture's format as the input delivers it. An ATEM sends YCbCr
+    # 4:2:2 (NV16, what the programme uses: no work); a Raspberry Pi sends
+    # RGB (BGR3, a Lynx Deck straight in, 17 Dec 2026: "has no supported
+    # format", and the input called the signal unstable). Anything else is
+    # converted on the way in, by the processor: at 1080p25 a modest job.
+    fmt = hdmi_format()
+    conv = "" if fmt == "NV16" else "videoconvert n-threads=4 ! "
+    if fmt != "NV16":
+        log(f"camera: the source sends {fmt}: converted to NV16 on the way in")
     if cw and (cw, ch) != (W, H):
         # The programme size is fixed (Programme size: Always 1080 or 4K) and
         # the camera sends another: scale it, as clips are.
-        cam = f"video/x-raw,format=NV16,width={cw},height={ch},framerate=25/1"
+        cam = (f"video/x-raw,format={fmt},width={cw},height={ch},framerate=25/1 ! {conv}"
+               f"video/x-raw,format=NV16")
         if a.cam_scale == "vpu":
             # No GStreamer element reaches the RGA scaler, but the video
             # decoder's own converter does: H.264 at a high fixed quality
@@ -224,7 +234,9 @@ def camera_desc(bars):
                 f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
                 f"{HDMI_SOUND}audioresample ! {ACAPS} ! "
                 f"{Q} ! interaudiosink channel=cam_a")
-    return (f"v4l2src device={a.video_device} ! {VCAPS} ! {Q} ! intervideosink channel=cam "
+    src = (f"v4l2src device={a.video_device} ! "
+           + (f"video/x-raw,format={fmt},width={W},height={H},framerate=25/1 ! {conv}" if conv else ""))
+    return (f"{src}{VCAPS} ! {Q} ! intervideosink channel=cam "
             f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
             f"{HDMI_SOUND}audioresample ! {ACAPS} ! "
             f"{Q} ! interaudiosink channel=cam_a")
@@ -951,6 +963,25 @@ def hdmi_size():
         return (w, h) if w and h else (0, 0)
     except Exception:
         return 0, 0
+
+
+# The driver's pixel formats (fourcc) as GStreamer names them.
+V4L2_FMT = {"NV16": "NV16", "NV24": "NV24", "NV12": "NV12", "BGR3": "BGR", "RGB3": "RGB",
+            "YUYV": "YUY2", "UYVY": "UYVY"}
+
+
+def hdmi_format():
+    """The HDMI input's pixel format now, as a GStreamer format name (NV16 if
+    the driver will not say)."""
+    try:
+        r = subprocess.run(["v4l2-ctl", "-d", a.video_device, "--get-fmt-video"],
+                           capture_output=True, text=True, timeout=3)
+        for line in r.stdout.splitlines():
+            if "Pixel Format" in line and "'" in line:
+                return V4L2_FMT.get(line.split("'")[1], "NV16")
+    except Exception:
+        pass
+    return "NV16"
 
 
 def hdmi_signal():
