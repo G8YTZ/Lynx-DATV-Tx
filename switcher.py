@@ -80,7 +80,7 @@ ap.add_argument("--qp-floor", type=int, default=34,
                 help="finest QP the encoder may use (its floor when the picture is easy); "
                      "lower = sharper still detail, bigger keyframes")
 ap.add_argument("--audio-bitrate", type=int, default=192000)
-ap.add_argument("--hdmi-map", default="0,2,4,1,3,5",
+ap.add_argument("--hdmi-map", default="0,1,3,2,4,5",
                 help="5.1 mode: the HDMI capture slot for each of FL FR FC LFE SL SR "
                      "while the source sends 5.1")
 ap.add_argument("--hdmi-map-stereo", default="0,1",
@@ -325,8 +325,10 @@ MAP2 = tuple(int(x) for x in a.hdmi_map_stereo.split(","))  # FL FR
 # step with wherever the capture starts (rot), and the capture never has to
 # be restarted to change between stereo and 5.1 (which is what knocked it
 # out of step).
-ROT_WINDOW_S = 2.0
-hdmi_snd = {"last": -1e9, "seen": [-1e9] * 8, "rot": 0}
+ROT_WINDOW_S = 10.0     # long enough that a speaker-by-speaker test shows all six
+# Measured through the Tx itself (speaker-test, 17 Dec 2026): FL FR LFE FC
+# RL RR in slots 0-5, the CEA-861 order; 6 and 7 unused.
+hdmi_snd = {"last": -1e9, "seen": [-1e9] * 8, "rot": 0, "rot_ok": False}
 
 
 def hdmi_remap(data):
@@ -343,18 +345,17 @@ def hdmi_remap(data):
     active = {k for k in range(8) if now - seen[k] < ROT_WINDOW_S}
     r = hdmi_snd["rot"]
     if active:
+        # The alignment belongs to the capture: found once after it starts
+        # (rot_ok), then held. A test tone or a quiet passage sounding one
+        # or two channels at a time must not move it.
         pair = [p for p in range(8) if active == {p, (p + 1) % 8}]
-        if pair:
-            # Only two neighbouring slots for ROT_WINDOW_S: stereo, and its
-            # pair shows where slot 0 is. (No 5.1 clip keeps everything but
-            # two neighbours at exact digital zero that long.)
-            r = pair[0]
-            hdmi_snd["last"] = -1e9
-        else:
-            # 5.1: all its sound lies within six slots in a row.
-            fits = [p for p in range(8) if active <= {(p + i) % 8 for i in range(6)}]
-            if fits and r not in fits and len(fits) == 1:
-                r = fits[0]
+        fits = [p for p in range(8) if active <= {(p + i) % 8 for i in range(6)}]
+        if len(active) >= 4 and len(fits) == 1:
+            # 5.1, enough of it to be sure: six slots in a row, spares silent.
+            r = fits[0]
+            hdmi_snd["rot_ok"] = True
+        elif pair and not hdmi_snd["rot_ok"]:
+            r = pair[0]                      # stereo: its pair is slots 0 and 1
         if r != hdmi_snd["rot"]:
             log(f"camera sound: capture {r} slot(s) out of step - realigned")
             hdmi_snd["rot"] = r
@@ -1123,6 +1124,7 @@ def start_hdmi_sound(live=True):
             lambda pad, info: (snd_sv.__setitem__("buf", time.monotonic()),
                                Gst.PadProbeReturn.OK)[1])
     if live:
+        hdmi_snd["rot_ok"] = False           # a new capture: find its alignment again
         GLib.timeout_add(4000, _snd_back)
     elif source_ch.get("cam", 2) != 2:
         source_ch["cam"] = 2
