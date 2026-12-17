@@ -267,10 +267,7 @@ if HDMI_8:
     _src = tuple(int(x) for x in a.hdmi_map.split(","))
     _m8 = ",".join("<" + ",".join("(float)1.0" if c == _src[r] else "(float)0.0" for c in range(8)) + ">"
                    for r in range(6))
-    # 32-bit: how HDMI sound arrives at the I2S capture. Asked for 16, the
-    # driver set a 16-bit word, and a few samples came in garbled: a few
-    # crackles on loud passages (explosions), none from a file (17 Dec 2026).
-    HDMI_SOUND = ("audio/x-raw,format=S32LE,layout=interleaved,rate=48000,channels=8 ! "
+    HDMI_SOUND = ("audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=8 ! "
                   f'identity name=hdmi_ch ! audioconvert mix-matrix="<{_m8}>" ! ')
 else:
     HDMI_SOUND = f"audio/x-raw,rate=48000,channels=2 ! {UP2}"
@@ -285,11 +282,9 @@ def _hdmi_channels(pad, info):
     ok, m = buf.map(Gst.MapFlags.READ)
     if ok:
         try:
-            s = np.frombuffer(m.data, dtype=np.int32)
+            s = np.frombuffer(m.data, dtype=np.int16)
             s = s[:len(s) // 8 * 8].reshape(-1, 8)
-            # anything above the lowest 16 bits: the same "exact digital zero"
-            # test as at 16 bits, blind to the sub-bit noise of a 24-bit source
-            if len(s) and int(np.abs(s[:, 2:6].astype(np.int64)).max()) > 1 << 16:
+            if len(s) and int(np.abs(s[:, 2:6].astype(np.int32)).max()) > 1:
                 hdmi_snd["last"] = time.monotonic()
         finally:
             buf.unmap(m)
