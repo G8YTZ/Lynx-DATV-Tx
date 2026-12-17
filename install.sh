@@ -279,7 +279,9 @@ step "7/9 Restart, Shut down, Update and Network"
 # The Network card's helper: root's own copy, so the sudoers rule cannot be
 # widened by editing the repository.
 sudo install -o root -g root -m 755 "$APP_DIR/tools/lynx-net.sh" /usr/local/sbin/lynx-net
-echo "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart lynx-tx, /usr/local/sbin/lynx-net" |
+# The Update button's kernel helper: Radxa's kernel packages only, never U-Boot.
+sudo install -o root -g root -m 755 "$APP_DIR/tools/lynx-kernel.sh" /usr/local/sbin/lynx-kernel
+echo "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart lynx-tx, /usr/local/sbin/lynx-net, /usr/local/sbin/lynx-kernel upgrade" |
   sudo tee /etc/sudoers.d/lynx-tx >/dev/null
 sudo chmod 440 /etc/sudoers.d/lynx-tx
 sudo visudo -c -f /etc/sudoers.d/lynx-tx >/dev/null && note "sudoers rule in place"

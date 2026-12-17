@@ -3141,11 +3141,37 @@ def memory_state() -> str:
     return "high" if kb > RAM_BELOW_4G_KB else "ok"
 
 
+KERNEL_HELPER = Path("/usr/local/sbin/lynx-kernel")
+
+
+def kernel_state() -> str:
+    """Radxa's kernel 6.1.84-9-rk2410 fixed 5.1 over the HDMI input (their
+    cd3a74e): older ones starve the receiver's sound when a source sends
+    5.1, and break its picture (17 Dec 2026). "old" when running an older
+    one and no newer is installed yet, "reboot" when a newer one is
+    installed but not running, else "ok"."""
+    import platform
+    m = re.match(r"6\.1\.84-(\d+)-rk2410", platform.release())
+    if not m:
+        return "ok"                    # not Radxa's rk2410 line: nothing to say
+    running = int(m.group(1))
+    try:
+        v = subprocess.run(["dpkg-query", "-W", "-f=${Version}", "linux-image-rock-5t"],
+                           capture_output=True, text=True, timeout=10).stdout.strip()
+        installed = int(v.split("-")[-1]) if v.startswith("6.1.84-") else running
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        installed = running
+    if installed > running:
+        return "reboot"
+    return "old" if running < 9 else "ok"
+
+
 @app.get("/api/update/status")
 def api_update_status():
     if update_state["version"] is None:
         update_version()
-    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state()}
+    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state(),
+            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists()}
 
 
 @app.post("/api/update/check")
@@ -3162,7 +3188,8 @@ def api_update_check():
     ok, log = git("log", "--oneline", "--max-count=20", f"HEAD..origin/{b}")
     update_state.update(error=None, behind=behind,
                         commits=log.splitlines() if ok and log else [])
-    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state()}
+    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state(),
+            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists()}
 
 
 @app.post("/api/update/apply")
@@ -3174,9 +3201,20 @@ def api_update_apply():
     if not ok:
         raise HTTPException(502, f"Update failed, nothing was changed: {out}")
     update_state.update(behind=0, commits=[], version=None)
+    kernel = kernel_state() == "old" and KERNEL_HELPER.exists()
 
     def restart():
         time.sleep(1)   # let the reply reach the browser first
+        if kernel:
+            # Radxa's newer kernel too, then a full restart to run it.
+            r = subprocess.run(["sudo", "-n", str(KERNEL_HELPER), "upgrade"],
+                               capture_output=True, text=True, timeout=1200)
+            print("[update] kernel: " + ("upgraded" if r.returncode == 0 else
+                                         "upgrade failed: " + (r.stderr or r.stdout)[-300:]))
+            if r.returncode == 0 and subprocess.run(
+                    ["sudo", "-n", "/usr/bin/systemctl", "reboot"],
+                    capture_output=True, timeout=30).returncode == 0:
+                return
         # The installer's sudoers rule allows restarting Lynx-Tx; an older
         # install allows only reboot, which does the same job, slower.
         for cmd in (["systemctl", "restart", "lynx-tx"], ["systemctl", "reboot"]):
@@ -3185,7 +3223,7 @@ def api_update_apply():
                 return
         print("[update] the code IS updated - restart Lynx-Tx to run it")
     threading.Thread(target=restart, daemon=True).start()
-    return {"success": True, "pull": out}
+    return {"success": True, "pull": out, "kernel": kernel}
 
 
 
@@ -5265,6 +5303,8 @@ PAGE = """<!DOCTYPE html>
             title="">SNMP agent out of date</span>
       <span class="btn btn-sm" id="mem-badge" style="background:#b91c1c;color:#fff;cursor:help;display:none"
             title="">Memory above 4 GB</span>
+      <span class="btn btn-sm" id="kernel-badge" style="background:#b45309;color:#fff;cursor:help;display:none"
+            title="">Kernel update</span>
       <button class="btn btn-sm btn-outline-light" id="update-check-btn" onclick="checkUpdates()">Check updates</button>
       <button class="btn btn-sm btn-warning" id="update-apply-btn" onclick="applyUpdate()" style="display:none">&#x2B06;&#xFE0F; Update</button>
     </span>
@@ -7875,6 +7915,18 @@ function renderUpdate(u) {
       + 'sudo reboot\\n\\n'
       + 'or run the installer again.';
   }
+  const kb = $('kernel-badge');
+  if (kb) {
+    kb.style.display = (u.kernel === 'old' || u.kernel === 'reboot') ? '' : 'none';
+    kb.textContent = u.kernel === 'reboot' ? 'Restart for new kernel' : 'Kernel update';
+    kb.dataset.auto = (u.kernel === 'old' && u.kernel_helper) ? '1' : '';
+    kb.title = u.kernel === 'reboot'
+      ? 'A newer kernel is installed: restart the ROCK to run it (5.1 over HDMI needs it).'
+      : "Radxa's newer kernel (6.1.84-9) fixes 5.1 sound over the HDMI input. "
+        + (u.kernel_helper ? 'The next Update installs it and restarts the ROCK.'
+           : 'On the ROCK:\\n\\nsudo apt update\\nsudo apt install linux-image-rock-5t linux-headers-rock-5t\\n'
+             + 'sudo reboot\\n\\n(not U-Boot), or run the installer again.');
+  }
   if (u.error) {
     b.style.background = '#b45309'; b.title = u.error;
   } else if (u.behind > 0) {
@@ -7896,7 +7948,11 @@ async function checkUpdates() {
 async function applyUpdate() {
   if (cfg && cfg.transmitting) { alert('Take the transmitter off air first (TX Off), then update.'); return; }
   const list = $('version-badge').title;
-  if (!confirm('Update Lynx-Tx now? It restarts, and the page comes back in about 20 seconds.\\n\\n' + list)) return;
+  const kmsg = ($('kernel-badge') && $('kernel-badge').dataset.auto === '1')
+    ? "Update Lynx-Tx and Radxa's kernel now? The kernel takes a few minutes, then the ROCK restarts: "
+      + 'the page comes back in about 5 minutes.\\n\\n'
+    : 'Update Lynx-Tx now? It restarts, and the page comes back in about 20 seconds.\\n\\n';
+  if (!confirm(kmsg + list)) return;
   const btn = $('update-apply-btn'); btn.disabled = true; btn.textContent = 'Updating...';
   const j = await api('POST', '/api/update/apply');
   if (!j.success) { btn.disabled = false; btn.innerHTML = '&#x2B06;&#xFE0F; Update'; return; }
