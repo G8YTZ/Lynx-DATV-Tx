@@ -335,8 +335,8 @@ def _recapture(why):
     """A fresh HDMI sound capture in half a second (called from the
     streaming thread: done on the main loop). At most one every 3 s."""
     now = time.monotonic()
-    if now - hdmi_snd.get("recap", 0.0) < 3.0:
-        return
+    if now - hdmi_snd.get("recap", 0.0) < 3.0 or now - snd_sv["started"] < 2.0:
+        return                    # one lately, or this capture is new anyway
     hdmi_snd["recap"] = now
 
     def go():
@@ -361,6 +361,9 @@ def hdmi_remap(data):
     else:
         q = hdmi_snd.pop("quiet_since", None)
         if q is not None and now - q > 0.2:
+            # A new clip (or a restart): judge its layout afresh, not by the
+            # 10 s hold that keeps a quiet passage in a 5.1 clip at 5.1.
+            hdmi_snd["last"] = -1e9
             # Sound back after a break (a clip ending, looping or changing):
             # the source restarted its stream and the receiver its output,
             # perhaps in another layout, under a capture still running, and
@@ -1156,6 +1159,7 @@ def start_hdmi_sound(live=True):
                                Gst.PadProbeReturn.OK)[1])
     if live:
         hdmi_snd["rot_ok"] = False           # a new capture: find its alignment again
+        hdmi_snd["last"] = -1e9              # and judge stereo/5.1 afresh
         GLib.timeout_add(4000, _snd_back)
     elif source_ch.get("cam", 2) != 2:
         source_ch["cam"] = 2
@@ -1249,13 +1253,6 @@ def supervise_camera():
     if state["camera"] == "live":
         if now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
             cam_failed("no frames for 3 s")
-        elif snd_sv["live"]:
-            if now - snd_sv["buf"] > 3 and now - snd_sv["started"] > 5:
-                snd_failed("nothing for 3 s")
-        elif now - snd_sv["tried"] >= 10:
-            # Silence in place of HDMI sound: try HDMI again, quietly; it
-            # says so only when sound arrives.
-            start_hdmi_sound(live=True)
     else:
         wait = 30 if cam_unstable() else 5
         if now - cam_sv["tried"] >= wait and hdmi_signal():
@@ -1276,6 +1273,27 @@ def _snd_back():
 
 
 GLib.timeout_add(2000, supervise_camera)
+
+
+def supervise_sound():
+    """Twice a second: HDMI sound gone (a clip change, a still): silence in
+    its place within 1.5 s; and HDMI tried again every second, so a new
+    clip's sound is on air within about a second of arriving (G8YTZ, 17 Dec
+    2026: it must change within a clip's 2 s lead-in; it took up to 20)."""
+    if a.sim or state.get("camera") != "live":
+        return True
+    now = time.monotonic()
+    if snd_sv["live"]:
+        if now - snd_sv["buf"] > 1.5 and now - snd_sv["started"] > 1.5:
+            snd_failed("nothing for 1.5 s")
+    elif now - snd_sv["tried"] >= 1.0:
+        # Silence in place of HDMI sound: try HDMI again, quietly; it says
+        # so only when sound arrives.
+        start_hdmi_sound(live=True)
+    return True
+
+
+GLib.timeout_add(500, supervise_sound)
 
 
 # ---- smoothness: does every frame arrive on time? -------------------------
