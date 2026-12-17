@@ -347,6 +347,30 @@ ROT_WINDOW_S = 10.0     # long enough that a speaker-by-speaker test shows all s
 hdmi_snd = {"last": -1e9, "seen": [-1e9] * 8, "rot": 0, "rot_ok": False}
 
 
+
+HDMIRX_AUDIO = "/usr/local/sbin/lynx-hdmirx-audio"
+
+
+def _hdmi_signal_poller():
+    """Twice a second: how many channels the HDMI stream carries, from the
+    receiver hardware (the root helper reads its registers)."""
+    while True:
+        try:
+            r = subprocess.run(["sudo", "-n", HDMIRX_AUDIO], capture_output=True,
+                               text=True, timeout=2)
+            n = int(r.stdout.strip() or 0) if r.returncode == 0 else 0
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            n = 0
+        if n:
+            hdmi_snd["hw_ch"], hdmi_snd["hw_at"] = n, time.monotonic()
+        time.sleep(0.5)
+
+
+if HDMI_8 and os.path.exists(HDMIRX_AUDIO):
+    log("HDMI sound: stereo or 5.1 as the source signals it (the receiver's own count)")
+    threading.Thread(target=_hdmi_signal_poller, daemon=True).start()
+
+
 def hdmi_remap(data):
     """8 captured channels (S16, GStreamer's order) -> the 6-channel bus,
     in step and in the source's own layout. Also sets the camera's channels."""
@@ -391,10 +415,17 @@ def hdmi_remap(data):
     for k in (2, 3, 4, 5):
         if phys[:, (r + k) % 8].any():
             hdmi_snd["last"] = now
-    ch = 6 if now - hdmi_snd["last"] < HDMI_HOLD_S else 2
+    hw = hdmi_snd.get("hw_ch", 0)
+    if hw and now - hdmi_snd.get("hw_at", 0.0) < 2.0:
+        # Signalled: the receiver's own count of the stream's channels (the
+        # source's audio infoframe, as an AV amp reads it). No listening.
+        ch, how = (6 if hw > 2 else 2), "signalled by the source"
+    else:
+        # No signal to read (the helper not installed): listen, as before.
+        ch, how = (6 if now - hdmi_snd["last"] < HDMI_HOLD_S else 2), "from the HDMI sound itself"
     if source_ch.get("cam") != ch:
         source_ch["cam"] = ch
-        log(f"camera sound: {'5.1' if ch == 6 else 'stereo'} (from the HDMI sound itself)")
+        log(f"camera sound: {'5.1' if ch == 6 else 'stereo'} ({how})")
         GLib.idle_add(sound_layout)
     lv = np.sqrt((phys.astype(np.float32) ** 2).mean(axis=0)) / 32768.0
     state["hdmi_slots"] = {"rot": r, "dbfs": [round(float(20 * np.log10(x + 1e-9)), 1) for x in lv]}

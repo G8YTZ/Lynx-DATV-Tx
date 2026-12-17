@@ -281,7 +281,9 @@ step "7/9 Restart, Shut down, Update and Network"
 sudo install -o root -g root -m 755 "$APP_DIR/tools/lynx-net.sh" /usr/local/sbin/lynx-net
 # The Update button's kernel helper: Radxa's kernel packages only, never U-Boot.
 sudo install -o root -g root -m 755 "$APP_DIR/tools/lynx-kernel.sh" /usr/local/sbin/lynx-kernel
-echo "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart lynx-tx, /usr/local/sbin/lynx-net, /usr/local/sbin/lynx-kernel upgrade" |
+# The HDMI input's sound channels, read from the receiver (debugfs, root only).
+sudo install -o root -g root -m 755 "$APP_DIR/tools/lynx-hdmirx-audio.sh" /usr/local/sbin/lynx-hdmirx-audio
+echo "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart lynx-tx, /usr/local/sbin/lynx-net, /usr/local/sbin/lynx-kernel upgrade, /usr/local/sbin/lynx-hdmirx-audio" |
   sudo tee /etc/sudoers.d/lynx-tx >/dev/null
 sudo chmod 440 /etc/sudoers.d/lynx-tx
 sudo visudo -c -f /etc/sudoers.d/lynx-tx >/dev/null && note "sudoers rule in place"
