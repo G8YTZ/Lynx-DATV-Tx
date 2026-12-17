@@ -257,7 +257,7 @@ def hdmi_sound_desc(live):
     if HDMI_8:
         # Raw 8 channels: hdmi_remap (in on_audio) maps them, in step.
         return (f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
-                f"audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=8 ! "
+                f"audio/x-raw,format=S32LE,layout=interleaved,rate=48000,channels=8 ! "
                 f"{Q} ! interaudiosink channel=cam_a")
     return (f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
             f"audio/x-raw,rate=48000,channels=2 ! {UP2}audioresample ! {ACAPS} ! {Q} ! "
@@ -356,7 +356,11 @@ def hdmi_remap(data):
     """8 captured channels (S16, GStreamer's order) -> the 6-channel bus,
     in step and in the source's own layout. Also sets the camera's channels."""
     import numpy as np
-    g = np.frombuffer(data, dtype=np.int16)
+    # 32-bit capture: the receiver's I2S always runs 32-bit slots. Captured
+    # as 16-bit, the port was framed 16-bit on a 32-bit stream, and where the
+    # frames fell depended on when the capture started: the channels came
+    # back shuffled after some restarts and not others (17 Dec 2026).
+    g = (np.frombuffer(data, dtype=np.int32) >> 16).astype(np.int16)
     g = g[:len(g) // 8 * 8].reshape(-1, 8)
     phys = g[:, GST_OF_SLOT]
     now = time.monotonic()
