@@ -68,8 +68,8 @@ MODULE_PARM_DESC(low_latency, "low_latency en(0-1)");
  * change, or writing 1 to lab_restart). -1 keeps Radxa's own behaviour. */
 static int lab_ovr = -1;	/* SPEAKER_ALLOC_OVR_EN for >2 ch: -1 stock (on), 0 off, 1 on */
 module_param(lab_ovr, int, 0644);
-static long long lab_cfg3 = -1;	/* AUDIO_PROC_CONFIG3 for >2 ch: -1 stock (0xffffffff) */
-module_param(lab_cfg3, llong, 0644);
+static unsigned long long lab_cfg3 = ULLONG_MAX;	/* AUDIO_PROC_CONFIG3 for >2 ch: stock (0xffffffff) unless set */
+module_param(lab_cfg3, ullong, 0644);
 static int lab_pass = -1;	/* AUDIO_FIFO_THR_PASS: -1 stock (INIT_FIFO_STATE) */
 module_param(lab_pass, int, 0644);
 static int lab_thr_lo = -1, lab_thr_hi = -1;		/* AUDIO_FIFO_THR: stock 0x20 / 0x160 */
@@ -3726,12 +3726,12 @@ static void hdmirx_enable_audio_output(struct rk_hdmirx_dev *hdmirx_dev,
 					   SPEAKER_ALLOC_OVR_EN | I2S_EN,
 					   (lab_ovr == 0 ? 0 : SPEAKER_ALLOC_OVR_EN) | I2S_EN);
 			hdmirx_writel(hdmirx_dev, AUDIO_PROC_CONFIG3,
-				      lab_cfg3 < 0 ? 0xffffffff : (u32)lab_cfg3);
+				      lab_cfg3 == ULLONG_MAX ? 0xffffffff : (u32)lab_cfg3);
 		} else if (lab_ovr == 1) {
 			hdmirx_update_bits(hdmirx_dev, AUDIO_PROC_CONFIG0,
 					   SPEAKER_ALLOC_OVR_EN | I2S_EN,
 					   SPEAKER_ALLOC_OVR_EN | I2S_EN);
-			if (lab_cfg3 >= 0)
+			if (lab_cfg3 != ULLONG_MAX)
 				hdmirx_writel(hdmirx_dev, AUDIO_PROC_CONFIG3, (u32)lab_cfg3);
 		} else {
 			hdmirx_update_bits(hdmirx_dev, AUDIO_PROC_CONFIG0,
@@ -3761,7 +3761,7 @@ static void hdmirx_delayed_work_audio(struct work_struct *work)
 	ch_audio = hdmirx_audio_ch(hdmirx_dev);
 	if (lab_restart) {
 		lab_restart = 0;
-		dev_info(hdmirx_dev->dev, "lab: restart, ovr %d cfg3 %lld pass %d thr %d/%d mute %d/%d clk x%d flat %d\n",
+		dev_info(hdmirx_dev->dev, "lab: restart, ovr %d cfg3 %#llx pass %d thr %d/%d mute %d/%d clk x%d flat %d\n",
 			 lab_ovr, lab_cfg3, lab_pass, lab_thr_lo, lab_thr_hi,
 			 lab_mute_lo, lab_mute_hi, lab_clkmul, lab_flat);
 		as->fs_audio = 0;	/* forces the restart path below */
