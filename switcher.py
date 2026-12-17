@@ -596,15 +596,6 @@ def on_audio(sink, data):
         if nxt - pts > 2 * FRAME:
             return Gst.FlowReturn.OK                 # behind what was already sent: drop
         pts = nxt                                    # a hair behind: butt it on
-    elif nxt is not None and pts - nxt < FRAME:
-        # A hair ahead: butt it on too. A live input's clock (HDMI sound,
-        # from the source) never quite matches ours, so its blocks landed a
-        # few samples apart now and then, and each gap went out as a sliver
-        # of silence: a click on loud, low sound (explosions over HDMI 5.1,
-        # 17 Dec 2026; a file, with no clock of its own, never did). Kept
-        # continuous, the difference builds up slowly and is put right at
-        # once only past a frame, as before.
-        pts = nxt
     out = buf.copy()
     out.pts, out.dts = pts, Gst.CLOCK_TIME_NONE
     a_next[ch] = pts + (buf.duration if buf.duration != Gst.CLOCK_TIME_NONE else 0)
