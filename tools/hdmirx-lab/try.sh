@@ -1,5 +1,6 @@
 #!/bin/bash
 # try.sh name=value ...   set lab parameters, restart the audio, report.
+# (arecord needs 10 ms periods here: its default ones give "Input/output error")
 # e.g.  ./try.sh lab_cfg3=0x76543210      ./try.sh lab_ovr=0
 P=/sys/module/rk_hdmirx_lab/parameters
 for kv in "$@"; do
@@ -14,7 +15,7 @@ sudo grep -E "^0000048|^0000049" $D
 sudo dmesg | grep -E "lab:|underflow|overflow|restart audio|audio o" | tail -4
 N=$(sudo dmesg | grep -c underflow); sleep 2; M=$(sudo dmesg | grep -c underflow)
 echo "underflows in 2 s: $((M-N))"
-timeout 5 arecord -q -D hw:CARD=rockchiphdmiin,DEV=0 -c 8 -f S32_LE -r 48000 -d 2 /tmp/lab.wav && \
+timeout 5 arecord -q -D hw:CARD=rockchiphdmiin,DEV=0 --period-time=10000 --buffer-time=200000 -c 8 -f S32_LE -r 48000 -d 2 /tmp/lab.wav && \
 python3 - <<'PY'
 import wave, array, math
 w = wave.open('/tmp/lab.wav'); n = w.getnchannels()
