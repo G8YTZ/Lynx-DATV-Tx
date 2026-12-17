@@ -253,7 +253,15 @@ def camera_desc(bars):
 # quiet passage in a 5.1 clip must not flip it). In stereo mode the EDID
 # goes back to stereo only, so no source sends 5.1 into a 2-channel capture
 # and loses its centre (the dialogue).
-HDMI_8 = a.audio_format == "5.1" and not a.sim
+# Measured on the ROCK (17 Dec 2026): its capture offers 8 channels, but
+# carries ONE stereo pair copied four times (slots 0, 2, 4, 6 the same
+# channel; 1, 3, 5, 7 the other; correlation 0.98-1.0). Offered 8 channels,
+# a Lynx Deck sent 5.1, the Tx took the copies for a centre and surrounds,
+# sent "5.1" with the front pair in all six, and receivers' downmixes
+# overloaded on loud passages (crackles). So HDMI sound is stereo on this
+# board: never offered or captured as more. 5.1 comes in by SRT or from
+# the Tx's own player. The 8-channel path stays for a board that can.
+HDMI_8 = False
 HDMI_HOLD_S = 10.0
 if HDMI_8:
     # Which captured channel feeds each bus channel (FL FR FC LFE SL SR, mask
@@ -357,15 +365,15 @@ def set_hdmi_edid():
         r = subprocess.run(["v4l2-ctl", "-d", a.video_device, "--get-edid", "format=hex"],
                            capture_output=True, text=True, timeout=5)
         edid = bytes.fromhex("".join(r.stdout.split()))
-        new = edid_audio(edid, a.audio_format == "5.1")
+        new = edid_audio(edid, HDMI_8)
         if new is None or new == edid:
             return
         tmp = Path("/tmp/lynx-edid.hex")
         tmp.write_text(new.hex())
         r = subprocess.run(["v4l2-ctl", "-d", a.video_device, f"--set-edid=file={tmp},format=hex"],
                            capture_output=True, text=True, timeout=5)
-        log("HDMI input: EDID now offers " + ("8-channel PCM, 5.1 speakers" if a.audio_format == "5.1"
-                                              else "stereo PCM only")
+        log("HDMI input: EDID now offers " + ("8-channel PCM, 5.1 speakers" if HDMI_8
+                                              else "stereo PCM only, and 1080p25")
             + ("" if r.returncode == 0 else f" (failed: {r.stderr.strip()[:120]})"))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         log(f"HDMI input: EDID not changed ({e})")
