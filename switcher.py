@@ -80,11 +80,11 @@ ap.add_argument("--qp-floor", type=int, default=34,
                 help="finest QP the encoder may use (its floor when the picture is easy); "
                      "lower = sharper still detail, bigger keyframes")
 ap.add_argument("--audio-bitrate", type=int, default=192000)
-ap.add_argument("--hdmi-map", default="0,4,2,1,5,3",
-                help="5.1 mode: the captured HDMI channel for each of FL FR FC LFE SL SR "
+ap.add_argument("--hdmi-map", default="0,2,4,1,3,5",
+                help="5.1 mode: the HDMI capture slot for each of FL FR FC LFE SL SR "
                      "while the source sends 5.1")
 ap.add_argument("--hdmi-map-stereo", default="0,1",
-                help="5.1 mode: the captured HDMI channels for FL FR while the source sends stereo")
+                help="5.1 mode: the HDMI capture slots for FL FR while the source sends stereo")
 ap.add_argument("--audio-bitrate-stereo", type=int, default=192000,
                 help="5.1 mode: the AC-3 2.0 rate, sent while a stereo source is on air")
 ap.add_argument("--audio-format", choices=("stereo", "5.1"), default="stereo",
@@ -249,8 +249,14 @@ def hdmi_sound_desc(live):
     if not live:
         return (f"audiotestsrc is-live=true wave=silence ! {ACAPS} ! {Q} ! "
                 f"interaudiosink channel=cam_a")
+    if HDMI_8:
+        # Raw 8 channels: hdmi_remap (in on_audio) maps them, in step.
+        return (f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
+                f"audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=8 ! "
+                f"{Q} ! interaudiosink channel=cam_a")
     return (f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
-            f"{hdmi_sound(hdmi_snd['layout'])}audioresample ! {ACAPS} ! {Q} ! interaudiosink channel=cam_a")
+            f"audio/x-raw,rate=48000,channels=2 ! {UP2}audioresample ! {ACAPS} ! {Q} ! "
+            f"interaudiosink channel=cam_a")
 
 
 # ---- 5.1 over HDMI (G8YTZ, 17 Dec 2026) -------------------------------------
@@ -305,64 +311,67 @@ def _fixed_hdmirx_driver() -> bool:
 
 HDMI_8 = a.audio_format == "5.1" and not a.sim and _fixed_hdmirx_driver()
 HDMI_HOLD_S = 10.0
-if HDMI_8:
-    # Which captured channel feeds each bus channel (FL FR FC LFE SL SR, mask
-    # 0xc0f). HDMI sends 5.1 in slots FL FR LFE FC RL RR (CEA-861 allocation
-    # 0x0B), but the capture labels its 8 channels as ALSA's default 7.1
-    # (FL FR RL RR FC LFE SL SR: mask 0xc3f, seen on the ROCK, 17 Dec 2026)
-    # and GStreamer reorders them by those labels to FL FR FC LFE RL RR SL
-    # SR, so the real ones arrive at 0, 1, 5 (FC), 4 (LFE), 2 (RL), 3 (RR).
-    # To be confirmed by ear with a speaker-by-speaker test clip;
-    # --hdmi-map changes it without a new release.
-    def _matrix(src):
-        rows = [("<" + ",".join("(float)1.0" if c == src[r] else "(float)0.0" for c in range(8)) + ">")
-                if r < len(src) else "<" + ",".join(["(float)0.0"] * 8) + ">" for r in range(6)]
-        return ",".join(rows)
-    _M = {6: _matrix(tuple(int(x) for x in a.hdmi_map.split(","))),
-          2: _matrix(tuple(int(x) for x in a.hdmi_map_stereo.split(",")))}
-
-    def hdmi_sound(layout):
-        return ("audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=8 ! "
-                f'identity name=hdmi_ch ! audioconvert mix-matrix="<{_M[layout]}>" ! ')
-else:
-    def hdmi_sound(layout):
-        return f"audio/x-raw,rate=48000,channels=2 ! {UP2}"
-hdmi_snd = {"last": -1e9, "layout": 2}
+# The capture's slots, in GStreamer's order: it reorders them by the
+# capture's ALSA labels (FL FR RL RR FC LFE SL SR -> FL FR FC LFE RL RR SL
+# SR), so capture slot k is GStreamer channel GST_OF_SLOT[k].
+GST_OF_SLOT = (0, 1, 4, 5, 2, 3, 6, 7)
+MAP6 = tuple(int(x) for x in a.hdmi_map.split(","))         # FL FR FC LFE SL SR
+MAP2 = tuple(int(x) for x in a.hdmi_map_stereo.split(","))  # FL FR
+# The 8-channel capture can start a slot (or more) out of step: every
+# channel one along (17 Dec 2026, after a restart: "centre is rear left, a
+# normal channel on the LFE"). The sound shows where it starts: 5.1 never
+# fills the last two slots, stereo only the first two, and unused slots are
+# exact digital zero. So the map is applied here, to the raw 8 channels, in
+# step with wherever the capture starts (rot), and the capture never has to
+# be restarted to change between stereo and 5.1 (which is what knocked it
+# out of step).
+ROT_WINDOW_S = 2.0
+hdmi_snd = {"last": -1e9, "seen": [-1e9] * 8, "rot": 0}
 
 
-def _hdmi_channels(pad, info):
-    """The camera's 8 captured channels: does anything reach the centre, LFE
-    or surrounds? Sets the camera's channels, so the AC-3 follows."""
+def hdmi_remap(data):
+    """8 captured channels (S16, GStreamer's order) -> the 6-channel bus,
+    in step and in the source's own layout. Also sets the camera's channels."""
     import numpy as np
-    buf = info.get_buffer()
-    ok, m = buf.map(Gst.MapFlags.READ)
-    if ok:
-        try:
-            s = np.frombuffer(m.data, dtype=np.int16)
-            s = s[:len(s) // 8 * 8].reshape(-1, 8)
-            if len(s) and int(np.abs(s[:, 2:6].astype(np.int32)).max()) > 1:
-                hdmi_snd["last"] = time.monotonic()
-        finally:
-            buf.unmap(m)
-    ch = 6 if time.monotonic() - hdmi_snd["last"] < HDMI_HOLD_S else 2
+    g = np.frombuffer(data, dtype=np.int16)
+    g = g[:len(g) // 8 * 8].reshape(-1, 8)
+    phys = g[:, GST_OF_SLOT]
+    now = time.monotonic()
+    seen = hdmi_snd["seen"]
+    for k in np.flatnonzero(phys.any(axis=0)):
+        seen[int(k)] = now
+    active = {k for k in range(8) if now - seen[k] < ROT_WINDOW_S}
+    r = hdmi_snd["rot"]
+    if active:
+        pair = [p for p in range(8) if active == {p, (p + 1) % 8}]
+        if pair:
+            # Only two neighbouring slots for ROT_WINDOW_S: stereo, and its
+            # pair shows where slot 0 is. (No 5.1 clip keeps everything but
+            # two neighbours at exact digital zero that long.)
+            r = pair[0]
+            hdmi_snd["last"] = -1e9
+        else:
+            # 5.1: all its sound lies within six slots in a row.
+            fits = [p for p in range(8) if active <= {(p + i) % 8 for i in range(6)}]
+            if fits and r not in fits and len(fits) == 1:
+                r = fits[0]
+        if r != hdmi_snd["rot"]:
+            log(f"camera sound: capture {r} slot(s) out of step - realigned")
+            hdmi_snd["rot"] = r
+    for k in (2, 3, 4, 5):
+        if phys[:, (r + k) % 8].any():
+            hdmi_snd["last"] = now
+    ch = 6 if now - hdmi_snd["last"] < HDMI_HOLD_S else 2
     if source_ch.get("cam") != ch:
         source_ch["cam"] = ch
         log(f"camera sound: {'5.1' if ch == 6 else 'stereo'} (from the HDMI sound itself)")
         GLib.idle_add(sound_layout)
-    if ch != hdmi_snd["layout"] and not hdmi_snd.get("switching"):
-        # The receiver puts R in slot 1 for stereo, LFE there for 5.1: the
-        # map must follow. Restart the sound with the other one.
-        hdmi_snd["switching"] = True
-        GLib.idle_add(_hdmi_relayout, ch)
-    return Gst.PadProbeReturn.OK
-
-
-def _hdmi_relayout(ch):
-    hdmi_snd["layout"] = ch
-    hdmi_snd["switching"] = False
-    if snd_sv["live"] and state.get("camera") == "live":
-        start_hdmi_sound(live=True)
-    return False
+    lv = np.sqrt((phys.astype(np.float32) ** 2).mean(axis=0)) / 32768.0
+    state["hdmi_slots"] = {"rot": r, "dbfs": [round(float(20 * np.log10(x + 1e-9)), 1) for x in lv]}
+    out = np.zeros((len(phys), 6), dtype=np.int16)
+    for bus, slot in enumerate(MAP6 if ch == 6 else MAP2):
+        out[:, bus] = phys[:, (r + slot) % 8]
+    return out.tobytes()
 
 
 def edid_audio(edid, eight):
@@ -666,7 +675,17 @@ def on_audio(sink, data):
         if nxt - pts > 2 * FRAME:
             return Gst.FlowReturn.OK                 # behind what was already sent: drop
         pts = nxt                                    # a hair behind: butt it on
-    out = buf.copy()
+    if ch == "cam" and HDMI_8 and sample.get_caps().get_structure(0).get_value("channels") == 8:
+        ok, m = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            return Gst.FlowReturn.OK
+        try:
+            out = Gst.Buffer.new_wrapped(hdmi_remap(bytes(m.data)))
+        finally:
+            buf.unmap(m)
+        out.duration = buf.duration
+    else:
+        out = buf.copy()
     out.pts, out.dts = pts, Gst.CLOCK_TIME_NONE
     a_next[ch] = pts + (buf.duration if buf.duration != Gst.CLOCK_TIME_NONE else 0)
     asrcs[ch].emit("push-buffer", out)
@@ -1105,9 +1124,6 @@ def start_hdmi_sound(live=True):
                                Gst.PadProbeReturn.OK)[1])
     if live:
         GLib.timeout_add(4000, _snd_back)
-        tap = p.get_by_name("hdmi_ch")
-        if tap is not None:
-            tap.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_channels)
     elif source_ch.get("cam", 2) != 2:
         source_ch["cam"] = 2
         GLib.idle_add(sound_layout)
