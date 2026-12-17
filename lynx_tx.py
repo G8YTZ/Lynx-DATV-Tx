@@ -2036,6 +2036,14 @@ def build_pipeline(dry: bool = False) -> str:
     # (encoder.hybrid_aim): the floor is then for bursts only.
     if rate_control == "hybrid":
         video_bps = int(picture_channel_bps * float(enc.get("hybrid_aim", 0.97)))
+    # AC-3 2.0 (a stereo source on air in 5.1 mode) leaves part of the 5.1
+    # sound's share free: the switcher hands it to the picture while 2.0 is
+    # on (G8YTZ, 17 Dec 2026). The channel above is planned for 5.1.
+    stereo_br = int(enc.get("audio_bitrate_stereo", 192000))
+    spare = max(0, enc["audio_bitrate"] - stereo_br) if enc.get("audio_format") == "5.1" else 0
+    rc_bonus = int(spare * 0.97)               # as picture_channel_bps: whole packets, 3% margin
+    video_bonus = (int(rc_bonus * float(enc.get("hybrid_aim", 0.97))) if rate_control == "hybrid"
+                   else int(spare * share))
 
     w, h, fps = enc["width"], enc["height"], enc["fps"]
     reader = ""
@@ -2183,6 +2191,8 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--audio-format {'5.1' if enc.get('audio_format') == '5.1' else 'stereo'} --slack {slack} "
                 f"--rc {rate_control} "
                 f"--rc-rate {picture_channel_bps} "
+                f"--audio-bitrate-stereo {stereo_br} "
+                f"--video-bonus-stereo {video_bonus} --rc-bonus-stereo {rc_bonus} "
                 f"--look {float(enc.get('look_ahead', 0.5))} "
                 f"--rc-target {float(enc.get('rc_target', 0.3))} "
                 f"--width {w} --height {h} "

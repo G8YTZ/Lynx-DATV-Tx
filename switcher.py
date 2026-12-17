@@ -87,6 +87,11 @@ ap.add_argument("--hdmi-map-stereo", default="0,1",
                 help="5.1 mode: the HDMI capture slots for FL FR while the source sends stereo")
 ap.add_argument("--audio-bitrate-stereo", type=int, default=192000,
                 help="5.1 mode: the AC-3 2.0 rate, sent while a stereo source is on air")
+ap.add_argument("--video-bonus-stereo", type=int, default=0,
+                help="5.1 mode: b/s added to the encoder's target while AC-3 2.0 is on air "
+                     "(the channel the 5.1 sound no longer takes)")
+ap.add_argument("--rc-bonus-stereo", type=int, default=0,
+                help="5.1 mode: b/s added to the rate controller's channel while AC-3 2.0 is on air")
 ap.add_argument("--audio-format", choices=("stereo", "5.1"), default="stereo",
                 help="stereo: AAC, as always; 5.1: AC-3 (Dolby Digital), six channels")
 ap.add_argument("--width", type=int, default=3840)
@@ -680,9 +685,60 @@ def sound_layout():
     want = "sink_1" if ch <= 2 else "sink_0"
     pad = asel.get_static_pad(want)
     state["sound"] = "AC-3 2.0" if want == "sink_1" else "AC-3 5.1"   # in /status from the start
-    if asel.get_property("active-pad") != pad:
+    if asel.get_property("active-pad") == pad:
+        return False
+    if want == "sink_1":
+        # To 2.0: the sound at once, then the picture takes the spare bits.
         asel.set_property("active-pad", pad)
         log(f"sound out: {state['sound']} ({state['on']}, {ch} channels)")
+        GLib.timeout_add(500, _video_bonus_if, True)
+    elif bonus["on"]:
+        # To 5.1: the picture gives the bits back first; the 5.1 sound
+        # follows once the pictures already sent at the higher rate have
+        # cleared the buffer (the slack), so the channel never overflows.
+        video_bonus(False)
+        GLib.timeout_add(int(max(0.3, a.slack) * 1000), _sound_51_now)
+    else:
+        asel.set_property("active-pad", pad)
+        log(f"sound out: {state['sound']} ({state['on']}, {ch} channels)")
+    return False
+
+
+# ---- the picture gets what the sound does not use (G8YTZ, 17 Dec 2026) ----
+# The channel is planned for AC-3 5.1. While 2.0 is on air the sound takes
+# about half as much (measured: 229 kb/s at 192k, against ~430 at 384k), and
+# the difference went out as stuffing. Now the picture has it: the encoder's
+# target and the rate controller's channel both rise by the difference
+# (worked out by lynx_tx.py in TS packets, as it plans the channel), and
+# drop again before the 5.1 sound comes back.
+bonus = {"on": False}
+
+
+def video_bonus(on):
+    if bonus["on"] == on or not (a.video_bonus_stereo or a.rc_bonus_stereo):
+        bonus["on"] = on
+        return
+    bonus["on"] = on
+    set_rate(trim["f"])
+    if rc is not None:
+        rc.set_rate((a.rc_rate or a.bps) + (a.rc_bonus_stereo if on else 0))
+    state["video_bonus_kbps"] = round(a.video_bonus_stereo / 1000) if on else 0
+    log(f"picture: {'+' if on else '-'}{a.video_bonus_stereo // 1000} kb/s "
+        f"({'the 2.0 sound leaves it free' if on else 'back to the 5.1 sound'})")
+
+
+def _video_bonus_if(on):
+    if bonus["on"] != on and (state.get("sound") == "AC-3 2.0") == on:
+        video_bonus(on)
+    return False
+
+
+def _sound_51_now():
+    if state.get("sound") == "AC-3 5.1" and asel is not None:
+        pad = asel.get_static_pad("sink_0")
+        if asel.get_property("active-pad") != pad:
+            asel.set_property("active-pad", pad)
+            log(f"sound out: AC-3 5.1 ({state['on']}, picture rate back first)")
     return False
 asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in ("cam", "med")}
 a_next = {"cam": None, "med": None}
@@ -1441,7 +1497,7 @@ trim = {"f": 1.0, "last_down": 0.0, "last_up": 0.0, "quiet_since": None, "prev":
 
 
 def set_rate(f):
-    bps = int(a.bps * f)
+    bps = int(a.bps * f) + (a.video_bonus_stereo if bonus["on"] else 0)
     if a.sim:
         enc.set_property("bitrate", max(1, bps // 1000))      # x265enc: kb/s
     else:

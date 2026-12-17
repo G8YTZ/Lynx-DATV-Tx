@@ -25,15 +25,20 @@ import math
 
 
 class BufferRC:
+    def set_rate(self, rate_bps):
+        """The channel the pictures drain into, b/s; may change live (the
+        sound going from AC-3 5.1 to 2.0 hands its spare bits to the picture)."""
+        self.R = float(rate_bps)
+        self.drain = self.R / self.fps               # bits leaving per frame
+        self.Bmax = self.R * self.slack              # beyond this, late
+        self.Bt = self.target * self.Bmax            # where it should sit
+        self.Bceil = self.ceiling * self.Bmax        # never plan above this
+
     def __init__(self, rate_bps, fps=25.0, slack=0.6, gop=50,
                  qp_min=34, qp_max=51, qp_start=36, k=4.4,
                  target=0.3, ceiling=0.85, guard=False):
-        self.R = float(rate_bps)
-        self.fps = fps
-        self.drain = self.R / fps                    # bits leaving per frame
-        self.Bmax = self.R * slack                   # beyond this, late
-        self.Bt = target * self.Bmax                 # where it should sit
-        self.Bceil = ceiling * self.Bmax             # never plan above this
+        self.fps, self.slack, self.target, self.ceiling = fps, slack, target, ceiling
+        self.set_rate(rate_bps)
         self.gop = gop
         self.qp_min, self.qp_max, self.k = qp_min, qp_max, k
         self.qp = qp_start
