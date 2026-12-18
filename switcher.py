@@ -422,6 +422,11 @@ def hdmi_remap(data):
         source_ch["cam"] = ch
         log(f"camera sound: {'5.1' if ch == 6 else 'stereo'} ({how})")
         GLib.idle_add(sound_layout)
+    if np.any(phys[:, :6]):
+        hdmi_snd["heard_at"] = now        # any sound at all (not digital silence)
+    if now - hdmi_snd.get("captured_at", 0.0) > 2.0:
+        hdmi_snd["cap_since"] = now       # capture (re)started: count silence from here
+    hdmi_snd["captured_at"] = now
     lv = np.sqrt((phys.astype(np.float32) ** 2).mean(axis=0)) / 32768.0
     state["hdmi_slots"] = {"dbfs": [round(float(20 * np.log10(x + 1e-9)), 1) for x in lv]}
     out = np.zeros((len(phys), 6 if HDMI_8 else 2), dtype=np.int16)
@@ -1762,7 +1767,14 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError):
                 return self._send(400, '{"error":"JSON body needed"}')
             ok, why = sound_signal(msg, self.client_address[0])
-            return self._send(200 if ok else 400, json.dumps({"ok": ok, "why": why}))
+            # and what the Tx hears: seconds of pure digital silence on the
+            # HDMI input (None if not capturing), so a source can tell that
+            # its sound is not getting through (18 Dec 2026)
+            now = time.monotonic()
+            silent = None
+            if now - hdmi_snd.get("captured_at", 0.0) < 2.0:
+                silent = round(now - hdmi_snd.get("heard_at", hdmi_snd.get("cap_since", now)), 1)
+            return self._send(200 if ok else 400, json.dumps({"ok": ok, "why": why, "silent_s": silent}))
         if u.path == "/keyframe":
             GLib.idle_add(keyframe)
             return self._send(200, '{"keyframe": true}')
