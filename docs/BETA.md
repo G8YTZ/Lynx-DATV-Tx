@@ -7,7 +7,7 @@ The `beta` branch has the latest features, for testing before they go into `main
 A fresh install takes beta with `bash -s -- --branch beta` on the end of the install command (see the Installation Guide). To move an existing Tx to beta:
 
     cd ~/lynx-tx && git fetch && git checkout beta && git pull
-    ./install.sh
+    ./install.sh --branch beta
 
 **Run the installer once after updating.** The Update button only pulls the code and restarts; it cannot add what needs root or apt. This beta needs three such pieces, and the installer adds them:
 

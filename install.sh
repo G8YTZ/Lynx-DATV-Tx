@@ -20,10 +20,16 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/G8YTZ/Lynx-DATV-Tx.git"
-BRANCH="main"
+BRANCH=""
 if [ "${1:-}" = "--branch" ] && [ -n "${2:-}" ]; then BRANCH="$2"; shift 2; fi
 
 APP_DIR="$HOME/lynx-tx"
+# Re-run on an installed Tx: stay on the branch it is on (it once moved a
+# beta Tx to main, 18 Dec 2026). A fresh install: main, unless --branch.
+if [ -z "$BRANCH" ]; then
+  BRANCH=$(git -C "$APP_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+  [ -n "$BRANCH" ] && [ "$BRANCH" != "HEAD" ] || BRANCH="main"
+fi
 SRC_DIR="$HOME/src"
 MEDIA_DIR="/srv/lynxdeck/media"
 SDR_PORT="${LYNX_SDR_PORT:-enP4p65s0}"     # the ROCK 5T's second RJ45
