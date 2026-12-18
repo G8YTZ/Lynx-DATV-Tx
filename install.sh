@@ -137,8 +137,16 @@ fi
 # --- 4. Video loopback (the media player's way into the encoder) ---
 step "4/9 Video loopback /dev/video10"
 if ! modinfo v4l2loopback >/dev/null 2>&1; then
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "linux-headers-$(uname -r)" v4l2loopback-dkms ||
-    warn "Could not install v4l2loopback: the media player will not work until it is."
+  # The kernel's headers, for building it: Radxa names them after the kernel
+  # (linux-headers-6.1.84-9-rk2410); Armbian after its branch and family
+  # (linux-headers-vendor-rk35xx on the Orange Pi 5 Plus, 18 Dec 2026). Read
+  # in a subshell: armbian-release sets its own BRANCH.
+  HDRS="linux-headers-$(uname -r)"
+  if ! apt-cache show "$HDRS" >/dev/null 2>&1 && [ -f /etc/armbian-release ]; then
+    HDRS=$(. /etc/armbian-release; echo "linux-headers-${BRANCH}-${LINUXFAMILY}")
+  fi
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$HDRS" v4l2loopback-dkms ||
+    warn "Could not install v4l2loopback ($HDRS): the media player will not work until it is."
 fi
 # Deliberately without exclusive_caps: with it, ffmpeg's format probe fails
 # on a device nothing has written to yet (see lynx_tx.py, LOOPBACK_DEVICE).
