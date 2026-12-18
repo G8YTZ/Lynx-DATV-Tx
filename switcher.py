@@ -393,6 +393,12 @@ def sound_signal(msg, peer):
     hdmi_snd.update(msg_ch=ch, msg_until=time.monotonic() + ttl,
                     msg_src=str(msg.get("src") or peer)[:40], msg_clip=str(msg.get("clip") or "")[:80])
     if prev != ch:
+        # A change: read the receiver once, now, and never let a reading
+        # from before the change cap the new message (c4db0f2 stopped the
+        # reads while told, and a stale 'stereo' held 5.1 down: G8YTZ,
+        # 18 Dec 2026).
+        hdmi_snd["msg_changed"] = time.monotonic()
+        hdmi_snd["poll_soon"] = True
         log(f"sound signal: {hdmi_snd['msg_src']} says {'5.1' if ch > 2 else 'stereo'}"
             + (f" ({hdmi_snd['msg_clip']})" if hdmi_snd["msg_clip"] else ""))
     return True, "held for %.0f s" % ttl
@@ -409,8 +415,8 @@ def _hdmi_signal_poller():
     while True:
         time.sleep(1)
         now = time.monotonic()
-        if now < hdmi_snd.get("msg_until", 0.0):
-            continue                                   # told: no need to look
+        if now < hdmi_snd.get("msg_until", 0.0) and not hdmi_snd.get("poll_soon"):
+            continue                                   # told, nothing changed: no need to look
         if not hdmi_snd.pop("poll_soon", False) and now - last < 30:
             continue
         last = now
@@ -448,7 +454,8 @@ def hdmi_remap(data):
     if hdmi_snd.get("msg_ch") and now < hdmi_snd.get("msg_until", 0.0):
         # Told: the source's own Lynx message for its programme. Never more
         # channels than the stream carries.
-        ch = 6 if hdmi_snd["msg_ch"] > 2 and (not hw_ok or hw > 2) else 2
+        fresh_hw = hw_ok and hdmi_snd.get("hw_at", 0.0) >= hdmi_snd.get("msg_changed", 0.0)
+        ch = 6 if hdmi_snd["msg_ch"] > 2 and (not fresh_hw or hw > 2) else 2
         how = f"told by {hdmi_snd.get('msg_src', 'the source')}"
         state["hdmi_signal"] = "message"
     elif hw_ok:
