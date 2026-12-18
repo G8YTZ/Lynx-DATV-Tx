@@ -6,7 +6,7 @@ Companion to the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receive
 
 **Status: Stable.** In service on the GB3OO and GB3JT repeaters. Feedback and bug reports welcome.
 
-**Branches:** `main` is the stable release and the recommended version to deploy; the installer uses it. `beta` has the latest features, for testing before they go into `main` (install it with `bash -s -- --branch beta` on the end of the install command).
+**Branches:** `main` is the stable release and the recommended version to deploy; the installer uses it. `beta` has the latest features, for testing before they go into `main` (install it with `bash -s -- --branch beta` on the end of the install command). What's new in beta, and how to move an existing Tx to it: [docs/BETA.md](docs/BETA.md).
 
 ![Lynx-Tx wiring](docs/wiring.svg)
 
