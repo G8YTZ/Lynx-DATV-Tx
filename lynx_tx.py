@@ -2241,7 +2241,12 @@ def build_pipeline(dry: bool = False) -> str:
         clip = src.get("file") or ""
         if clip and not (MEDIA_DIR / clip).is_file():
             clip = ""
-        start = src.get("program") or ("med" if src["kind"] in ("video", "still") and clip else "cam")
+        # Only cam or med: a config from another build (the Orange Pi had
+        # "s1" from the multi-input mixer, 18 Dec 2026) stopped the mixer at
+        # every start, so anything else falls back.
+        start = src.get("program")
+        if start not in ("cam", "med"):
+            start = "med" if src["kind"] in ("video", "still") and clip else "cam"
         # The mixer runs all the time (see ensure_mixer): what it is BUILT
         # with is compared, not which clip or input it started on, so a cut
         # or a clip change never rebuilds it - only a new size, GOP or rate.

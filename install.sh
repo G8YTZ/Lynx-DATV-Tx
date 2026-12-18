@@ -173,6 +173,39 @@ if [ -f /boot/extlinux/extlinux.conf ] && grep -qE '^[[:space:]]*append ' /boot/
   sudo sed -i '/^[[:space:]]*append /{/cma=/!s/$/ cma=1024M/}' /boot/extlinux/extlinux.conf
   CMA_REBOOT=1
 fi
+# Armbian (the Orange Pi 5 Plus, 18 Dec 2026) boots from /boot/armbianEnv.txt,
+# not extlinux: kernel arguments go on its extraargs line, and the HDMI
+# input is off in the board's device tree until its overlay is listed
+# (rk3588-hdmirx.dtbo). Without it there is no HDMI picture and no
+# rockchip-hdmiin sound card.
+ARMENV=/boot/armbianEnv.txt
+arm_extra() {   # arm_extra NAME VALUE: set NAME=VALUE on extraargs, once
+  [ -f "$ARMENV" ] || return 0
+  grep -qE "^extraargs=(.* )?$1=$2( |\$)" "$ARMENV" && return 0
+  [ -f "$ARMENV.lynx-bak" ] || sudo cp "$ARMENV" "$ARMENV.lynx-bak"
+  if grep -q '^extraargs=' "$ARMENV"; then
+    sudo sed -i -E "/^extraargs=/{s/ ?$1=[^ ]*//g; s/\$/ $1=$2/; s/^extraargs= /extraargs=/}" "$ARMENV"
+  else
+    echo "extraargs=$1=$2" | sudo tee -a "$ARMENV" >/dev/null
+  fi
+  CMA_REBOOT=1
+}
+if [ -f "$ARMENV" ]; then
+  arm_extra cma 1024M
+  PREFIX=$(sed -n 's/^overlay_prefix=//p' "$ARMENV"); PREFIX=${PREFIX:-rk3588}
+  if [ -f "/boot/dtb/rockchip/overlay/$PREFIX-hdmirx.dtbo" ] &&
+     ! grep -qE '^overlays=(.* )?hdmirx( |$)' "$ARMENV"; then
+    [ -f "$ARMENV.lynx-bak" ] || sudo cp "$ARMENV" "$ARMENV.lynx-bak"
+    if grep -q '^overlays=' "$ARMENV"; then
+      sudo sed -i -E '/^overlays=/{s/$/ hdmirx/; s/^overlays= /overlays=/}' "$ARMENV"
+    else
+      echo "overlays=hdmirx" | sudo tee -a "$ARMENV" >/dev/null
+    fi
+    CMA_REBOOT=1; note "HDMI input switched on (Armbian overlay hdmirx): after a restart"
+  elif ! grep -qE '^overlays=(.* )?hdmirx( |$)' "$ARMENV"; then
+    warn "No HDMI-input overlay found in /boot/dtb/rockchip/overlay: the HDMI input may be off."
+  fi
+fi
 # Memory above 4 GB: RGA (the 2D engine used for scaling and the carousel)
 # cannot reach it ("RGA_MMU unsupported memory larger than 4G"), and its
 # failure path corrupts the kernel: segfaults, an Oops, then a frozen ROCK
@@ -193,9 +226,10 @@ if sudo grep -qE '^ *1[0-9a-f]{8}-[0-9a-f]+ : System RAM' /proc/iomem ||
     sudo sed -i -E "/^[[:space:]]*append /{s/ mem=[^ ]*//g; s/\$/ mem=$MEM_LIMIT/}" /boot/extlinux/extlinux.conf
     CMA_REBOOT=1
   fi
+  arm_extra mem "$MEM_LIMIT"
   if grep -qE "(^| )mem=$MEM_LIMIT( |\$)" /proc/cmdline; then
     :
-  elif grep -qsE "(^| )mem=$MEM_LIMIT( |\$)" /boot/extlinux/extlinux.conf; then
+  elif grep -qsE "(^| |=)mem=$MEM_LIMIT( |\$)" /boot/extlinux/extlinux.conf "$ARMENV"; then
     CMA_REBOOT=1; note "Memory limited to $MEM_LIMIT, all below 4 GB, for the 2D engine (RGA): takes effect after a restart"
   else
     warn "Could not set mem=$MEM_LIMIT: with RAM above 4 GB the 2D engine (RGA) can crash the ROCK."
@@ -223,7 +257,7 @@ if systemctl is-enabled zramswap.service >/dev/null 2>&1; then
 fi
 if grep -q 'cma=' /proc/cmdline; then
   :
-elif grep -qs 'cma=' /boot/extlinux/extlinux.conf; then
+elif grep -qs 'cma=' /boot/extlinux/extlinux.conf "$ARMENV"; then
   # Set, by this run or an earlier one, but not active until a restart.
   CMA_REBOOT=1; note "Contiguous memory set to 1 GB: takes effect after a restart"
 else
