@@ -104,6 +104,7 @@ ap.add_argument("--height", type=int, default=2160)
 ap.add_argument("--video-device", default="/dev/video0")
 ap.add_argument("--audio-device", default="hw:CARD=rockchiphdmiin,DEV=0")
 ap.add_argument("--port", type=int, default=8090)
+ap.add_argument("--syslog", default="", help="syslog server for this log (host or host:port)")
 ap.add_argument("--callsign", default="",
                 help="named in the HDMI input's EDID and the network announcement")
 ap.add_argument("--cam-scale", choices=("cpu", "vpu"), default="cpu",
@@ -132,12 +133,18 @@ ap.add_argument("--chat-room", default="",
 ap.add_argument("--chat-hidden", default="/tmp/lynx-chat-hidden.json",
                 help="the keeper's list of hidden chat senders")
 a = ap.parse_args()
+import lynx_syslog
+try:
+    lynx_syslog.configure(a.syslog, "lynx-mixer")
+except ValueError:
+    pass
 
 STILL_EXT = {".png", ".jpg", ".jpeg", ".bmp"}
 
 
 def log(*x):
     print("[switcher]", *x, file=sys.stderr, flush=True)
+    lynx_syslog.send(" ".join(str(v) for v in x))
 
 
 Gst.init(None)
@@ -1775,6 +1782,12 @@ class Handler(BaseHTTPRequestHandler):
             if now - hdmi_snd.get("captured_at", 0.0) < 2.0:
                 silent = round(now - hdmi_snd.get("heard_at", hdmi_snd.get("cap_since", now)), 1)
             return self._send(200 if ok else 400, json.dumps({"ok": ok, "why": why, "silent_s": silent}))
+        if u.path == "/syslog":
+            try:
+                lynx_syslog.configure((q.get("server") or [""])[0], "lynx-mixer")
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps({"server": lynx_syslog.server()}))
         if u.path == "/keyframe":
             GLib.idle_add(keyframe)
             return self._send(200, '{"keyframe": true}')

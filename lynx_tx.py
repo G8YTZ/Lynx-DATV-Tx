@@ -85,6 +85,8 @@ import yaml
 from xml.sax.saxutils import quoteattr
 import json
 from urllib.parse import unquote
+import urllib.parse
+import urllib.request
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -337,6 +339,15 @@ def save_config(cfg: dict):
 
 
 config = load_config()
+
+# Logs to a syslog server, if one is set (Settings > Logging): everything
+# printed here, and the mixer's own log (18 Dec 2026). Off by default.
+import lynx_syslog
+lynx_syslog.tee_std()
+try:
+    lynx_syslog.configure(config.get("syslog_server") or "", "lynx-tx")
+except ValueError as _e:
+    print(f"[syslog] not sending: {_e}")
 
 
 # ── Tweaks: the trade-offs, adjustable from the page ──────────────────
@@ -2198,6 +2209,7 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--rc-target {float(enc.get('rc_target', 0.3))} "
                 f"--width {w} --height {h} "
                 f"--callsign {shlex.quote(str(config.get('callsign') or ''))} "
+                f"--syslog {shlex.quote(str(config.get('syslog_server') or ''))} "
                 f"--video-device {shlex.quote(config['video_device'])} "
                 f"--audio-device {shlex.quote(config['audio_device'])}")
         # The chat room is not part of what the mixer is built with: it
@@ -3276,6 +3288,37 @@ def api_network():
         "now": {"address": addr_now, "gateway": gw_now, "dns": dns_now},
         "helper": os.path.exists("/usr/local/sbin/lynx-net"),
     }
+
+
+class SyslogUpdate(BaseModel):
+    server: str = ""            # "192.168.40.10" or "host:port"; "" = off
+
+
+@app.get("/api/syslog")
+def api_syslog():
+    return {"server": config.get("syslog_server") or ""}
+
+
+@app.post("/api/syslog")
+def api_syslog_set(u: SyslogUpdate):
+    """Send this Tx's logs (and the mixer's) to a syslog server, or stop."""
+    server = u.server.strip()
+    try:
+        lynx_syslog.configure(server, "lynx-tx")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    config["syslog_server"] = server
+    save_config(config)
+    try:          # the running mixer too, without a restart
+        req = urllib.request.Request(SWITCHER_URL + "/syslog?server=" + urllib.parse.quote(server),
+                                     method="POST")
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
+        pass      # not running: it takes the setting at its next start
+    if server:
+        print(f"[syslog] logging to {server} from {config.get('callsign', '')} "
+              f"({lynx_syslog._state['host']})", flush=True)
+    return {"success": True, "server": server}
 
 
 class NetworkUpdate(BaseModel):
@@ -5991,6 +6034,31 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x1F4DD; Logging &mdash; send the logs to a syslog server</div>
+        <div class="card-body">
+          <div class="row g-3 align-items-end">
+            <div class="col-md-4">
+              <label class="small text-muted">Syslog server (empty = off)</label>
+              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="sl-server" placeholder="off">
+            </div>
+            <div class="col-md-3 d-flex gap-2">
+              <button class="btn btn-sm btn-warning" onclick="syslogApply()">Apply</button>
+            </div>
+          </div>
+          <div class="text-muted small mt-2">The Tx's log and the mixer's go to this server as they
+            happen (UDP, port 514 unless given as address:port), so they survive a reboot and can be
+            read beside a Lynx Deck's. A Synology's Log Center, or any syslog server, will take them.
+            Nothing is kept on the ROCK.</div>
+          <div class="small mt-1" id="sl-msg"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F5BC;&#xFE0F; Programme 2 &mdash; 4K stills carousel</div>
         <div class="card-body">
           <div class="row g-3 align-items-end">
@@ -6847,6 +6915,26 @@ function netUseNow() {
   document.getElementById('n-gw').value = NET.now.gateway;
   document.getElementById('n-dns').value = NET.now.dns || NET.now.gateway;
 }
+async function syslogLoad() {
+  try {
+    const r = await fetch('/api/syslog'); const d = await r.json();
+    document.getElementById('sl-server').value = d.server || '';
+    document.getElementById('sl-msg').textContent = d.server ? 'Sending to ' + d.server : 'Off';
+  } catch (e) {}
+}
+
+async function syslogApply() {
+  const server = document.getElementById('sl-server').value.trim();
+  const m = document.getElementById('sl-msg');
+  const r = await fetch('/api/syslog', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                        body: JSON.stringify({server})});
+  const d = await r.json();
+  if (!r.ok) { m.style.color = '#f87171'; m.textContent = d.detail || 'Not saved'; return; }
+  m.style.color = '#4ade80';
+  m.textContent = d.server ? 'Sending to ' + d.server + ': look for a "logging to" line there' : 'Off';
+}
+syslogLoad();
+
 async function netApply() {
   const body = {method: document.getElementById('n-method').value,
                 address: document.getElementById('n-addr').value.trim(),
