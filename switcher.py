@@ -142,8 +142,20 @@ except ValueError:
 STILL_EXT = {".png", ".jpg", ".jpeg", ".bmp"}
 
 
-def log(*x):
+_routine_sent = {}
+
+
+def log(*x, routine=None, notable=False):
+    """routine: a key for a line repeated every few seconds (encoder and
+    smoothness figures). Those stay in the local log; to a syslog server
+    only when notable, or every 10 minutes as a sign of life (18 Dec 2026:
+    the mixer was chatty there)."""
     print("[switcher]", *x, file=sys.stderr, flush=True)
+    if routine:
+        now = time.monotonic()
+        if not notable and now - _routine_sent.get(routine, -1e9) < 600:
+            return
+        _routine_sent[routine] = now
     lynx_syslog.send(" ".join(str(v) for v in x))
 
 
@@ -1220,7 +1232,9 @@ if a.rc in ("buffer", "hybrid"):
             mode = ("hybrid, " if HYBRID else "") + mode
             log(f"rc ({mode}): {'floor' if HYBRID else 'QP'} mean {sum(q) / len(q):.1f} (range {min(q)}-{max(q)}), "
                 f"buffer peak {rcs['peak']:.2f} of {a.slack} s, skipped {rcs['skips']}, "
-                f"frames at 46+ {sum(1 for x in q if x >= 46)}, at the base {sum(1 for x in q if x == rc.qp_min)}")
+                f"frames at 46+ {sum(1 for x in q if x >= 46)}, at the base {sum(1 for x in q if x == rc.qp_min)}",
+                routine="rc", notable=bool(rcs["skips"]) or any(x >= 46 for x in q)
+                or rcs["peak"] > 0.8 * a.slack)
             rcs.update(last_log=now, skips=0, qps=[], peak=0.0)
         return Gst.PadProbeReturn.OK
 
@@ -1548,7 +1562,8 @@ def report_smooth():
     if m["n"] or m["slow"]:
         log(f"smooth: media decoded {m['n']} frames in 10 s, gaps >60 ms {m['slow']} "
             f"(longest {m['worst'] * 1000:.0f} ms)  |  to encoder {g['n']}, gaps {g['slow']} "
-            f"(longest {g['worst'] * 1000:.0f} ms)")
+            f"(longest {g['worst'] * 1000:.0f} ms)",
+            routine="smooth", notable=bool(m["slow"] or g["slow"]))
     for s in (m, g):
         s.update(n=0, slow=0, worst=0.0)
     return True
