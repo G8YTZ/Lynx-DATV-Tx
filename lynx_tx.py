@@ -6299,7 +6299,7 @@ PAGE = """<!DOCTYPE html>
               </div>
               <label class="small text-muted">Server</label>
               <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
-                     id="so-url" maxlength="200" placeholder="rtmp://rtmp.batc.org.uk/live">
+                     id="so-url" maxlength="200" onchange="saveStream()" placeholder="rtmp://rtmp.batc.org.uk/live">
               <label class="small text-muted">Stream key</label>
               <input type="password" class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
                      id="so-key" maxlength="200" autocomplete="off">
@@ -6348,29 +6348,29 @@ PAGE = """<!DOCTYPE html>
               <div class="row g-2 mb-2">
                 <div class="col-8">
                   <label class="small text-muted">Far end (host or IP)</label>
-                  <input type="text" id="srt-host" maxlength="120"
+                  <input type="text" id="srt-host" maxlength="120" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-4">
                   <label class="small text-muted">Port</label>
-                  <input type="number" min="1" max="65535" id="srt-port"
+                  <input type="number" min="1" max="65535" id="srt-port" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
               <div class="row g-2 mb-2">
                 <div class="col-3">
                   <label class="small text-muted">Latency (ms)</label>
-                  <input type="number" min="20" max="8000" step="10" id="srt-lat"
+                  <input type="number" min="20" max="8000" step="10" id="srt-lat" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-3">
                   <label class="small text-muted">Rate cap (Mb/s)</label>
-                  <input type="number" min="0" max="1000" step="1" id="srt-cap"
+                  <input type="number" min="0" max="1000" step="1" id="srt-cap" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-6">
                   <label class="small text-muted">Stream ID (if the far end wants one)</label>
-                  <input type="text" id="srt-sid" maxlength="200"
+                  <input type="text" id="srt-sid" maxlength="200" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
@@ -7139,6 +7139,12 @@ async function hideChat(name, hide) {
 chatPoll();
 setInterval(chatPoll, 4000);
 
+// A field typed in is never overwritten by the poll until it is saved: a
+// port changed and then left (no Enter) came back as the old one before
+// Save was pressed (G8YTZ, 18 Dec 2026). The stream fields now also save
+// when left.
+const edited = new Set();
+document.addEventListener('input', e => { if (e.target && e.target.id) edited.add(e.target.id); });
 let streamTyping = false, streamSaved = 0;
 async function streamPoll() {
   let j;
@@ -7146,7 +7152,7 @@ async function streamPoll() {
   const url = document.getElementById('so-url'), key = document.getElementById('so-key');
   // Never overwrite a control while it is being used (an open menu included).
   const busy = ['so-url', 'so-key', 'so-video', 'so-height', 'so-kbps', 'so-on', 'so-always']
-    .some(id => document.activeElement === document.getElementById(id));
+    .some(id => document.activeElement === document.getElementById(id) || edited.has(id));
   if (!busy && Date.now() - streamSaved > 4000) {
     document.getElementById('so-on').checked = !!j.on;
     document.getElementById('so-always').checked = !!j.always;
@@ -7171,6 +7177,7 @@ async function streamPoll() {
 
 async function saveStream() {
   streamSaved = Date.now();
+  ['so-url', 'so-key', 'so-video', 'so-height', 'so-kbps', 'so-on', 'so-always'].forEach(id => edited.delete(id));
   const key = document.getElementById('so-key');
   await api('POST', '/api/stream', {on: document.getElementById('so-on').checked,
                                     always: document.getElementById('so-always').checked,
@@ -7192,7 +7199,7 @@ async function srtPoll() {
   let j;
   try { j = await (await fetch('/api/srt')).json(); } catch (e) { return; }
   const ids = ['srt-on', 'srt-always', 'srt-host', 'srt-port', 'srt-lat', 'srt-cap', 'srt-sid', 'srt-pw'];
-  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  const busy = ids.some(id => document.activeElement === document.getElementById(id) || edited.has(id));
   if (!busy && Date.now() - srtSaved > 4000) {
     document.getElementById('srt-on').checked = !!j.on;
     document.getElementById('srt-always').checked = !!j.always;
@@ -7218,6 +7225,7 @@ async function srtPoll() {
 
 async function saveSrt(clearPw) {
   srtSaved = Date.now();
+  ['srt-on', 'srt-always', 'srt-host', 'srt-port', 'srt-lat', 'srt-cap', 'srt-sid', 'srt-pw'].forEach(id => edited.delete(id));
   const pw = document.getElementById('srt-pw');
   await api('POST', '/api/srt', {on: document.getElementById('srt-on').checked,
                                  always: document.getElementById('srt-always').checked,
