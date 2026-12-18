@@ -1939,9 +1939,39 @@ def mixer_watch():
                           "see /tmp/lynx-mixer.log")
                 mixer_plan.clear()                # fresh plan: HDMI may have changed
                 ensure_mixer()
+            elif mixer_running() and _mixer_frozen():
+                # alive but its main loop has stopped (18 Dec 2026: frozen
+                # 2.5 minutes on a stuck HDMI receiver, then it crashed):
+                # restart it now rather than wait for that
+                print("[mixer] not responding (its main loop stopped) - restarting")
+                stop_mixer()
+                mixer_plan.clear()
+                ensure_mixer()
         except Exception as e:
             print(f"[mixer] watch: {e}")
         time.sleep(5)
+
+
+_frozen = {"since": None}
+
+
+def _mixer_frozen() -> bool:
+    """True once the mixer's main loop has not ticked for 15 s, seen twice
+    running (its control port answers from a thread of its own). A mixer
+    too old to report it is never called frozen."""
+    try:
+        with urllib.request.urlopen(SWITCHER_URL + "/status", timeout=3) as r:
+            age = json.loads(r.read()).get("loop_age")
+    except Exception:
+        _frozen["since"] = None
+        return False
+    if age is None or age < 15:
+        _frozen["since"] = None
+        return False
+    if _frozen["since"] is None:
+        _frozen["since"] = time.monotonic()
+        return False
+    return True
 
 
 def mixer_keyframe(delay: float):

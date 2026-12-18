@@ -1258,7 +1258,7 @@ for pad in apads.values():
     pad.set_property("mute", True)            # nothing heard until the first take
 
 # ---- running the inputs ----------------------------------------------------
-pipes = {"cam": None, "med": None, "cam_snd": None}
+pipes = {"cam": None, "med": None, "cam_snd": None, "bars": None}
 
 
 def watch(p, name):
@@ -1368,33 +1368,93 @@ def snd_failed(why):
     return False
 
 
+def start_bars():
+    """The fallback picture, as a pipeline of its own beside the camera's,
+    so the camera's HDMI capture need never be stopped to show it. Stopping
+    it is safe: it touches no driver."""
+    stop_hdmi_sound()              # the fallback picture brings its own silence
+    if source_ch.get("cam", 2) != 2:
+        source_ch["cam"] = 2
+        GLib.idle_add(sound_layout)
+    state["camera"] = "unstable" if cam_unstable() else "bars"
+    if pipes["bars"] is not None:
+        return False
+    p = launch_input(camera_desc(True))               # bars must always build
+    watch(p, "bars")
+    pipes["bars"] = p
+    p.set_state(Gst.State.PLAYING)
+    return False
+
+
+def stop_bars():
+    if pipes["bars"] is not None:
+        p, pipes["bars"] = pipes["bars"], None
+        p.set_state(Gst.State.NULL)
+
+
+def _gate(p, open_):
+    g = p.get_by_name("camgate") if p is not None else None
+    if g is not None:
+        g.set_property("drop", not open_)
+
+
 def start_camera(bars=False):
-    if pipes["cam"]:
-        pipes["cam"].set_state(Gst.State.NULL)
+    """bars: the fallback picture (start_bars). Otherwise a new HDMI capture,
+    only ever when there is none, open or being stopped: the capture is never
+    stopped here (see park_camera). The fallback stays up until the camera's
+    first picture (supervise_camera)."""
     if bars:
-        stop_hdmi_sound()          # the fallback picture brings its own silence
+        return start_bars()
+    if pipes["cam"] is not None or cam_sv["parked"] is not None or cam_sv["tearing"]:
+        return False
+    desc = camera_desc(False).replace(
+        "intervideosink channel=cam", "valve name=camgate drop=false ! intervideosink channel=cam", 1)
     try:
-        p = launch_input(camera_desc(bars))
+        p = launch_input(desc)
     except GLib.Error as e:
-        if bars:
-            raise                                     # bars must always build
         log(f"camera: cannot build the HDMI pipeline ({e.message}) - fallback picture")
-        return start_camera(bars=True)
+        return start_bars()
     watch(p, "cam")
     pipes["cam"] = p
-    if not bars:
-        cam_sv["started"] = cam_sv["frame"] = time.monotonic()
-        tap_cam(p)
-    elif source_ch.get("cam", 2) != 2:
-        source_ch["cam"] = 2                          # the fallback picture: silence
-        GLib.idle_add(sound_layout)
+    cam_sv["started"] = cam_sv["frame"] = time.monotonic()
+    tap_cam(p)
     p.set_state(Gst.State.PLAYING)
-    state["camera"] = ("unstable" if bars and cam_unstable() else "bars") if bars else "live"
-    if not bars and not a.sim:
-        start_hdmi_sound(live=True)
-        if not cam_sv.get("lat_timer"):
-            cam_sv["lat_timer"] = GLib.timeout_add(5000, _cam_latency)
+    if pipes["bars"] is None:
+        state["camera"] = "live"
+        if not a.sim:
+            start_hdmi_sound(live=True)
+    if not cam_sv.get("lat_timer"):
+        cam_sv["lat_timer"] = GLib.timeout_add(5000, _cam_latency)
     return False
+
+
+def park_camera():
+    """The camera has failed: show the fallback, close the camera's gate,
+    and keep its capture open. Stopping a capture while the HDMI source is
+    in the middle of dropping locked up the ROCK's kernel (rk_hdmirx,
+    hdmirx_stop_streaming; 18 Dec 2026, a Lynx Deck rebooting took the Tx
+    off air). A parked capture is reopened if its pictures come back, or
+    stopped only once the signal has been steady, in a thread of its own."""
+    p = pipes["cam"]
+    pipes["cam"] = None
+    if p is not None:
+        _gate(p, False)
+        cam_sv["parked"] = p
+        cam_sv["parked_frames"] = time.monotonic()
+    start_bars()
+
+
+def _teardown(p):
+    """Stop a parked capture, off the main loop: if the driver takes its
+    time (or never answers), the mixer carries on regardless."""
+    t0 = time.monotonic()
+    try:
+        p.set_state(Gst.State.NULL)
+    finally:
+        dt = time.monotonic() - t0
+        if dt > 3:
+            log(f"camera: stopping the HDMI capture took {dt:.0f} s (the receiver driver was slow)")
+        GLib.idle_add(lambda: (cam_sv.__setitem__("tearing", False), False)[1])
 
 
 # ---- the camera input, supervised --------------------------------------------
@@ -1404,7 +1464,8 @@ def start_camera(bars=False):
 # has failed 3 times in 2 minutes, when it is reported "unstable" (a flapping
 # source, 19 Oct 2026: the driver re-locked every second) rather than
 # hammering the driver.
-cam_sv = {"started": 0.0, "frame": 0.0, "fails": deque(), "tried": 0.0}
+cam_sv = {"started": 0.0, "frame": 0.0, "fails": deque(), "tried": 0.0,
+          "parked": None, "tearing": False, "sig": deque(maxlen=3), "first": False}
 
 
 def _cam_latency():
@@ -1435,7 +1496,7 @@ def tap_cam(p):
         ok, el = it.next()
         if ok != Gst.IteratorResult.OK:
             break
-        if el.get_factory() and el.get_factory().get_name() == "intervideosink":
+        if el.get_name() == "camgate":                  # before the gate: counts a parked capture too
             el.get_static_pad("sink").add_probe(
                 Gst.PadProbeType.BUFFER,
                 lambda pad, info: (cam_sv.__setitem__("frame", time.monotonic()),
@@ -1454,7 +1515,7 @@ def cam_failed(why):
     cam_sv["fails"].append(time.monotonic())
     log(f"camera: {why} - fallback picture"
         + (" (HDMI signal unstable: retrying every 30 s)" if cam_unstable() else ""))
-    start_camera(bars=True)
+    park_camera()
 
 
 def _replug():
@@ -1470,25 +1531,58 @@ def supervise_camera():
     if a.sim:
         return False
     now = time.monotonic()
-    # Safety net: unstable (3 failures in 2 minutes) with a signal present:
+    # The signal, read every 2 s, and acted on only when the last three
+    # agree (about 4 s steady), never on one reading: while a source reboots
+    # it comes and goes (18 Dec 2026).
+    sig = hdmi_signal()
+    cam_sv["sig"].append(sig)
+    steady = len(cam_sv["sig"]) == 3 and len(set(cam_sv["sig"])) == 1
+    present = steady and sig
+    fresh = now - cam_sv["frame"] < 1.0
+    # Safety net: unstable (3 failures in 2 minutes) with a steady signal:
     # re-plug it from this end, at most once a minute.
     if (state["camera"] != "live" and cam_unstable() and now - cam_sv.get("replug", 0.0) > 60
-            and hdmi_signal()):
+            and present):
         cam_sv["replug"] = now
         cam_sv["fails"].clear()
         threading.Thread(target=_replug, daemon=True).start()
         return True
-    if state["camera"] == "live":
-        if now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
+    p = cam_sv["parked"]
+    if p is not None:
+        if not fresh:
+            cam_sv["parked_frames"] = now                 # pictures must run 2 s unbroken
+        elif present and now - cam_sv["parked_frames"] >= 2:
+            # its pictures came back by themselves: reopen it, nothing stopped
+            cam_sv["parked"] = None
+            pipes["cam"] = p
+            _gate(p, True)
+            stop_bars()
+            state["camera"] = "live"
+            start_hdmi_sound(live=True)
+            log("camera: pictures back (the HDMI capture was kept open)")
+            return True
+        if steady and not fresh and not cam_sv["tearing"]:
+            # the signal has settled (there or gone) and no pictures: only
+            # now stop the old capture, and in a thread of its own
+            cam_sv["parked"] = None
+            cam_sv["tearing"] = True
+            threading.Thread(target=_teardown, args=(p,), daemon=True).start()
+        return True
+    if pipes["cam"] is not None:
+        if fresh and pipes["bars"] is not None:
+            stop_bars()                                   # its first picture: the camera takes over
+            state["camera"] = "live"
+            start_hdmi_sound(live=True)
+        elif now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
             cam_failed("no frames for 3 s")
-    else:
-        wait = 30 if cam_unstable() else 5
-        if now - cam_sv["tried"] >= wait and hdmi_signal():
-            cam_sv["tried"] = now
-            log("camera: HDMI signal present - trying the camera")
-            start_camera(bars=False)
-        elif state["camera"] == "unstable" and not cam_unstable():
-            state["camera"] = "bars"
+        return True
+    wait = 30 if cam_unstable() else 5
+    if present and not cam_sv["tearing"] and now - cam_sv["tried"] >= wait:
+        cam_sv["tried"] = now
+        log("camera: HDMI signal steady - trying the camera")
+        start_camera(bars=False)
+    elif state["camera"] == "unstable" and not cam_unstable():
+        state["camera"] = "bars"
     return True
 
 
@@ -1750,7 +1844,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/status":
-            self._send(200, json.dumps(state))
+            # how long since the main loop last ticked: a frozen loop (a
+            # driver call that never returns) shows here, as this answers
+            # from a thread of its own
+            st = dict(state, loop_age=round(time.monotonic() - heartbeat["t"], 1))
+            self._send(200, json.dumps(st))
         elif path == "/chat":
             self._send(200, json.dumps(chat.report() if chat else {"room": "", "recent": [], "hidden": [],
                                                                     "error": "chat not available"}))
@@ -1836,6 +1934,8 @@ def serve():
 threading.Thread(target=serve, daemon=True).start()
 
 # ---- go --------------------------------------------------------------------
+heartbeat = {"t": time.monotonic()}
+GLib.timeout_add(1000, lambda: (heartbeat.__setitem__("t", time.monotonic()), True)[1])
 set_hdmi_edid()
 announce_tx()
 GLib.timeout_add(30000, announce_tx)
