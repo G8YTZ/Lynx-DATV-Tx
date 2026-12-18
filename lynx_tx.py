@@ -8098,8 +8098,8 @@ function renderUpdate(u) {
   if (setb) {
     const miss = u.setup_missing || [];
     setb.style.display = miss.length ? '' : 'none';
-    setb.title = 'This version needs pieces an Update cannot add (they need the installer):\n\n- '
-      + miss.join('\n- ') + '\n\nOn the ROCK, once:\n\ncd ~/lynx-tx && ./install.sh\n\n'
+    setb.title = 'This version needs pieces an Update cannot add (they need the installer):\\n\\n- '
+      + miss.join('\\n- ') + '\\n\\nOn the ROCK, once:\\n\\ncd ~/lynx-tx && ./install.sh\\n\\n'
       + '(safe to run again: it keeps your settings), then restart Lynx-Tx.';
   }
   const kb = $('kernel-badge');
