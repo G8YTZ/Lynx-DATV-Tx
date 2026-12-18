@@ -399,11 +399,21 @@ def sound_signal(msg, peer):
 
 
 def _hdmi_signal_poller():
-    """Every 5 s: how many channels the HDMI stream carries, from the
-    receiver hardware (the root helper reads its registers). It was twice a
-    second; the helper reads the receiver's whole register dump, and the less
-    it is touched the better (18 Dec 2026)."""
+    """How many channels the HDMI stream carries, from the receiver hardware
+    (the root helper reads its registers: the whole dump, so as seldom as
+    will do). Not at all while a Lynx source is telling us (its message
+    wins anyway); otherwise once soon after the camera (re)starts, then
+    every 30 s. It was twice a second, then every 5 s: on this receiver the
+    less it is touched while capturing the better (G8YTZ, 18 Dec 2026)."""
+    last = -1e9
     while True:
+        time.sleep(1)
+        now = time.monotonic()
+        if now < hdmi_snd.get("msg_until", 0.0):
+            continue                                   # told: no need to look
+        if not hdmi_snd.pop("poll_soon", False) and now - last < 30:
+            continue
+        last = now
         try:
             r = subprocess.run(["sudo", "-n", HDMIRX_AUDIO], capture_output=True,
                                text=True, timeout=2)
@@ -412,7 +422,6 @@ def _hdmi_signal_poller():
             n = 0
         if n:
             hdmi_snd["hw_ch"], hdmi_snd["hw_at"] = n, time.monotonic()
-        time.sleep(5)
 
 
 if HDMI_CAP8 and os.path.exists(HDMIRX_AUDIO):
@@ -435,7 +444,7 @@ def hdmi_remap(data):
     phys = g[:, GST_OF_SLOT]
     now = time.monotonic()
     hw = hdmi_snd.get("hw_ch", 0)
-    hw_ok = bool(hw) and now - hdmi_snd.get("hw_at", 0.0) < 12.0
+    hw_ok = bool(hw) and now - hdmi_snd.get("hw_at", 0.0) < 75.0
     if hdmi_snd.get("msg_ch") and now < hdmi_snd.get("msg_until", 0.0):
         # Told: the source's own Lynx message for its programme. Never more
         # channels than the stream carries.
@@ -1349,6 +1358,7 @@ def stop_hdmi_sound():
 
 def start_hdmi_sound(live=True):
     """The camera's sound: HDMI's own if live, else silence."""
+    hdmi_snd["poll_soon"] = True        # the receiver's count, once, soon (if not told)
     stop_hdmi_sound()
     try:
         p = launch_input(hdmi_sound_desc(live))

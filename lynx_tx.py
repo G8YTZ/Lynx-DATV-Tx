@@ -1614,11 +1614,24 @@ def hdmi_framerate(device: str) -> Optional[str]:
 _hdmi_cache = {"t": 0.0, "v": {}}
 
 
+def _camera_live() -> bool:
+    """The mixer's own word: is the HDMI input on air right now?"""
+    try:
+        with urllib.request.urlopen(SWITCHER_URL + "/status", timeout=1) as r:
+            return json.loads(r.read()).get("camera") == "live"
+    except Exception:
+        return False
+
+
 def hdmi_format() -> dict:
-    """Cached for 30 s: the page asks every 2 s, and each ask is a query to
-    the HDMI receiver while it may be capturing on air; on this driver a
-    query runs its lock-and-measure routine (18 Dec 2026). Was 5 s."""
-    if time.time() - _hdmi_cache["t"] < 30:
+    """Never asked of the receiver while the camera is on air (the mixer
+    says so): what it was is what it is. Otherwise cached for 60 s. The
+    page asks every 2 s, and on this driver each query runs its
+    lock-and-measure routine, which disturbed a capture on air (G8YTZ,
+    18 Dec 2026)."""
+    if _hdmi_cache["v"] and _camera_live():
+        return _hdmi_cache["v"]
+    if time.time() - _hdmi_cache["t"] < 60:
         return _hdmi_cache["v"]
     v = _hdmi_format()
     _hdmi_cache.update(t=time.time(), v=v)
