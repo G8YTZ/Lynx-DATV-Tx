@@ -1407,8 +1407,13 @@ def start_camera(bars=False):
         return start_bars()
     if pipes["cam"] is not None or cam_sv["parked"] is not None or cam_sv["tearing"]:
         return False
+    # With the fallback up, the new capture starts with its gate closed: two
+    # pictures into one input alternate frame by frame (18 Dec 2026, "rapid
+    # flashing between the Deck and colour bars"). The gate opens, and the
+    # fallback goes, together, once its pictures have run 2 s unbroken.
+    shut = "true" if pipes["bars"] is not None else "false"
     desc = camera_desc(False).replace(
-        "intervideosink channel=cam", "valve name=camgate drop=false ! intervideosink channel=cam", 1)
+        "intervideosink channel=cam", f"valve name=camgate drop={shut} ! intervideosink channel=cam", 1)
     try:
         p = launch_input(desc)
     except GLib.Error as e:
@@ -1417,6 +1422,7 @@ def start_camera(bars=False):
     watch(p, "cam")
     pipes["cam"] = p
     cam_sv["started"] = cam_sv["frame"] = time.monotonic()
+    cam_sv["run_since"] = None
     tap_cam(p)
     p.set_state(Gst.State.PLAYING)
     if pipes["bars"] is None:
@@ -1490,6 +1496,17 @@ def _cam_latency():
     return True                         # every 5 s: it can settle after the start
 
 
+def _cam_frame(pad, info):
+    """Each camera picture: when it came, and when the pictures last broke
+    off (a gap of over 0.2 s at 25 frames a second), so "unbroken" means
+    unbroken, not just seen at the last check."""
+    now = time.monotonic()
+    if now - cam_sv["frame"] > 0.2:
+        cam_sv["gap"] = now
+    cam_sv["frame"] = now
+    return Gst.PadProbeReturn.OK
+
+
 def tap_cam(p):
     it = p.iterate_elements()
     while True:
@@ -1497,10 +1514,7 @@ def tap_cam(p):
         if ok != Gst.IteratorResult.OK:
             break
         if el.get_name() == "camgate":                  # before the gate: counts a parked capture too
-            el.get_static_pad("sink").add_probe(
-                Gst.PadProbeType.BUFFER,
-                lambda pad, info: (cam_sv.__setitem__("frame", time.monotonic()),
-                                   Gst.PadProbeReturn.OK)[1])
+            el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, _cam_frame)
 
 
 def cam_unstable() -> bool:
@@ -1551,12 +1565,12 @@ def supervise_camera():
     if p is not None:
         if not fresh:
             cam_sv["parked_frames"] = now                 # pictures must run 2 s unbroken
-        elif present and now - cam_sv["parked_frames"] >= 2:
+        elif present and now - max(cam_sv["parked_frames"], cam_sv.get("gap", 0.0)) >= 2:
             # its pictures came back by themselves: reopen it, nothing stopped
             cam_sv["parked"] = None
             pipes["cam"] = p
-            _gate(p, True)
             stop_bars()
+            _gate(p, True)
             state["camera"] = "live"
             start_hdmi_sound(live=True)
             log("camera: pictures back (the HDMI capture was kept open)")
@@ -1569,10 +1583,22 @@ def supervise_camera():
             threading.Thread(target=_teardown, args=(p,), daemon=True).start()
         return True
     if pipes["cam"] is not None:
-        if fresh and pipes["bars"] is not None:
-            stop_bars()                                   # its first picture: the camera takes over
-            state["camera"] = "live"
-            start_hdmi_sound(live=True)
+        if pipes["bars"] is not None:
+            # waiting to take over: pictures must run 2 s unbroken (a source
+            # that is still booting comes and goes), then one clean cut
+            if not fresh:
+                cam_sv["run_since"] = None
+            elif cam_sv.get("run_since") is None:
+                cam_sv["run_since"] = now
+            elif now - max(cam_sv["run_since"], cam_sv.get("gap", 0.0)) >= 2:
+                stop_bars()
+                _gate(pipes["cam"], True)
+                state["camera"] = "live"
+                start_hdmi_sound(live=True)
+                log("camera: pictures steady for 2 s - the camera is back on air")
+                return True
+            if now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
+                cam_failed("no frames for 3 s")
         elif now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
             cam_failed("no frames for 3 s")
         return True
