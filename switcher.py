@@ -111,6 +111,8 @@ ap.add_argument("--cam-scale", choices=("cpu", "vpu"), default="cpu",
                 help="a camera of another size than the programme: scaled by the processor, "
                      "or through the video engine (H.264 there and back, its decoder scaling)")
 ap.add_argument("--sim", action="store_true", help="software stand-ins, any machine")
+ap.add_argument("--fallback", choices=("slate", "bars"), default="slate",
+                help="the picture with no HDMI pictures: the Lynx Tx slate (valves warming up) or colour bars")
 ap.add_argument("--fallback-image", default="",
                 help="shown on the Camera input with no HDMI signal (name in --media-dir); bars if missing")
 ap.add_argument("--slack", type=float, default=0.6,
@@ -219,15 +221,34 @@ def silence():
     return f"audiotestsrc is-live=true wave=silence ! {ACAPS} ! interaudiosink channel=med_a"
 
 
+def _slate_png():
+    """The Lynx Tx slate ("waiting for the valves to warm up", 18 Dec 2026),
+    drawn once at the programme size and kept in /tmp; None if it cannot be
+    drawn (bars then)."""
+    path = Path(f"/tmp/lynx-slate-{W}x{H}-1.png")
+    if not path.is_file():
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import slate
+            slate.render("LYNX TX", W, H).save(path)
+        except Exception as e:
+            log(f"fallback: could not draw the slate ({e}): colour bars instead")
+            return None
+    return str(path)
+
+
 def camera_desc(bars):
     if bars:
         # The fallback with no HDMI signal: the station test card if it is in
         # the media library, else plain 100% bars - either drawn ONCE and held.
         # Redrawing bars at 4K 25 times a second cost most of a core.
         card = MEDIA_DIR / a.fallback_image
+        slate = _slate_png() if a.fallback == "slate" and not a.fallback_image else None
         if a.fallback_image and card.is_file():
             q = str(card).replace('"', '\\"')
             still = f'filesrc location="{q}" ! decodebin'
+        elif slate:
+            still = f'filesrc location="{slate}" ! decodebin'
         else:
             still = "videotestsrc num-buffers=1 pattern=smpte100"
         return (f"{still} ! videoconvert ! videoscale ! "
