@@ -274,7 +274,9 @@ def camera_desc(bars):
     # (Never two caps in a row: GStreamer's parser refuses them, "no element
     # video", so 25 goes into the caps that follow.)
     conv = "" if fmt == "NV16" else "videoconvert n-threads=4 ! "
-    rate = "videorate ! " + ("video/x-raw,framerate=25/1 ! " + conv if conv else "")
+    # A gap of over 100 ms (a source stalling) is not filled with copies:
+    # the pictures carry on as the old path did, no burst when they resume.
+    rate = "videorate max-duplication-time=100000000 ! " + ("video/x-raw,framerate=25/1 ! " + conv if conv else "")
     if fmt != "NV16":
         log(f"camera: the source sends {fmt}: converted to NV16 on the way in")
     if cw and (cw, ch) != (W, H):
