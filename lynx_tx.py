@@ -1615,9 +1615,10 @@ _hdmi_cache = {"t": 0.0, "v": {}}
 
 
 def hdmi_format() -> dict:
-    """Cached for 5 s: the page asks every 2 s, and each ask is a query to
-    the HDMI receiver while it may be capturing on air."""
-    if time.time() - _hdmi_cache["t"] < 5:
+    """Cached for 30 s: the page asks every 2 s, and each ask is a query to
+    the HDMI receiver while it may be capturing on air; on this driver a
+    query runs its lock-and-measure routine (18 Dec 2026). Was 5 s."""
+    if time.time() - _hdmi_cache["t"] < 30:
         return _hdmi_cache["v"]
     v = _hdmi_format()
     _hdmi_cache.update(t=time.time(), v=v)

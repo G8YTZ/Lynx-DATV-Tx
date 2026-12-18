@@ -399,8 +399,10 @@ def sound_signal(msg, peer):
 
 
 def _hdmi_signal_poller():
-    """Twice a second: how many channels the HDMI stream carries, from the
-    receiver hardware (the root helper reads its registers)."""
+    """Every 5 s: how many channels the HDMI stream carries, from the
+    receiver hardware (the root helper reads its registers). It was twice a
+    second; the helper reads the receiver's whole register dump, and the less
+    it is touched the better (18 Dec 2026)."""
     while True:
         try:
             r = subprocess.run(["sudo", "-n", HDMIRX_AUDIO], capture_output=True,
@@ -410,7 +412,7 @@ def _hdmi_signal_poller():
             n = 0
         if n:
             hdmi_snd["hw_ch"], hdmi_snd["hw_at"] = n, time.monotonic()
-        time.sleep(0.5)
+        time.sleep(5)
 
 
 if HDMI_CAP8 and os.path.exists(HDMIRX_AUDIO):
@@ -433,7 +435,7 @@ def hdmi_remap(data):
     phys = g[:, GST_OF_SLOT]
     now = time.monotonic()
     hw = hdmi_snd.get("hw_ch", 0)
-    hw_ok = bool(hw) and now - hdmi_snd.get("hw_at", 0.0) < 2.0
+    hw_ok = bool(hw) and now - hdmi_snd.get("hw_at", 0.0) < 12.0
     if hdmi_snd.get("msg_ch") and now < hdmi_snd.get("msg_until", 0.0):
         # Told: the source's own Lynx message for its programme. Never more
         # channels than the stream carries.
@@ -1585,8 +1587,20 @@ def supervise_camera():
     # The signal, read every 2 s, and acted on only when the last three
     # agree (about 4 s steady), never on one reading: while a source reboots
     # it comes and goes (18 Dec 2026).
-    sig = hdmi_signal()
-    cam_sv["sig"].append(sig)
+    # The signal is asked for only with no capture running: never on air,
+    # never while a new capture waits out its hold. On this driver each
+    # query runs its lock-and-measure routine, and asked every 2 s while
+    # streaming (from this morning) it set off "New format" and a capture
+    # restart: an ATEM at 1080p50 glitching every few seconds, clean on main,
+    # which asks only when off the camera (G8YTZ, 18 Dec 2026). A parked
+    # capture is off air and must know the signal has settled before it is
+    # stopped, so it is asked then.
+    if state["camera"] == "live" or (pipes["cam"] is not None and cam_sv["parked"] is None):
+        cam_sv["sig"].clear()
+        sig = None
+    else:
+        sig = hdmi_signal()
+        cam_sv["sig"].append(sig)
     steady = len(cam_sv["sig"]) == 3 and len(set(cam_sv["sig"])) == 1
     present = steady and sig
     fresh = now - cam_sv["frame"] < 1.0
