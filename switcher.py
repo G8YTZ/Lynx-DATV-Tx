@@ -54,6 +54,7 @@ import shutil
 import hashlib
 import os
 import signal
+import re
 import subprocess
 import sys
 import threading
@@ -266,24 +267,35 @@ def camera_desc(bars):
     # format", and the input called the signal unstable). Anything else is
     # converted on the way in, by the processor: at 1080p25 a modest job.
     fmt = hdmi_format()
-    # Any frame rate in, 25 out, straight after the capture, so the
-    # conversion and scaling only ever see 25: 1080p50 (the usual UK studio
-    # rate, and the Lynx Deck's default) gives every other picture; 30 or 60
-    # gives the nearest. It was fixed at 25 in, and anything else gave no
-    # pictures at all (G8YTZ, 18 Dec 2026).
-    # (Never two caps in a row: GStreamer's parser refuses them, "no element
-    # video", so 25 goes into the caps that follow.)
     conv = "" if fmt == "NV16" else "videoconvert n-threads=4 ! "
-    # A gap of over 100 ms (a source stalling) is not filled with copies:
-    # the pictures carry on as the old path did, no burst when they resume.
-    rate = "videorate max-duplication-time=100000000 ! " + ("video/x-raw,framerate=25/1 ! " + conv if conv else "")
+    # At 25 in (or not known): exactly the path that has always run, with no
+    # rate step. Any other rate (1080p50, 720p50, 60, 29.97): 25 taken from
+    # it straight after the capture, so the conversion and scaling only ever
+    # see 25 (fixed at 25 in, anything else gave no pictures at all).
+    # Not at 25 too: the rate step goes by timing, and with an ATEM at
+    # 1080p25 almost in step with this board's clock it kept changing its
+    # mind, ~20 gaps of 60-70 ms every 10 s to the encoder (G8YTZ, 18 Dec 2026).
+    # (Never two caps in a row: GStreamer's parser refuses them.)
+    fps = hdmi_fps()
+    at25 = not fps or abs(fps - 25) < 0.5
+    if not at25:
+        log(f"camera: the source sends {fps:g} frames a second: 25 taken from them")
+        # a gap of over 100 ms (a source stalling) is not filled with copies
+        rate = ("videorate max-duplication-time=100000000 ! "
+                + ("video/x-raw,framerate=25/1 ! " + conv if conv else ""))
     if fmt != "NV16":
         log(f"camera: the source sends {fmt}: converted to NV16 on the way in")
     if cw and (cw, ch) != (W, H):
         # The programme size is fixed (Programme size: Always 1080 or 4K) and
         # the camera sends another: scale it, as clips are.
-        cam = (f"video/x-raw,format={fmt},width={cw},height={ch} ! {rate}"
-               f"video/x-raw,format=NV16,framerate=25/1")
+        # (YCbCr 4:2:2 in, an ATEM or a camera: nothing to convert, so no
+        # second caps here; two in a row gave no pictures at all.)
+        if at25:
+            cam = (f"video/x-raw,format={fmt},width={cw},height={ch},framerate=25/1"
+                   + (f" ! {conv}video/x-raw,format=NV16" if conv else ""))
+        else:
+            cam = (f"video/x-raw,format={fmt},width={cw},height={ch} ! {rate}"
+                   f"video/x-raw,format=NV16,framerate=25/1")
         if a.cam_scale == "vpu":
             # No GStreamer element reaches the RGA scaler, but the video
             # decoder's own converter does: H.264 at a high fixed quality
@@ -296,9 +308,13 @@ def camera_desc(bars):
         log(f"camera {cw}x{ch} scaled to {W}x{H} ({a.cam_scale})")
         return (f"v4l2src device={a.video_device} ! {cam} ! {Q} ! {scale} ! "
                 f"{VCAPS},pixel-aspect-ratio=1/1 ! {Q} ! intervideosink channel=cam")
-    src = (f"v4l2src device={a.video_device} ! "
-           + (f"video/x-raw,format={fmt},width={W},height={H} ! " if conv else "")
-           + rate)
+    if at25:
+        src = (f"v4l2src device={a.video_device} ! "
+               + (f"video/x-raw,format={fmt},width={W},height={H},framerate=25/1 ! {conv}" if conv else ""))
+    else:
+        src = (f"v4l2src device={a.video_device} ! "
+               + (f"video/x-raw,format={fmt},width={W},height={H} ! " if conv else "")
+               + rate)
     return f"{src}{VCAPS} ! {Q} ! intervideosink channel=cam"
 
 
@@ -1313,6 +1329,18 @@ def hdmi_size():
         return (w, h) if w and h else (0, 0)
     except Exception:
         return 0, 0
+
+
+def hdmi_fps():
+    """The HDMI input's frame rate now ("74248000 Hz (25.00 frames per
+    second)"), 0.0 if unknown."""
+    try:
+        r = subprocess.run(["v4l2-ctl", "-d", a.video_device, "--query-dv-timings"],
+                           capture_output=True, text=True, timeout=3)
+        m = re.search(r"\(([\d.]+) frames per second\)", r.stdout)
+        return float(m.group(1)) if m else 0.0
+    except Exception:
+        return 0.0
 
 
 # The driver's pixel formats (fourcc) as GStreamer names them.
