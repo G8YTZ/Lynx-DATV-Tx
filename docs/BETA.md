@@ -50,6 +50,10 @@ Without a syslog server, the logs are lost at a restart. To keep them across res
     echo -e "[Journal]\nStorage=persistent\nSystemMaxUse=50M" | sudo tee /etc/systemd/journald.conf.d/lynx.conf
     sudo systemctl restart systemd-journald
 
+## On the roadmap: the Lynx Mixer
+
+The Lynx Mixer is planned as a box of its own, a ROCK 5C (4 GB), in front of Lynx-Tx. Its inputs are SRT streams: from receivers at the repeater site, from remote receivers at other sites, and from a Lynx Deck. Its diversity combiner groups the inputs that carry the same transmission (by their service information), so a station heard at more than one receive site reaches air from whichever is receiving it well, with the local receiver taking precedence. The Mixer feeds Lynx-Tx over HDMI, so a misbehaving SRT stream can never upset the transmitter itself; Lynx-Tx keeps no SRT inputs of its own. The Lynx signalling in this beta (a source telling the Tx its sound, 5.1 or stereo) is the same signalling the Mixer will use for its SRT inputs.
+
 ## What to look for in the log
 
 Each automatic recovery logs a line of its own, so a soak test shows which are needed:
