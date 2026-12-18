@@ -434,8 +434,8 @@ def hdmi_remap(data):
         ch, how = 2, "no signal from the receiver: stereo"
         if not hdmi_snd.get("warned"):
             hdmi_snd["warned"] = True
-            log("HDMI sound: cannot read the source's channel count "
-                f"({HDMIRX_AUDIO} missing or not allowed): sending stereo")
+            log("HDMI sound: no channel count from the receiver just now (the sound "
+                f"starting up, or {HDMIRX_AUDIO} missing): stereo until it gives one")
         state["hdmi_signal"] = "missing"
     if source_ch.get("cam") != ch:
         source_ch["cam"] = ch
