@@ -3241,6 +3241,28 @@ def api_update_check():
             "setup_missing": setup_missing()}
 
 
+@app.post("/api/kernel/upgrade")
+def api_kernel_upgrade():
+    """Radxa's newer kernel now, without waiting for a code update (the
+    kernel badge, 18 Dec 2026): installed, then the ROCK restarts."""
+    if tx_running():
+        raise HTTPException(409, "Take the transmitter off air first (TX Off).")
+    if kernel_state() != "old":
+        raise HTTPException(409, "No kernel to install (already newer, or restart pending).")
+    if not KERNEL_HELPER.exists():
+        raise HTTPException(409, "The kernel updater is not installed: run ./install.sh once.")
+
+    def go():
+        r = subprocess.run(["sudo", "-n", str(KERNEL_HELPER), "upgrade"],
+                           capture_output=True, text=True, timeout=1200)
+        print("[kernel] " + ("upgraded: restarting the ROCK" if r.returncode == 0 else
+                             "upgrade failed: " + (r.stderr or r.stdout)[-300:]))
+        if r.returncode == 0:
+            subprocess.run(["sudo", "-n", "/usr/bin/systemctl", "reboot"], capture_output=True, timeout=30)
+    threading.Thread(target=go, daemon=True).start()
+    return {"success": True}
+
+
 @app.post("/api/update/apply")
 def api_update_apply():
     if tx_running():
@@ -5385,7 +5407,7 @@ PAGE = """<!DOCTYPE html>
             title="">Memory above 4 GB</span>
       <span class="btn btn-sm" id="setup-badge" style="background:#b45309;color:#fff;cursor:help;display:none"
             title="">Run the installer</span>
-      <span class="btn btn-sm" id="kernel-badge" style="background:#b45309;color:#fff;cursor:help;display:none"
+      <span class="btn btn-sm" id="kernel-badge" onclick="kernelNow()" style="background:#b45309;color:#fff;cursor:help;display:none"
             title="">Kernel update</span>
       <button class="btn btn-sm btn-outline-light" id="update-check-btn" onclick="checkUpdates()">Check updates</button>
       <button class="btn btn-sm btn-warning" id="update-apply-btn" onclick="applyUpdate()" style="display:none">&#x2B06;&#xFE0F; Update</button>
@@ -8055,10 +8077,12 @@ function renderUpdate(u) {
     kb.style.display = (u.kernel === 'old' || u.kernel === 'reboot') ? '' : 'none';
     kb.textContent = u.kernel === 'reboot' ? 'Restart for new kernel' : 'Kernel update';
     kb.dataset.auto = (u.kernel === 'old' && u.kernel_helper) ? '1' : '';
+    kb.style.cursor = kb.dataset.auto === '1' ? 'pointer' : 'help';
     kb.title = u.kernel === 'reboot'
       ? 'A newer kernel is installed: restart the ROCK to run it (5.1 over HDMI needs it).'
       : "Radxa's newer kernel (6.1.84-9) fixes 5.1 sound over the HDMI input. "
-        + (u.kernel_helper ? 'The next Update installs it and restarts the ROCK.'
+        + (u.kernel_helper ? 'Click to install it now (TX off first): a few minutes, then the ROCK restarts. '
+             + '(An Update also installs it.)'
            : 'On the ROCK:\\n\\nsudo apt update\\nsudo apt install linux-image-rock-5t linux-headers-rock-5t\\n'
              + 'sudo reboot\\n\\n(not U-Boot), or run the installer again.');
   }
@@ -8072,6 +8096,16 @@ function renderUpdate(u) {
   } else if (u.checked_at) {
     b.style.background = '#1a9850'; b.title = 'Up to date. Last checked ' + u.checked_at;
   }
+}
+
+async function kernelNow() {
+  const kb = $('kernel-badge');
+  if (!kb || kb.dataset.auto !== '1') return;
+  if (cfg && cfg.transmitting) { alert('Take the transmitter off air first (TX Off).'); return; }
+  if (!confirm("Install Radxa's newer kernel now? It takes a few minutes, then the ROCK restarts "
+               + 'by itself (about a minute). Do not switch it off meanwhile.')) return;
+  const j = await api('POST', '/api/kernel/upgrade');     // a refusal is shown by api()
+  if (j.success) { kb.textContent = 'Installing kernel...'; kb.style.cursor = 'wait'; kb.dataset.auto = ''; }
 }
 
 async function checkUpdates() {

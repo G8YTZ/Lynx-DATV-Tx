@@ -288,6 +288,19 @@ echo "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl p
 sudo chmod 440 /etc/sudoers.d/lynx-tx
 sudo visudo -c -f /etc/sudoers.d/lynx-tx >/dev/null && note "sudoers rule in place"
 
+# Radxa's kernel 6.1.84-9 or later: their fix for 5.1 sound over the HDMI
+# input. An older rk2410 kernel is upgraded here (kernel packages only,
+# never U-Boot), and the restart below runs it (18 Dec 2026).
+KREL=$(uname -r)
+if [[ "$KREL" =~ ^6\.1\.84-([0-9]+)-rk2410 ]] && [ "${BASH_REMATCH[1]}" -lt 9 ]; then
+  note "Kernel $KREL: installing Radxa's newer kernel (5.1 sound over HDMI), a few minutes"
+  if sudo /usr/local/sbin/lynx-kernel upgrade; then
+    CMA_REBOOT=1; note "New kernel installed: it runs after the restart"
+  else
+    warn "Kernel upgrade failed: 5.1 over HDMI needs 6.1.84-9 or later (stereo works meanwhile)"
+  fi
+fi
+
 # --- 8. Direct link to the SDR ---------------------------------
 step "8/9 Direct link to the SDR ($SDR_PORT)"
 # The ROCK's SSH key: Lynx-Tx puts it on a PlutoSky by itself the first time
@@ -466,8 +479,9 @@ fi
 if [ "$CMA_REBOOT" = 1 ]; then
   echo
   echo "************************************************************"
-  echo "  RESTART NEEDED: the memory settings only take effect"
-  echo "  after a restart. Transmitting before it can freeze the ROCK."
+  echo "  RESTART NEEDED: the memory settings (or a new kernel) only"
+  echo "  take effect after a restart. Transmitting before it can"
+  echo "  freeze the ROCK."
   echo "************************************************************"
   # stdin is this script when run through curl | bash, so ask on the terminal.
   ans=""
