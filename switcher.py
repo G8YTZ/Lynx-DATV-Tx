@@ -569,6 +569,95 @@ def edid_audio(edid, eight):
     return bytes(edid[:128]) + bytes(nb) + bytes(edid[256:])
 
 
+def _dtd(clock_10k, ha, hb, va, vb, hf, hs, vf, vs, size=b"\x00\x00\x00"):
+    """An 18-byte detailed timing descriptor, progressive, +h +v sync."""
+    return bytes([
+        clock_10k & 0xFF, clock_10k >> 8,
+        ha & 0xFF, hb & 0xFF, ((ha >> 8) << 4) | (hb >> 8),
+        va & 0xFF, vb & 0xFF, ((va >> 8) << 4) | (vb >> 8),
+        hf & 0xFF, hs & 0xFF, ((vf & 0xF) << 4) | (vs & 0xF),
+        ((hf >> 8) << 6) | ((hs >> 8) << 4) | ((vf >> 4) << 2) | (vs >> 4),
+        *size, 0, 0, 0x1E])
+
+
+DTD_1080P25 = (7425, 1920, 720, 1080, 45, 528, 44, 4, 5)        # CTA VIC 33
+VIC_25 = {1, 33, 61, 94}       # 640x480 (every sink must offer it), 1080p25, 720p25, 2160p25
+VIC_4K = range(93, 98)         # 2160p 24/25/30/50/60
+
+
+def edid_25(edid, uhd):
+    """The EDID offering 25-frame video only: the programme runs at 25, and
+    a source following the EDID then has no other rate to pick. An ATEM
+    fixed at 1080p25 sent 25-in-50 on its HDMI output a minute or so after
+    every connection, which the receiver sometimes could not hold (G8YTZ,
+    18 Dec 2026). Preferred timing 1080p25 (2160p25 cannot be one: its
+    front porch, 1056, is wider than a timing descriptor can hold, which is
+    why receivers offer 4K25 by mode number only); with a 4K programme
+    (uhd) 2160p25 comes first in the mode list. Base block: that preferred timing, 640x480 the
+    only other timing, other timing descriptors blanked. CTA block: video
+    modes 1080p25 and 720p25 (and 2160p25 where the receiver offers 4K, and
+    the mandatory 640x480): 25p be it 4K, HD or 720p (G8YTZ), the HDMI 4K list down to 4K25, no 3D, no 4:2:0
+    lists (they point into the old mode list), no extra timing descriptors.
+    Audio, speakers, colour and HDR blocks kept. Unchanged if it is not an
+    EDID with a CTA block; doing it twice gives the same bytes."""
+    if len(edid) < 256 or edid[:8] != b"\x00\xff\xff\xff\xff\xff\xff\x00" or edid[128] != 0x02:
+        return edid
+    b = bytearray(edid[:128])
+    blk = edid[128:256]
+    d = blk[2]
+    if not 4 <= d <= 127:
+        return edid
+    blocks, i = [], 4
+    while i < d:
+        tag, n = blk[i] >> 5, blk[i] & 0x1F
+        blocks.append((tag, bytes(blk[i + 1:i + 1 + n])))
+        i += 1 + n
+    had_4k = any(t == 2 and any((v & 0x7F if v & 0x7F <= 64 else v) in VIC_4K for v in pl)
+                 for t, pl in blocks)
+    uhd = uhd and had_4k
+    # base block: preferred timing, timings, other descriptors
+    size = bytes(b[54 + 12:54 + 15]) if (b[54] or b[55]) else b"\x00\x00\x00"
+    b[54:72] = _dtd(*DTD_1080P25, size=size)
+    b[35], b[36], b[37] = 0x20, 0x00, 0x00               # established: 640x480@60 only
+    b[38:54] = b"\x01\x01" * 8                          # no standard timings
+    for o in (72, 90, 108):
+        if b[o] or b[o + 1]:                              # another timing descriptor: blank it
+            b[o:o + 18] = bytes([0, 0, 0, 0x10]) + bytes(14)
+    b[127] = (-sum(b[:127])) & 0xFF
+    # CTA block
+    out = []
+    for tag, pl in blocks:
+        if tag == 2:                                      # video modes
+            vics = {(v & 0x7F if v & 0x7F <= 64 else v) for v in pl}
+            keep = (vics & VIC_25) | {33, 61} | ({94} if had_4k else set())
+            first = 94 if uhd else 33
+            order = [first] + sorted(keep - {first, 1}) + ([1] if 1 in keep else [])
+            out.append((2, bytes(order)))
+        elif tag == 3 and pl[:3] == b"\x03\x0c\x00" and len(pl) >= 8 and pl[7] & 0x20:
+            # HDMI block with its own 4K list: 4K25 only (HDMI VIC 2), no 3D
+            j = 8 + (2 if pl[7] & 0x80 else 0) + (2 if pl[7] & 0x40 else 0)
+            if j + 1 < len(pl):
+                vlen = pl[j + 1] >> 5
+                hv = [v for v in pl[j + 2:j + 2 + vlen] if v == 2]
+                out.append((3, pl[:j] + bytes([0, len(hv) << 5]) + bytes(hv)))
+            else:
+                out.append((tag, pl))
+        elif tag == 7 and pl[:1] in (b"\x0e", b"\x0f"):
+            continue                                      # 4:2:0 mode lists: dropped
+        else:
+            out.append((tag, pl))
+    body = b"".join(bytes([(t << 5) | len(pl)]) + pl for t, pl in out)
+    nb = bytearray(blk[0:4])
+    nb[2] = 4 + len(body)
+    nb[3] = (blk[3] & 0xF0) | 1                           # one native timing: the preferred one
+    nb += body
+    if len(nb) > 127:
+        return edid
+    nb += bytes(127 - len(nb))
+    nb.append((-sum(nb)) & 0xFF)
+    return bytes(b) + bytes(nb) + bytes(edid[256:])
+
+
 # ---- who this Tx is, on the cable and on the network ---------------------
 # A Lynx source (the Deck) finds the Tx its HDMI cable goes into: the Tx
 # writes its name ("LYNX GB3JT") and a stable number of its own into the
@@ -649,6 +738,7 @@ def set_hdmi_edid(force=False):
                            capture_output=True, text=True, timeout=5)
         edid = bytes.fromhex("".join(r.stdout.split()))
         new = edid_audio(edid, HDMI_CAP8) or edid
+        new = edid_25(new, H >= 2160)
         new = edid_identity(new, lynx_name(), lynx_id())
         if new == edid and not force:
             return
@@ -663,7 +753,8 @@ def set_hdmi_edid(force=False):
         r = subprocess.run(["v4l2-ctl", "-d", a.video_device, f"--set-edid=file={tmp},format=hex"],
                            capture_output=True, text=True, timeout=5)
         log(f"HDMI input: EDID names this Tx '{lynx_name()}' ({lynx_id():08x}) and offers "
-            + ("8-channel PCM, 5.1 speakers" if HDMI_CAP8 else "stereo PCM only, and 1080p25")
+            + ("8-channel PCM, 5.1 speakers" if HDMI_CAP8 else "stereo PCM only")
+            + f", and 25-frame video only ({'2160p25 first' if H >= 2160 else '1080p25'})"
             + ("" if r.returncode == 0 else f" (failed: {r.stderr.strip()[:120]})"))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         log(f"HDMI input: EDID not changed ({e})")
