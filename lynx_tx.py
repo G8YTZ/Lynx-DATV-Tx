@@ -3196,12 +3196,30 @@ def kernel_state() -> str:
     return "old" if running < 9 else "ok"
 
 
+def setup_missing() -> list:
+    """What an Update cannot put in place (it needs root and apt): the
+    pieces install.sh adds. Re-running the installer adds them; it is safe
+    to run again (18 Dec 2026)."""
+    miss = []
+    if not (shutil.which("avahi-publish-service") or shutil.which("avahi-publish")):
+        miss.append("avahi-utils: a Lynx Deck finds this Tx by itself")
+    helper = Path("/usr/local/sbin/lynx-hdmirx-audio")
+    if not helper.exists():
+        miss.append("the HDMI channel-count helper: 5.1 or 2.0 as the source signals it")
+    elif subprocess.run(["sudo", "-n", "-l", str(helper)], capture_output=True).returncode != 0:
+        miss.append("permission for the HDMI channel-count helper")
+    if not KERNEL_HELPER.exists():
+        miss.append("the kernel updater: Update installs Radxa's newer kernel")
+    return miss
+
+
 @app.get("/api/update/status")
 def api_update_status():
     if update_state["version"] is None:
         update_version()
     return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state(),
-            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists()}
+            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists(),
+            "setup_missing": setup_missing()}
 
 
 @app.post("/api/update/check")
@@ -3219,7 +3237,8 @@ def api_update_check():
     update_state.update(error=None, behind=behind,
                         commits=log.splitlines() if ok and log else [])
     return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state(),
-            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists()}
+            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists(),
+            "setup_missing": setup_missing()}
 
 
 @app.post("/api/update/apply")
@@ -5364,6 +5383,8 @@ PAGE = """<!DOCTYPE html>
             title="">SNMP agent out of date</span>
       <span class="btn btn-sm" id="mem-badge" style="background:#b91c1c;color:#fff;cursor:help;display:none"
             title="">Memory above 4 GB</span>
+      <span class="btn btn-sm" id="setup-badge" style="background:#b45309;color:#fff;cursor:help;display:none"
+            title="">Run the installer</span>
       <span class="btn btn-sm" id="kernel-badge" style="background:#b45309;color:#fff;cursor:help;display:none"
             title="">Kernel update</span>
       <button class="btn btn-sm btn-outline-light" id="update-check-btn" onclick="checkUpdates()">Check updates</button>
@@ -8020,6 +8041,14 @@ function renderUpdate(u) {
       + 'sudo u-boot-update\\n'
       + 'sudo reboot\\n\\n'
       + 'or run the installer again.';
+  }
+  const setb = $('setup-badge');
+  if (setb) {
+    const miss = u.setup_missing || [];
+    setb.style.display = miss.length ? '' : 'none';
+    setb.title = 'This version needs pieces an Update cannot add (they need the installer):\n\n- '
+      + miss.join('\n- ') + '\n\nOn the ROCK, once:\n\ncd ~/lynx-tx && ./install.sh\n\n'
+      + '(safe to run again: it keeps your settings), then restart Lynx-Tx.';
   }
   const kb = $('kernel-badge');
   if (kb) {
