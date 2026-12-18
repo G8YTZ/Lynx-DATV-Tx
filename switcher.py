@@ -1471,6 +1471,19 @@ def park_camera():
     start_bars()
 
 
+def _cut_keyframe():
+    """At the cut from the still slate back to pictures: a fresh keyframe
+    once the camera's first frames are through, so the encoder starts the
+    new scene clean instead of piling big predicted frames on a still
+    (18 Dec 2026: 6 skipped, 12 at QP 46+ just after the cut). Only while
+    the camera is the programme."""
+    def go():
+        if state.get("on") == "cam":
+            keyframe()
+        return False
+    GLib.timeout_add(120, go)
+
+
 def _teardown(p):
     """Stop a parked capture, off the main loop: if the driver takes its
     time (or never answers), the mixer carries on regardless."""
@@ -1492,7 +1505,8 @@ def _teardown(p):
 # source, 19 Oct 2026: the driver re-locked every second) rather than
 # hammering the driver.
 cam_sv = {"started": 0.0, "frame": 0.0, "fails": deque(), "tried": 0.0,
-          "parked": None, "tearing": False, "sig": deque(maxlen=3), "first": False}
+          "parked": None, "tearing": False, "sig": deque(maxlen=3), "first": False,
+          "boot": time.monotonic()}
 
 
 def _cam_latency():
@@ -1576,8 +1590,12 @@ def supervise_camera():
     fresh = now - cam_sv["frame"] < 1.0
     # Safety net: unstable (3 failures in 2 minutes) with a steady signal:
     # re-plug it from this end, at most once a minute.
-    if (state["camera"] != "live" and cam_unstable() and now - cam_sv.get("replug", 0.0) > 60
-            and present):
+    # Just after the Tx starts (a ROCK reboot), one failed try is enough: the
+    # source then needs this nudge (18 Dec 2026: three failed tries, 40 s,
+    # before the EDID rewrite brought the pictures; 15 s with this).
+    early = now - cam_sv["boot"] < 120 and len(cam_sv["fails"]) >= 1
+    if (state["camera"] != "live" and (cam_unstable() or early)
+            and now - cam_sv.get("replug", -1e9) > 60 and present):
         cam_sv["replug"] = now
         cam_sv["fails"].clear()
         threading.Thread(target=_replug, daemon=True).start()
@@ -1592,6 +1610,7 @@ def supervise_camera():
             pipes["cam"] = p
             stop_bars()
             _gate(p, True)
+            _cut_keyframe()
             state["camera"] = "live"
             start_hdmi_sound(live=True)
             log("camera: pictures back (the HDMI capture was kept open)")
@@ -1616,6 +1635,7 @@ def supervise_camera():
                 _gate(pipes["cam"], True)
                 state["camera"] = "live"
                 start_hdmi_sound(live=True)
+                _cut_keyframe()
                 log("camera: pictures steady for 2 s - the camera is back on air")
                 return True
             if now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
