@@ -1587,11 +1587,11 @@ def supervise_camera():
     fresh = now - cam_sv["frame"] < 1.0
     # Safety net: unstable (3 failures in 2 minutes) with a steady signal:
     # re-plug it from this end, at most once a minute.
-    # Just after the Tx starts (a ROCK reboot), one failed try is enough: the
-    # source then needs this nudge (18 Dec 2026: three failed tries, 40 s,
-    # before the EDID rewrite brought the pictures; 15 s with this).
-    early = now - cam_sv["boot"] < 120 and len(cam_sv["fails"]) >= 1
-    if (state["camera"] != "live" and (cam_unstable() or early)
+    # (No earlier nudge after a Tx start: tried 18 Dec 2026, it rewrote the
+    # EDID while a Lynx Deck was still booting, and the ROCK locked up 45 s
+    # later as the Deck's player took over the HDMI output. A steady 40 s
+    # after a ROCK reboot is fine; fewer EDID rewrites are safer.)
+    if (state["camera"] != "live" and cam_unstable()
             and now - cam_sv.get("replug", -1e9) > 60 and present):
         cam_sv["replug"] = now
         cam_sv["fails"].clear()
