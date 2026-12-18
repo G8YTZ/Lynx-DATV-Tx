@@ -1472,16 +1472,13 @@ def park_camera():
 
 
 def _cut_keyframe():
-    """At the cut from the still slate back to pictures: a fresh keyframe
-    once the camera's first frames are through, so the encoder starts the
-    new scene clean instead of piling big predicted frames on a still
-    (18 Dec 2026: 6 skipped, 12 at QP 46+ just after the cut). Only while
-    the camera is the programme."""
-    def go():
-        if state.get("on") == "cam":
-            keyframe()
-        return False
-    GLib.timeout_add(120, go)
+    """At the cut from the still slate back to pictures: the first new
+    picture is the keyframe, so the encoder makes one big frame for the new
+    scene, not a big predicted one and then a keyframe as well (18 Dec 2026:
+    asked for 120 ms after the cut, still 5 skipped and 15 at QP 46+). Only
+    while the camera is the programme."""
+    if state.get("on") == "cam":
+        keyframe()
 
 
 def _teardown(p):
@@ -1608,9 +1605,9 @@ def supervise_camera():
             # its pictures came back by themselves: reopen it, nothing stopped
             cam_sv["parked"] = None
             pipes["cam"] = p
+            _cut_keyframe()
             stop_bars()
             _gate(p, True)
-            _cut_keyframe()
             state["camera"] = "live"
             start_hdmi_sound(live=True)
             log("camera: pictures back (the HDMI capture was kept open)")
@@ -1631,11 +1628,11 @@ def supervise_camera():
             elif cam_sv.get("run_since") is None:
                 cam_sv["run_since"] = now
             elif now - max(cam_sv["run_since"], cam_sv.get("gap", 0.0)) >= 2:
+                _cut_keyframe()
                 stop_bars()
                 _gate(pipes["cam"], True)
                 state["camera"] = "live"
                 start_hdmi_sound(live=True)
-                _cut_keyframe()
                 log("camera: pictures steady for 2 s - the camera is back on air")
                 return True
             if now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
