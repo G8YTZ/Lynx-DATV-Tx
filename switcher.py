@@ -266,14 +266,22 @@ def camera_desc(bars):
     # format", and the input called the signal unstable). Anything else is
     # converted on the way in, by the processor: at 1080p25 a modest job.
     fmt = hdmi_format()
+    # Any frame rate in, 25 out, straight after the capture, so the
+    # conversion and scaling only ever see 25: 1080p50 (the usual UK studio
+    # rate, and the Lynx Deck's default) gives every other picture; 30 or 60
+    # gives the nearest. It was fixed at 25 in, and anything else gave no
+    # pictures at all (G8YTZ, 18 Dec 2026).
+    # (Never two caps in a row: GStreamer's parser refuses them, "no element
+    # video", so 25 goes into the caps that follow.)
     conv = "" if fmt == "NV16" else "videoconvert n-threads=4 ! "
+    rate = "videorate ! " + ("video/x-raw,framerate=25/1 ! " + conv if conv else "")
     if fmt != "NV16":
         log(f"camera: the source sends {fmt}: converted to NV16 on the way in")
     if cw and (cw, ch) != (W, H):
         # The programme size is fixed (Programme size: Always 1080 or 4K) and
         # the camera sends another: scale it, as clips are.
-        cam = (f"video/x-raw,format={fmt},width={cw},height={ch},framerate=25/1 ! {conv}"
-               f"video/x-raw,format=NV16")
+        cam = (f"video/x-raw,format={fmt},width={cw},height={ch} ! {rate}"
+               f"video/x-raw,format=NV16,framerate=25/1")
         if a.cam_scale == "vpu":
             # No GStreamer element reaches the RGA scaler, but the video
             # decoder's own converter does: H.264 at a high fixed quality
@@ -287,7 +295,8 @@ def camera_desc(bars):
         return (f"v4l2src device={a.video_device} ! {cam} ! {Q} ! {scale} ! "
                 f"{VCAPS},pixel-aspect-ratio=1/1 ! {Q} ! intervideosink channel=cam")
     src = (f"v4l2src device={a.video_device} ! "
-           + (f"video/x-raw,format={fmt},width={W},height={H},framerate=25/1 ! {conv}" if conv else ""))
+           + (f"video/x-raw,format={fmt},width={W},height={H} ! " if conv else "")
+           + rate)
     return f"{src}{VCAPS} ! {Q} ! intervideosink channel=cam"
 
 
