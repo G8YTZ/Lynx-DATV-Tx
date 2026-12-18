@@ -261,7 +261,7 @@ def hdmi_sound_desc(live):
     if not live:
         return (f"audiotestsrc is-live=true wave=silence ! {ACAPS} ! {Q} ! "
                 f"interaudiosink channel=cam_a")
-    if HDMI_8:
+    if HDMI_CAP8:
         # Raw 8 channels: hdmi_remap (in on_audio) maps them, in step.
         return (f"alsasrc device={a.audio_device} buffer-time=200000 latency-time=10000 ! "
                 f"audio/x-raw,format=S32LE,layout=interleaved,rate=48000,channels=8 ! "
@@ -277,7 +277,8 @@ def hdmi_sound_desc(live):
 # says which it sends: the receiver counts the audio sub-packets in the
 # stream (one for 2-channel, three for 5.1, as the source's infoframe
 # declares), read by tools/lynx-hdmirx-audio.sh. AC-3 5.1 or 2.0 follows
-# that, never the sound itself. In stereo mode the EDID offers stereo only.
+# that, never the sound itself. In stereo (AAC) mode the same 8 channels
+# are taken and 5.1 is folded down to the pair (18 Dec 2026).
 # Needs Radxa's kernel 6.1.84-9-rk2410 or later: older drivers set a
 # multichannel override that starved the receiver's audio buffer (their fix
 # cd3a74e; see docs/rk3588-hdmirx-multichannel.md). With an older kernel,
@@ -299,7 +300,15 @@ def _fixed_hdmirx_driver() -> bool:
         return False
 
 
-HDMI_8 = a.audio_format == "5.1" and not a.sim and _fixed_hdmirx_driver()
+# The HDMI input always takes 8 channels with the fixed driver, whatever
+# goes on air (18 Dec 2026): changing the EDID between stereo and 5.1 when
+# the Tx's sound mode changed made a Lynx Deck change the sound format on
+# the cable, and the ROCK's receiver stayed stuck (colour bars, bits of
+# sound) until the cable was pulled. Offered 8 always, a Deck on Automatic
+# sends one constant six channels and nothing on the cable ever changes;
+# in stereo (AAC) mode the Tx folds 5.1 down to the pair itself.
+HDMI_CAP8 = not a.sim and _fixed_hdmirx_driver()
+HDMI_8 = a.audio_format == "5.1" and HDMI_CAP8          # the 5.1 bus, as before
 # The capture's slots, in GStreamer's order: it reorders them by the
 # capture's ALSA labels (FL FR RL RR FC LFE SL SR -> FL FR FC LFE RL RR SL
 # SR), so capture slot k is GStreamer channel GST_OF_SLOT[k].
@@ -364,7 +373,7 @@ def _hdmi_signal_poller():
         time.sleep(0.5)
 
 
-if HDMI_8 and os.path.exists(HDMIRX_AUDIO):
+if HDMI_CAP8 and os.path.exists(HDMIRX_AUDIO):
     log("HDMI sound: stereo or 5.1 as the source signals it (the receiver's own count)")
     threading.Thread(target=_hdmi_signal_poller, daemon=True).start()
 
@@ -415,8 +424,8 @@ def hdmi_remap(data):
         GLib.idle_add(sound_layout)
     lv = np.sqrt((phys.astype(np.float32) ** 2).mean(axis=0)) / 32768.0
     state["hdmi_slots"] = {"dbfs": [round(float(20 * np.log10(x + 1e-9)), 1) for x in lv]}
-    out = np.zeros((len(phys), 6), dtype=np.int16)
-    if ch == 6:
+    out = np.zeros((len(phys), 6 if HDMI_8 else 2), dtype=np.int16)
+    if ch == 6 and HDMI_8:
         for bus, slot in enumerate(MAP6):
             out[:, bus] = phys[:, slot]
     else:
@@ -425,9 +434,10 @@ def hdmi_remap(data):
         # only when the encoder is fed six: here it is fed the pair).
         for bus, slot in enumerate(MAP2):
             out[:, bus] = phys[:, slot]
-        if hw > 2 or not hw:
-            # 5.1 arriving but going out as stereo: fold the centre, LFE
-            # and surrounds into the pair, so nothing is lost.
+        if ch == 6 or hw > 2 or not hw:
+            # 5.1 (or six channels) arriving but going out as stereo (a
+            # stereo-mode Tx, a stereo clip, or no signal to go by): fold the
+            # centre and surrounds into the pair, so nothing is ever lost.
             c, lfe, sl, sr = (phys[:, MAP6[k]].astype(np.int32) for k in (2, 3, 4, 5))
             l = phys[:, MAP6[0]].astype(np.int32) + (c * 707 + sl * 707) // 1000
             r = phys[:, MAP6[1]].astype(np.int32) + (c * 707 + sr * 707) // 1000
@@ -555,19 +565,20 @@ def announce_tx():
     return True
 
 
-def set_hdmi_edid():
-    """Offer 8-channel PCM on the HDMI input in 5.1 mode, stereo only in
-    stereo mode. Only changed when it differs: a new EDID makes the source
-    look again, a second's blip, so never at every start."""
+def set_hdmi_edid(force=False):
+    """Offer 8-channel PCM on the HDMI input (fixed driver), with this Tx's
+    name. Only changed when it differs: a new EDID makes the source look
+    again, a second's blip, so never at every start. force: write it again
+    anyway (clear, pause, set), the same as pulling the cable."""
     if a.sim:
         return
     try:
         r = subprocess.run(["v4l2-ctl", "-d", a.video_device, "--get-edid", "format=hex"],
                            capture_output=True, text=True, timeout=5)
         edid = bytes.fromhex("".join(r.stdout.split()))
-        new = edid_audio(edid, HDMI_8) or edid
+        new = edid_audio(edid, HDMI_CAP8) or edid
         new = edid_identity(new, lynx_name(), lynx_id())
-        if new == edid:
+        if new == edid and not force:
             return
         tmp = Path("/tmp/lynx-edid.hex")
         tmp.write_text(new.hex())
@@ -580,7 +591,7 @@ def set_hdmi_edid():
         r = subprocess.run(["v4l2-ctl", "-d", a.video_device, f"--set-edid=file={tmp},format=hex"],
                            capture_output=True, text=True, timeout=5)
         log(f"HDMI input: EDID names this Tx '{lynx_name()}' ({lynx_id():08x}) and offers "
-            + ("8-channel PCM, 5.1 speakers" if HDMI_8 else "stereo PCM only, and 1080p25")
+            + ("8-channel PCM, 5.1 speakers" if HDMI_CAP8 else "stereo PCM only, and 1080p25")
             + ("" if r.returncode == 0 else f" (failed: {r.stderr.strip()[:120]})"))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         log(f"HDMI input: EDID not changed ({e})")
@@ -862,7 +873,7 @@ def on_audio(sink, data):
         if nxt - pts > 2 * FRAME:
             return Gst.FlowReturn.OK                 # behind what was already sent: drop
         pts = nxt                                    # a hair behind: butt it on
-    if ch == "cam" and HDMI_8 and sample.get_caps().get_structure(0).get_value("channels") == 8:
+    if ch == "cam" and HDMI_CAP8 and sample.get_caps().get_structure(0).get_value("channels") == 8:
         ok, m = buf.map(Gst.MapFlags.READ)
         if not ok:
             return Gst.FlowReturn.OK
@@ -1420,10 +1431,27 @@ def cam_failed(why):
     start_camera(bars=True)
 
 
+def _replug():
+    """The ROCK's receiver can stay stuck after an upset (colour bars, bits
+    of sound, a good signal locked) until the cable is pulled; writing the
+    EDID again does the same as pulling it (18 Dec 2026)."""
+    log("camera: HDMI stuck unstable with a signal present - writing the EDID again "
+        "(as pulling the cable)")
+    set_hdmi_edid(force=True)
+
+
 def supervise_camera():
     if a.sim:
         return False
     now = time.monotonic()
+    # Safety net: unstable (3 failures in 2 minutes) with a signal present:
+    # re-plug it from this end, at most once a minute.
+    if (state["camera"] != "live" and cam_unstable() and now - cam_sv.get("replug", 0.0) > 60
+            and hdmi_signal()):
+        cam_sv["replug"] = now
+        cam_sv["fails"].clear()
+        threading.Thread(target=_replug, daemon=True).start()
+        return True
     if state["camera"] == "live":
         if now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
             cam_failed("no frames for 3 s")
