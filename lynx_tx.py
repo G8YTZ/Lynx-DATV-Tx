@@ -2197,6 +2197,7 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--look {float(enc.get('look_ahead', 0.5))} "
                 f"--rc-target {float(enc.get('rc_target', 0.3))} "
                 f"--width {w} --height {h} "
+                f"--callsign {shlex.quote(str(config.get('callsign') or ''))} "
                 f"--video-device {shlex.quote(config['video_device'])} "
                 f"--audio-device {shlex.quote(config['audio_device'])}")
         # The chat room is not part of what the mixer is built with: it

@@ -49,6 +49,9 @@ Control (Lynx-Tx calls these; the page at / is for stand-alone use):
 """
 import argparse
 import json
+import socket
+import shutil
+import hashlib
 import os
 import signal
 import subprocess
@@ -101,6 +104,8 @@ ap.add_argument("--height", type=int, default=2160)
 ap.add_argument("--video-device", default="/dev/video0")
 ap.add_argument("--audio-device", default="hw:CARD=rockchiphdmiin,DEV=0")
 ap.add_argument("--port", type=int, default=8090)
+ap.add_argument("--callsign", default="",
+                help="named in the HDMI input's EDID and the network announcement")
 ap.add_argument("--cam-scale", choices=("cpu", "vpu"), default="cpu",
                 help="a camera of another size than the programme: scaled by the processor, "
                      "or through the video engine (H.264 there and back, its decoder scaling)")
@@ -482,6 +487,74 @@ def edid_audio(edid, eight):
     return bytes(edid[:128]) + bytes(nb) + bytes(edid[256:])
 
 
+# ---- who this Tx is, on the cable and on the network ---------------------
+# A Lynx source (the Deck) finds the Tx its HDMI cable goes into: the Tx
+# writes its name ("LYNX GB3JT") and a stable number of its own into the
+# EDID every source reads, and announces itself on the local network
+# (mDNS, _lynx-tx._tcp, TXT id=<that number>). The source matches the two.
+LYNX_SERVICE = "_lynx-tx._tcp"
+
+
+def lynx_id():
+    """A stable, non-zero 32-bit number for this machine (from machine-id)."""
+    try:
+        seed = Path("/etc/machine-id").read_text().strip()
+    except OSError:
+        seed = socket.gethostname()
+    n = int(hashlib.sha1(seed.encode()).hexdigest()[:8], 16)
+    return n or 1
+
+
+def lynx_name():
+    return ("LYNX " + (a.callsign or "TX").upper())[:13]
+
+
+def edid_identity(edid, name, serial):
+    """The EDID with this Tx's name in its monitor-name descriptor and its
+    number as the serial: the base block only, checksum redone."""
+    if len(edid) < 128 or edid[:8] != b"\x00\xff\xff\xff\xff\xff\xff\x00":
+        return edid
+    b = bytearray(edid[:128])
+    b[12:16] = serial.to_bytes(4, "little")
+    descs = [o for o in (54, 72, 90, 108) if b[o] == 0 and b[o + 1] == 0]
+    pick = next((o for o in descs if b[o + 3] == 0xFC), None)          # the name
+    if pick is None:
+        pick = next((o for o in descs if b[o + 3] in (0x10, 0xFE)), None)   # spare / text
+    if pick is not None:
+        txt = name.encode("ascii", "replace")[:13]
+        txt = txt + (b"\x0a" + b" " * (12 - len(txt)) if len(txt) < 13 else b"")
+        b[pick:pick + 18] = bytes([0, 0, 0, 0xFC, 0]) + txt
+    b[127] = (-sum(b[:127])) & 0xFF
+    return bytes(b) + bytes(edid[128:])
+
+
+announce = {"proc": None}
+
+
+def announce_tx():
+    """Announce this Tx on the local network (avahi), and keep announcing."""
+    if announce["proc"] is not None and announce["proc"].poll() is None:
+        return True
+    exe = shutil.which("avahi-publish-service") or shutil.which("avahi-publish")
+    if not exe:
+        if announce.get("warned") is None:
+            log("network announcement: avahi-publish missing (apt install avahi-utils); "
+                "a Lynx source will need the Tx's address typed in")
+            announce["warned"] = True
+        return True
+    args = [exe] + (["-s"] if exe.endswith("avahi-publish") else []) + [
+        f"Lynx-Tx {a.callsign or socket.gethostname()}", LYNX_SERVICE, str(a.port),
+        f"id={lynx_id():08x}", f"call={a.callsign}", "v=1"]
+    try:
+        announce["proc"] = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if announce.get("said") is None:
+            log(f"network announcement: {LYNX_SERVICE} port {a.port}, id {lynx_id():08x}")
+            announce["said"] = True
+    except OSError as e:
+        log(f"network announcement failed: {e}")
+    return True
+
+
 def set_hdmi_edid():
     """Offer 8-channel PCM on the HDMI input in 5.1 mode, stereo only in
     stereo mode. Only changed when it differs: a new EDID makes the source
@@ -492,8 +565,9 @@ def set_hdmi_edid():
         r = subprocess.run(["v4l2-ctl", "-d", a.video_device, "--get-edid", "format=hex"],
                            capture_output=True, text=True, timeout=5)
         edid = bytes.fromhex("".join(r.stdout.split()))
-        new = edid_audio(edid, HDMI_8)
-        if new is None or new == edid:
+        new = edid_audio(edid, HDMI_8) or edid
+        new = edid_identity(new, lynx_name(), lynx_id())
+        if new == edid:
             return
         tmp = Path("/tmp/lynx-edid.hex")
         tmp.write_text(new.hex())
@@ -505,8 +579,8 @@ def set_hdmi_edid():
         time.sleep(2)
         r = subprocess.run(["v4l2-ctl", "-d", a.video_device, f"--set-edid=file={tmp},format=hex"],
                            capture_output=True, text=True, timeout=5)
-        log("HDMI input: EDID now offers " + ("8-channel PCM, 5.1 speakers" if HDMI_8
-                                              else "stereo PCM only, and 1080p25")
+        log(f"HDMI input: EDID names this Tx '{lynx_name()}' ({lynx_id():08x}) and offers "
+            + ("8-channel PCM, 5.1 speakers" if HDMI_8 else "stereo PCM only, and 1080p25")
             + ("" if r.returncode == 0 else f" (failed: {r.stderr.strip()[:120]})"))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         log(f"HDMI input: EDID not changed ({e})")
@@ -1695,6 +1769,8 @@ threading.Thread(target=serve, daemon=True).start()
 
 # ---- go --------------------------------------------------------------------
 set_hdmi_edid()
+announce_tx()
+GLib.timeout_add(30000, announce_tx)
 start_camera(bars=False)
 if a.media:
     load(a.media)
