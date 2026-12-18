@@ -1524,6 +1524,8 @@ def _teardown(p):
 # picture: a Lynx Deck (a Pi) booting shows its own pictures for a few seconds
 # at a time between HDMI mode changes, and 2 s let those on air (18 Dec 2026).
 TAKE_HOLD = 10
+# Pictures coming but never TAKE_HOLD s unbroken for this long: re-plug.
+NEVER_STEADY = 45
 
 cam_sv = {"started": 0.0, "frame": 0.0, "fails": deque(), "tried": 0.0,
           "parked": None, "tearing": False, "sig": deque(maxlen=3), "first": False,
@@ -1672,6 +1674,19 @@ def supervise_camera():
                 return True
             if now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
                 cam_failed("no frames for 3 s")
+            elif (now - cam_sv["started"] > NEVER_STEADY
+                    and now - cam_sv.get("replug", -1e9) > 120):
+                # Pictures trickling in (they never stop for 3 s) but never
+                # TAKE_HOLD s unbroken: "no frames for 3 s" never fires, so
+                # the safety net above never arms, and the slate stayed up
+                # for good until the cable was re-plugged (an ATEM, 18 Dec
+                # 2026, 15:52). Re-plug from this end, every 2 min at most.
+                # Judged by the frames alone: the receiver is not asked
+                # while a capture runs (74d597a). Off the camera already, so
+                # a good picture is never disturbed.
+                cam_sv["replug"] = now
+                threading.Thread(target=_replug, args=(
+                    f"pictures never steady for {NEVER_STEADY} s",), daemon=True).start()
         elif now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
             cam_failed("no frames for 3 s")
         return True
