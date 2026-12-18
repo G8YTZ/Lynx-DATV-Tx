@@ -36,16 +36,23 @@ def parse(server: str):
 
 def configure(server: str, tag: str):
     """Point the sender at a server ("" = off). Raises ValueError for an
-    address that is not one; a name that does not resolve now is tried
-    again at each line."""
+    address that is not one. Fire and forget: UDP, never waits."""
     hp = parse(server)
     with _lock:
         if _state["sock"] is not None:
             _state["sock"].close()
-        _state.update(addr=hp, sock=None, tag=tag, server=(server or "").strip())
+        _state.update(addr=None, sock=None, tag=tag, server=(server or "").strip())
         if hp:
-            _state["sock"] = socket.socket(socket.AF_INET6 if ":" in hp[0] else socket.AF_INET,
-                                           socket.SOCK_DGRAM)
+            # A name is looked up once, here: never per line, so a slow or
+            # broken DNS can never hold up logging. Not found: off, said once.
+            try:
+                fam, _, _, _, sa = socket.getaddrinfo(hp[0], hp[1], type=socket.SOCK_DGRAM)[0]
+            except OSError as e:
+                print(f"[syslog] cannot find {hp[0]} ({e}): not sending", file=sys.__stderr__)
+                return
+            _state["addr"] = sa
+            _state["sock"] = socket.socket(fam, socket.SOCK_DGRAM)
+            _state["sock"].setblocking(False)
 
 
 def server() -> str:
