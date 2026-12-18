@@ -1588,12 +1588,11 @@ def cam_failed(why):
     park_camera()
 
 
-def _replug():
+def _replug(why="HDMI stuck unstable with a signal present"):
     """The ROCK's receiver can stay stuck after an upset (colour bars, bits
     of sound, a good signal locked) until the cable is pulled; writing the
     EDID again does the same as pulling it (18 Dec 2026)."""
-    log("camera: HDMI stuck unstable with a signal present - writing the EDID again "
-        "(as pulling the cable)")
+    log(f"camera: {why} - writing the EDID again (as pulling the cable)")
     set_hdmi_edid(force=True)
 
 
@@ -2001,6 +2000,19 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self._send(400, json.dumps({"error": str(e)}))
             return self._send(200, json.dumps({"server": lynx_syslog.server()}))
+        if u.path == "/replug":
+            # The same as pulling the HDMI cable and putting it back: the
+            # source reads this Tx's EDID afresh. Asked by a Lynx Deck that
+            # finds the ROCK's own default EDID ("RK-UHD") on its cable, a
+            # stale copy a Pi keeps until a hot-plug (G8YTZ, 18 Dec 2026).
+            # At most once a minute, whoever asks.
+            now = time.monotonic()
+            if now - cam_sv.get("replug", -1e9) < 60:
+                return self._send(429, '{"replug": false, "why": "done within the last minute"}')
+            cam_sv["replug"] = now
+            src = (q.get("src") or [""])[0][:40] or self.client_address[0]
+            threading.Thread(target=_replug, args=(f"asked by {src}",), daemon=True).start()
+            return self._send(200, '{"replug": true}')
         if u.path == "/keyframe":
             GLib.idle_add(keyframe)
             return self._send(200, '{"keyframe": true}')
