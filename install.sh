@@ -291,6 +291,7 @@ sudo visudo -c -f /etc/sudoers.d/lynx-tx >/dev/null && note "sudoers rule in pla
 # Radxa's kernel 6.1.84-9 or later: their fix for 5.1 sound over the HDMI
 # input. An older rk2410 kernel is upgraded here (kernel packages only,
 # never U-Boot), and the restart below runs it (18 Dec 2026).
+sudo /usr/local/sbin/lynx-kernel bootmenu      # never waits for a person
 KREL=$(uname -r)
 if [[ "$KREL" =~ ^6\.1\.84-([0-9]+)-rk2410 ]] && [ "${BASH_REMATCH[1]}" -lt 9 ]; then
   note "Kernel $KREL: installing Radxa's newer kernel (5.1 sound over HDMI), a few minutes"
