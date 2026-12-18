@@ -1501,6 +1501,11 @@ def _teardown(p):
 # has failed 3 times in 2 minutes, when it is reported "unstable" (a flapping
 # source, 19 Oct 2026: the driver re-locked every second) rather than
 # hammering the driver.
+# Pictures must run this long unbroken before the camera replaces the fallback
+# picture: a Lynx Deck (a Pi) booting shows its own pictures for a few seconds
+# at a time between HDMI mode changes, and 2 s let those on air (18 Dec 2026).
+TAKE_HOLD = 10
+
 cam_sv = {"started": 0.0, "frame": 0.0, "fails": deque(), "tried": 0.0,
           "parked": None, "tearing": False, "sig": deque(maxlen=3), "first": False,
           "boot": time.monotonic()}
@@ -1600,8 +1605,8 @@ def supervise_camera():
     p = cam_sv["parked"]
     if p is not None:
         if not fresh:
-            cam_sv["parked_frames"] = now                 # pictures must run 2 s unbroken
-        elif present and now - max(cam_sv["parked_frames"], cam_sv.get("gap", 0.0)) >= 2:
+            cam_sv["parked_frames"] = now                 # pictures must run TAKE_HOLD s unbroken
+        elif present and now - max(cam_sv["parked_frames"], cam_sv.get("gap", 0.0)) >= TAKE_HOLD:
             # its pictures came back by themselves: reopen it, nothing stopped
             cam_sv["parked"] = None
             pipes["cam"] = p
@@ -1621,19 +1626,19 @@ def supervise_camera():
         return True
     if pipes["cam"] is not None:
         if pipes["bars"] is not None:
-            # waiting to take over: pictures must run 2 s unbroken (a source
+            # waiting to take over: pictures must run TAKE_HOLD s unbroken (a source
             # that is still booting comes and goes), then one clean cut
             if not fresh:
                 cam_sv["run_since"] = None
             elif cam_sv.get("run_since") is None:
                 cam_sv["run_since"] = now
-            elif now - max(cam_sv["run_since"], cam_sv.get("gap", 0.0)) >= 2:
+            elif now - max(cam_sv["run_since"], cam_sv.get("gap", 0.0)) >= TAKE_HOLD:
                 _cut_keyframe()
                 stop_bars()
                 _gate(pipes["cam"], True)
                 state["camera"] = "live"
                 start_hdmi_sound(live=True)
-                log("camera: pictures steady for 2 s - the camera is back on air")
+                log(f"camera: pictures steady for {TAKE_HOLD} s - the camera is back on air")
                 return True
             if now - cam_sv["frame"] > 3 and now - cam_sv["started"] > 5:
                 cam_failed("no frames for 3 s")
