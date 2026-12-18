@@ -1893,6 +1893,10 @@ def stop_mixer():
         subprocess.run(["pkill", "-f", "switcher.py"], capture_output=True)
 
 
+def _core_key(core):
+    return re.sub(r" --syslog \S+", "", core or "")
+
+
 def ensure_mixer() -> bool:
     """Start the mixer, or rebuild it if what it is built with has changed.
     True if it was (re)started - give it a moment before relying on it."""
@@ -1907,7 +1911,9 @@ def ensure_mixer() -> bool:
             except Exception as e:
                 print(f"[mixer] cannot plan: {e}")
                 return False
-        if mixer_running() and mixer_core == mixer_plan["core"]:
+        # --syslog is applied to the running mixer live (/syslog): never a
+        # reason to rebuild it (that took it off air, 18 Dec 2026)
+        if mixer_running() and _core_key(mixer_core) == _core_key(mixer_plan["core"]):
             return False
         if mixer_running():
             was, now = mixer_core.split(" --"), mixer_plan["core"].split(" --")
