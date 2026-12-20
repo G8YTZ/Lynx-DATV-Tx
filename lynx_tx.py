@@ -4077,7 +4077,18 @@ def media_guide_tick(name: str, now=None):
 # button). "on": title, text, since; "gap": its own event when nothing was
 # scheduled; "until": when it clears by itself (0: when cleared).
 station_guide: dict = {"on": None, "gap": None, "callsign": "", "name": "",
-                       "until": 0.0, "key": None}
+                       "until": 0.0, "key": None, "source": ""}
+# The receiver (Justin, 20 Dec 2026): it already knows who it is receiving,
+# with the first name from QRZ (its OSD's), so where the receiver's
+# pictures reach the Tx by an ATEM or the like, its web API is read for
+# the callsign: GET <url> every 2 s, JSON with "callsign" (empty when not
+# locked) and "operator" (or "callsign_name"), as the Lynx DATV Receiver's
+# /api/snmp gives. A station lost for RECEIVER_HOLD_S comes off the guide,
+# so a fade does not flap the pop-up. Only what the receiver set is cleared
+# by it; a station typed in stays.
+receiver_watch_state: dict = {"ok": None, "when": 0.0, "detail": "", "seen": 0.0,
+                              "callsign": "", "name": ""}
+RECEIVER_HOLD_S = 30
 STATION_MINUTES = 60          # cleared by itself after this, unless set again
 
 
@@ -4101,7 +4112,8 @@ def _guide_rewrite():
             _epg_write(progs)
 
 
-def station_set(callsign: str, name: str = "", minutes: int = STATION_MINUTES):
+def station_set(callsign: str, name: str = "", minutes: int = STATION_MINUTES,
+                source: str = "manual"):
     """Put a station on air in the guide, or clear it (callsign "")."""
     import datetime
     import epg as epgmod
@@ -4123,12 +4135,12 @@ def station_set(callsign: str, name: str = "", minutes: int = STATION_MINUTES):
         title = epgmod.station_title(call, name)
         since = old["since"] if old and old["title"] == title else now
         rpt = (config.get("callsign") or "").split()
-        station_guide.update(callsign=call, name=name,
+        station_guide.update(callsign=call, name=name, source=source,
                              on={"title": title, "since": since,
                                  "text": f"Live on {rpt[0]}" if rpt else "Live"},
                              until=time.time() + minutes * 60 if minutes > 0 else 0.0)
     else:
-        station_guide.update(on=None, callsign="", name="", until=0.0)
+        station_guide.update(on=None, callsign="", name="", until=0.0, source="")
     station_guide["key"] = None
     _guide_rewrite()
 
@@ -4149,14 +4161,59 @@ def station_tick(now=None):
         _guide_rewrite()
 
 
+def on_air_settings() -> dict:
+    return {"receiver": "", **(config.get("on_air") or {})}
+
+
+def receiver_tick():
+    """Read the receiver once; put its station on the guide or take it off."""
+    url = on_air_settings().get("receiver") or ""
+    r = receiver_watch_state
+    if not url:
+        if r["ok"] is not None:
+            r.update(ok=None, detail="", callsign="", name="")
+        if station_guide["source"] == "receiver":
+            station_set("")
+        return
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            d = json.loads(resp.read(65536))
+        if not isinstance(d, dict):
+            raise ValueError("the reply is not a JSON object")
+        call = str(d.get("callsign") or "").strip().upper()
+        if call and not (re.match(r"^[A-Z0-9/]{3,12}$", call)
+                         and re.search(r"\d", call) and re.search(r"[A-Z]", call)):
+            call = ""                   # "SEARCH", "LOST": a callsign has a digit
+        name = " ".join(str(d.get("operator") or d.get("callsign_name") or "").split())[:24]
+        r.update(ok=True, when=time.time(), detail="", callsign=call, name=name)
+    except Exception as ex:
+        r.update(ok=False, when=time.time(), detail=str(ex)[:200])
+        # Unreachable: the guide is left as it is for a while (a restart of
+        # the receiver), then its station comes off rather than stay for ever.
+        if station_guide["source"] == "receiver" and time.time() - r["seen"] >= 300:
+            station_set("")
+        return
+    if call:
+        r["seen"] = time.time()
+        if (station_guide["source"] != "receiver" or call != station_guide["callsign"]
+                or (name and name != station_guide["name"])):
+            station_set(call, name, 0, source="receiver")
+    elif station_guide["source"] == "receiver" and time.time() - r["seen"] >= RECEIVER_HOLD_S:
+        station_set("")
+
+
 def media_guide_watch():
     """Every 2 s while programme 1's guide is on: is the Media player on air?
-    And the station on air moved on with the clock."""
+    And the station on air moved on with the clock, and read from the
+    receiver."""
     while True:
         try:
             if epg_guide_ready():
                 media_guide_tick(media_on_air())
                 station_tick()
+            if (config.get("epg") or {}).get("guide"):
+                receiver_tick()
             elif media_guide["name"]:
                 media_guide.update(on=None, gap=None, name="", key=None)
         except Exception as ex:
@@ -4271,8 +4328,33 @@ def _on_air_state() -> dict:
             "title": (s["on"] or {}).get("title", ""),
             "since": s["on"]["since"].timestamp() if s["on"] else None,
             "until": s["until"] or None,
+            "source": s["source"],
             "guide_on_air": epg_guide_ready() and tx_running(),
-            "names": station_names()}
+            "names": station_names(),
+            "receiver": on_air_settings()["receiver"],
+            "receiver_status": dict(receiver_watch_state)}
+
+
+class OnAirReceiverRequest(BaseModel):
+    receiver: str = ""          # empty: not read
+
+
+@app.post("/api/on-air/receiver")
+def api_on_air_receiver(req: OnAirReceiverRequest):
+    """Where the receiver's station is read from, e.g.
+    http://192.168.40.120:8080/api/snmp (a Lynx DATV Receiver)."""
+    url = req.receiver.strip()
+    if url and not url.startswith(("http://", "https://")):
+        url = "http://" + url
+    if url and not re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?(/[^\s]*)?$", url):
+        raise HTTPException(400, "the address is a web address, e.g. "
+                                 "http://192.168.40.120:8080/api/snmp")
+    if url and re.match(r"^https?://[^/]+/?$", url):
+        url = url.rstrip("/") + "/api/snmp"     # a Lynx DATV Receiver's
+    config["on_air"] = {**on_air_settings(), "receiver": url}
+    save_config(config)
+    receiver_watch_state.update(ok=None, when=0.0, detail="", callsign="", name="")
+    return {"success": True, **_on_air_state()}
 
 
 @app.get("/api/on-air")
@@ -7601,7 +7683,17 @@ PAGE = """<!DOCTYPE html>
               <div class="small text-light" id="oa-status">&mdash;</div>
             </div>
             <div class="col-md-4">
-              <div class="text-muted small">The station on the repeater now becomes Now in programme 1's
+              <label class="small text-muted">From the receiver (its web address)</label>
+              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="oa-rx" maxlength="120" placeholder="192.168.40.120:8080" onchange="saveOnAirRx()">
+              <div class="small mt-1" id="oa-rx-status">&mdash;</div>
+              <div class="text-muted small mt-1">For a receiver whose pictures come in by an ATEM or
+                the like: the Lynx DATV Receiver's address (its /api/snmp is read every 2 s), or any
+                web address giving JSON with "callsign" and "operator". Its station, with the
+                first name it has from QRZ, goes on the guide as it locks, and comes off 30 s after
+                it is lost. While the receiver has a station it wins over one typed in. Empty: not
+                read.</div>
+              <div class="text-muted small mt-2">The station on the repeater now becomes Now in programme 1's
                 guide ("G4ABC Dave"), so receivers' now and next shows who it is, and the Lynx bar pops
                 up with it. Next and the rest of the guide stay as scheduled. Clear puts the
                 schedule (or the Media player's clip) back; it clears by itself after an hour unless
@@ -8513,10 +8605,19 @@ function onAirShow(j) {
   const dl = document.getElementById('oa-calls');
   dl.innerHTML = Object.keys(onAirNames).sort().map(c =>
     '<option value="' + esc(c) + '">' + esc(onAirNames[c]) + '</option>').join('');
+  const rx = document.getElementById('oa-rx');
+  if (document.activeElement !== rx) rx.value = j.receiver || '';
+  const rs = j.receiver_status || {}, rel = document.getElementById('oa-rx-status');
+  if (!j.receiver) rel.innerHTML = '<span class="text-muted">Not read</span>';
+  else if (rs.ok === null || rs.ok === undefined) rel.innerHTML = '<span class="text-muted">Reading&hellip;</span>';
+  else if (!rs.ok) rel.innerHTML = '<span style="color:#f87171">' + esc(rs.detail || 'No answer') + '</span>';
+  else rel.innerHTML = '<span style="color:#4ade80">' + (rs.callsign ? 'Receiving ' +
+    esc((rs.callsign + ' ' + (rs.name || '')).trim()) : 'Answering; no station now') + '</span>';
   const el = document.getElementById('oa-status');
   if (!j.title) { el.innerHTML = '<span class="text-muted">Nobody set: the schedule as usual</span>'; return; }
   const t = s => new Date(s * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
   el.innerHTML = '<span style="color:#4ade80">Now: ' + esc(j.title) + '</span> since ' + t(j.since) +
+    (j.source === 'receiver' ? ', from the receiver' : '') +
     (j.until ? ', clears at ' + t(j.until) : '') +
     (j.guide_on_air ? '' : '<br><span style="color:#e8a33d">The guide is not on air yet: it goes out at the next TX on</span>');
 }
@@ -8543,13 +8644,24 @@ function setOnAir() {
   if (!call) { document.getElementById('oa-error').textContent = 'Type a callsign first'; return; }
   postOnAir({callsign: call, name: document.getElementById('oa-name').value.trim()});
 }
+async function saveOnAirRx() {
+  const err = document.getElementById('oa-error');
+  err.textContent = '';
+  try {
+    const r = await fetch('/api/on-air/receiver', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({receiver: document.getElementById('oa-rx').value.trim()})});
+    const j = await r.json();
+    if (!r.ok) { err.textContent = j.detail || 'Not saved'; return; }
+    onAirShow(j);
+  } catch (e) { err.textContent = 'Not saved: ' + e; }
+}
 function clearOnAir() {
   document.getElementById('oa-call').value = '';
   document.getElementById('oa-name').value = '';
   postOnAir({callsign: ''});
 }
 onAirPoll();
-setInterval(onAirPoll, 15000);
+setInterval(onAirPoll, 5000);
 
 async function api(method, path, body) {
   const opts = {method, headers: {'Content-Type': 'application/json'}};
