@@ -26,6 +26,7 @@ import datetime
 import http.cookiejar
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -41,6 +42,9 @@ BANDS = {"6m": "50 MHz", "4m": "70 MHz", "2m": "144 MHz", "70cm": "432 MHz",
          "3cm": "10 GHz", "1.25cm": "24 GHz", "6mm": "47 GHz", "4mm": "76 GHz"}
 MODES = ("DATV", "ATV", "SSB", "CW", "FM", "FT8", "Q65", "Other")
 KINDS = ("QSO", "Reception", "Beacon")
+# A real callsign: prefix, a digit, a suffix ending in a letter, maybe /P.
+# Keeps out test entries such as SERVICE01 and MYCALL.
+CALLSIGN = re.compile(r"^([A-Z0-9]{1,4}/)?[A-Z0-9]{1,3}[0-9][A-Z0-9]{0,3}[A-Z](/[A-Z0-9]{1,4})?$")
 
 
 def mode_of(adif_mode):
@@ -122,6 +126,11 @@ def main():
     for lid, r in qsos.items():
         t = when(r)
         if lid in sent or t is None or t < oldest or not r.get("call"):
+            continue
+        call = str(r["call"]).upper()
+        own = {a.call.upper(), str(r.get("station_callsign", "")).upper()}
+        if call in own or not CALLSIGN.match(call):
+            sent.add(lid)                        # the repeater itself, or a test entry
             continue
         band = BANDS.get(str(r.get("band", "")).lower())
         if not band:
