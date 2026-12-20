@@ -271,6 +271,71 @@ def with_media(events: list, media, now: datetime.datetime, gap=None):
     return out, gap
 
 
+def station_title(callsign: str, name: str = "") -> str:
+    """The guide's title for the station on air: "G4ABC Dave"."""
+    return " ".join(w for w in (callsign.strip().upper(), name.strip()) if w)
+
+
+def with_station(events: list, station, now: datetime.datetime, gap=None):
+    """The station on air takes over Now (Justin, 20 Dec 2026: the current
+    "old man"'s callsign and first name in the now/next pop-up, as BBC Sport
+    shows who is playing). Applied after with_media, so a station wins over
+    a clip. Unlike a clip, only the slot running now changes: Next and the
+    listing ahead stay as scheduled, since the station is live and the
+    schedule still holds.
+
+    The slot running now keeps its event id (eitinject replaces an event
+    only by its id; see with_media) and starts from the minute the station
+    came on, so a new station is a new Now (begin and title both change) and
+    the Lynx bar pops up; clearing it puts the slot back at the next write.
+    With nothing on now the station gets an event of its own in the gap, as
+    a clip does, ended at the next minute once cleared.
+
+    station: {"title", "text", "since"} or None. Returns (events, gap)."""
+    out = [dict(e) for e in events]
+    minute = now.replace(second=0, microsecond=0)
+    nxt = min((e["start"] for e in out if e["start"] > now), default=None)
+    if gap:
+        gap = dict(gap)
+        end = gap["end"]
+        if not station:
+            end = min(end, minute + datetime.timedelta(minutes=1))
+        if nxt:
+            end = min(end, nxt)
+        gap["end"] = end
+    current = None
+    for e in out:
+        end = e["start"] + datetime.timedelta(minutes=e["minutes"])
+        if e["start"] <= now < end:
+            current = (e, end)
+            break
+    if station:
+        since = min(station["since"].replace(second=0, microsecond=0), minute)
+        if current:
+            e, end = current
+            start = max(e["start"], since)
+            e.update(id=e.get("id") or event_id(e["start"]), start=start,
+                     title=station["title"], text=station.get("text", ""),
+                     minutes=max(1, int((end - start).total_seconds() // 60)))
+            if gap and gap["end"] > e["start"]:
+                gap["end"] = e["start"]
+        else:
+            if not gap or gap["end"] <= now:
+                gap = {"id": event_id(since), "start": since}
+            elif gap.get("title") != station["title"]:
+                gap["start"] = since      # a new station: a new Now, same event
+            gap.update(title=station["title"], text=station.get("text", ""),
+                       end=nxt or minute.replace(minute=0) + datetime.timedelta(hours=6))
+    if gap and gap["end"] > now and gap["end"] > gap["start"]:
+        out.append({"id": gap["id"], "start": gap["start"], "title": gap["title"],
+                    "text": gap.get("text", ""),
+                    "minutes": int((gap["end"] - gap["start"]).total_seconds() // 60)})
+        out.sort(key=lambda e: e["start"])
+    else:
+        gap = None
+    return out, gap
+
+
 def eit_xml(events: list, service_id: int, ts_id: int, onid: int) -> str:
     """TSDuck XML for eitinject: one EIT holding every event. eitinject
     reorganises them into p/f and schedule itself."""

@@ -333,6 +333,8 @@ CAROUSEL_PMT_PID = 0x200      # carousel.py's --pmt-pid and --video-pid defaults
 CAROUSEL_VIDEO_PID = 0x201
 EPG_FILES = APP_DIR / "config" / "epg_*.xml"
 EPG_CACHE = APP_DIR / "config" / "epg_programmes.json"
+# First names of stations set on air before (the On air now box), by callsign.
+STATION_NAMES = APP_DIR / "config" / "station_names.json"
 
 
 def load_config() -> dict:
@@ -3963,6 +3965,8 @@ def _epg_write(progs: list):
     events = epgmod.schedule(progs, zone, now)
     events, media_guide["gap"] = epgmod.with_media(events, media_guide.get("on"), now,
                                                    media_guide.get("gap"))
+    events, station_guide["gap"] = epgmod.with_station(events, station_guide.get("on"), now,
+                                                       station_guide.get("gap"))
     ident = config["identity"]
     xml = epgmod.eit_xml(events, int(ident["service_id"]), int(ident["ts_id"]),
                          int(ident["original_network_id"]))
@@ -4066,12 +4070,93 @@ def media_guide_tick(name: str, now=None):
     return True
 
 
+# The station on air (Justin, 20 Dec 2026): the callsign and first name of
+# whoever is on the repeater now take over programme 1's Now (epg.with_station),
+# so the receiver's now/next pop-up names them, as BBC Sport names who is
+# playing. Set from the EPG and time card or POST /api/on-air (a Companion
+# button). "on": title, text, since; "gap": its own event when nothing was
+# scheduled; "until": when it clears by itself (0: when cleared).
+station_guide: dict = {"on": None, "gap": None, "callsign": "", "name": "",
+                       "until": 0.0, "key": None}
+STATION_MINUTES = 60          # cleared by itself after this, unless set again
+
+
+def station_names() -> dict:
+    try:
+        d = json.loads(STATION_NAMES.read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _guide_rewrite():
+    """Rewrite programme 1's guide now, from the programmes kept."""
+    with _epg_lock:
+        try:
+            progs = json.loads(EPG_CACHE.read_text())
+        except (OSError, ValueError):
+            progs = []
+        if progs or media_guide["on"] or media_guide.get("gap") \
+                or station_guide["on"] or station_guide.get("gap"):
+            _epg_write(progs)
+
+
+def station_set(callsign: str, name: str = "", minutes: int = STATION_MINUTES):
+    """Put a station on air in the guide, or clear it (callsign "")."""
+    import datetime
+    import epg as epgmod
+    call = callsign.strip().upper()
+    name = " ".join(name.split())
+    if call:
+        names = station_names()
+        if name:
+            if names.get(call) != name:
+                names[call] = name
+                STATION_NAMES.parent.mkdir(parents=True, exist_ok=True)
+                tmp = STATION_NAMES.with_suffix(".tmp")
+                tmp.write_text(json.dumps(names, indent=1, sort_keys=True))
+                tmp.replace(STATION_NAMES)
+        else:
+            name = names.get(call, "")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        old = station_guide["on"]
+        title = epgmod.station_title(call, name)
+        since = old["since"] if old and old["title"] == title else now
+        rpt = (config.get("callsign") or "").split()
+        station_guide.update(callsign=call, name=name,
+                             on={"title": title, "since": since,
+                                 "text": f"Live on {rpt[0]}" if rpt else "Live"},
+                             until=time.time() + minutes * 60 if minutes > 0 else 0.0)
+    else:
+        station_guide.update(on=None, callsign="", name="", until=0.0)
+    station_guide["key"] = None
+    _guide_rewrite()
+
+
+def station_tick(now=None):
+    """Once a minute while a station is on (or its gap event still ends):
+    clear it when its time is up, and move the guide on as slots end."""
+    import datetime
+    if station_guide["on"] and station_guide["until"] and time.time() >= station_guide["until"]:
+        station_set("")
+        return
+    if not station_guide["on"] and not station_guide.get("gap"):
+        return
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    key = now.strftime("%Y%m%d%H%M")
+    if key != station_guide["key"]:
+        station_guide["key"] = key
+        _guide_rewrite()
+
+
 def media_guide_watch():
-    """Every 2 s while programme 1's guide is on: is the Media player on air?"""
+    """Every 2 s while programme 1's guide is on: is the Media player on air?
+    And the station on air moved on with the clock."""
     while True:
         try:
             if epg_guide_ready():
                 media_guide_tick(media_on_air())
+                station_tick()
             elif media_guide["name"]:
                 media_guide.update(on=None, gap=None, name="", key=None)
         except Exception as ex:
@@ -4172,6 +4257,45 @@ def api_epg_set(req: EpgRequest):
         start_tx()
         restarted = True
     return {"success": True, "restarted": restarted, **api_epg()}
+
+
+class OnAirRequest(BaseModel):
+    callsign: str = ""          # empty: clear, the schedule back
+    name: str = ""              # empty: the name remembered for the callsign
+    minutes: int = STATION_MINUTES   # cleared by itself after; 0: never
+
+
+def _on_air_state() -> dict:
+    s = station_guide
+    return {"callsign": s["callsign"], "name": s["name"],
+            "title": (s["on"] or {}).get("title", ""),
+            "since": s["on"]["since"].timestamp() if s["on"] else None,
+            "until": s["until"] or None,
+            "guide_on_air": epg_guide_ready() and tx_running(),
+            "names": station_names()}
+
+
+@app.get("/api/on-air")
+def api_on_air():
+    """The station on air in the guide, and the names remembered."""
+    return _on_air_state()
+
+
+@app.post("/api/on-air")
+def api_on_air_set(req: OnAirRequest):
+    """Name the station on the repeater now in programme 1's Now (the
+    receiver's now/next pop-up), or clear it. For a Companion button:
+    POST http://<lynx-tx>:8080/api/on-air  {"callsign": "G4ABC"}."""
+    call = req.callsign.strip().upper()
+    if call and not re.match(r"^[A-Z0-9/]{3,12}$", call):
+        raise HTTPException(400, "the callsign is letters, digits and / only")
+    name = " ".join(req.name.split())
+    if len(name) > 24:
+        raise HTTPException(400, "the name is 24 characters at most")
+    if not (config.get("epg") or {}).get("guide"):
+        raise HTTPException(400, "switch the programme guide on first (EPG and time card)")
+    station_set(call, name, max(0, min(req.minutes, 24 * 60)))
+    return {"success": True, **_on_air_state()}
 
 
 @app.post("/api/epg/refresh")
@@ -7456,6 +7580,36 @@ PAGE = """<!DOCTYPE html>
               <div class="small mt-2" id="e-preview" style="max-height:14rem;overflow-y:auto"></div>
             </div>
           </div>
+          <hr class="border-secondary">
+          <div class="row g-3">
+            <div class="col-md-4">
+              <label class="small text-muted">On air now (callsign and first name)</label>
+              <div class="input-group input-group-sm">
+                <input type="text" list="oa-calls" class="form-control form-control-sm bg-dark text-light border-secondary"
+                       id="oa-call" maxlength="12" placeholder="G4ABC" style="text-transform:uppercase"
+                       oninput="onAirFill()" onkeydown="if(event.key==='Enter')setOnAir()">
+                <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                       id="oa-name" maxlength="24" placeholder="Dave" onkeydown="if(event.key==='Enter')setOnAir()">
+                <button class="btn btn-outline-success" type="button" onclick="setOnAir()">On air</button>
+                <button class="btn btn-outline-secondary" type="button" onclick="clearOnAir()">Clear</button>
+              </div>
+              <datalist id="oa-calls"></datalist>
+              <div class="small mt-2" style="color:#f87171" id="oa-error"></div>
+            </div>
+            <div class="col-md-4">
+              <label class="small text-muted">In the guide</label>
+              <div class="small text-light" id="oa-status">&mdash;</div>
+            </div>
+            <div class="col-md-4">
+              <div class="text-muted small">The station on the repeater now becomes Now in programme 1's
+                guide ("G4ABC Dave"), so receivers' now and next shows who it is, and the Lynx bar pops
+                up with it. Next and the rest of the guide stay as scheduled. Clear puts the
+                schedule (or the Media player's clip) back; it clears by itself after an hour unless
+                set again. A name typed once is remembered for that callsign. From a Companion
+                button: POST to /api/on-air with {"callsign": "G4ABC"}, or {"callsign": ""} to
+                clear. Needs the programme guide on.</div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -8352,6 +8506,50 @@ async function refreshEpg() {
 
 epgPoll();
 setInterval(epgPoll, 30000);
+
+let onAirNames = {};
+function onAirShow(j) {
+  onAirNames = j.names || {};
+  const dl = document.getElementById('oa-calls');
+  dl.innerHTML = Object.keys(onAirNames).sort().map(c =>
+    '<option value="' + esc(c) + '">' + esc(onAirNames[c]) + '</option>').join('');
+  const el = document.getElementById('oa-status');
+  if (!j.title) { el.innerHTML = '<span class="text-muted">Nobody set: the schedule as usual</span>'; return; }
+  const t = s => new Date(s * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+  el.innerHTML = '<span style="color:#4ade80">Now: ' + esc(j.title) + '</span> since ' + t(j.since) +
+    (j.until ? ', clears at ' + t(j.until) : '') +
+    (j.guide_on_air ? '' : '<br><span style="color:#e8a33d">The guide is not on air yet: it goes out at the next TX on</span>');
+}
+async function onAirPoll() {
+  try { onAirShow(await (await fetch('/api/on-air')).json()); } catch (e) {}
+}
+function onAirFill() {
+  const c = document.getElementById('oa-call').value.trim().toUpperCase();
+  if (onAirNames[c]) document.getElementById('oa-name').value = onAirNames[c];
+}
+async function postOnAir(body) {
+  const err = document.getElementById('oa-error');
+  err.textContent = '';
+  try {
+    const r = await fetch('/api/on-air', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                          body: JSON.stringify(body)});
+    const j = await r.json();
+    if (!r.ok) { err.textContent = j.detail || 'Not set'; return; }
+    onAirShow(j);
+  } catch (e) { err.textContent = 'Not set: ' + e; }
+}
+function setOnAir() {
+  const call = document.getElementById('oa-call').value.trim().toUpperCase();
+  if (!call) { document.getElementById('oa-error').textContent = 'Type a callsign first'; return; }
+  postOnAir({callsign: call, name: document.getElementById('oa-name').value.trim()});
+}
+function clearOnAir() {
+  document.getElementById('oa-call').value = '';
+  document.getElementById('oa-name').value = '';
+  postOnAir({callsign: ''});
+}
+onAirPoll();
+setInterval(onAirPoll, 15000);
 
 async function api(method, path, body) {
   const opts = {method, headers: {'Content-Type': 'application/json'}};
