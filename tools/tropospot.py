@@ -105,6 +105,12 @@ def main():
         qsos = json.load(open(a.logbook)).get("qsos", {})
     except (OSError, ValueError) as e:
         sys.exit(f"{stamp} no logbook yet ({e}): run ttx_logbook.py --qrz first")
+    # Spots are drawn from the account's own locator, so another
+    # repeater's logbook would put its contacts in the wrong place.
+    books = {str(r.get("station_callsign", "")).upper() for r in qsos.values()} - {""}
+    if books and a.call.upper() not in books:
+        sys.exit(f"{stamp} this logbook is {'/'.join(sorted(books))}'s, not {a.call.upper()}'s: "
+                 f"use --call {sorted(books)[0]} or that repeater's logbook")
     try:
         state = json.load(open(a.state))
     except (OSError, ValueError):
