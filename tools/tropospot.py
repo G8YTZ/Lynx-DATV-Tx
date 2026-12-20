@@ -15,11 +15,11 @@ exits, and the next run sends what was missed (if still recent).
 The account's password goes in config/tropospot_password (or
 TROPOSPOT_PASSWORD), never in the repo. The account must be approved.
 
-    */5 * * * *  cd ~/lynx-tx && python3 tools/ttx_logbook.py --qrz --station GB3JT \\
+    */5 * * * *  cd ~/lynx-tx && python3 tools/ttx_logbook.py --qrz --station GB3OO \\
                  --post http://127.0.0.1:8080 >> /tmp/ttx_logbook.log 2>&1; \\
-                 python3 tools/tropospot.py --call GB3JT >> /tmp/tropospot.log 2>&1
+                 python3 tools/tropospot.py --call GB3OO >> /tmp/tropospot.log 2>&1
 
-    python3 tools/tropospot.py --call GB3JT --dry-run   # show what would be sent
+    python3 tools/tropospot.py --call GB3OO --dry-run   # show what would be sent
 """
 import argparse
 import datetime
