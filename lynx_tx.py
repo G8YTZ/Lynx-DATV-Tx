@@ -254,7 +254,7 @@ DEFAULT_CONFIG = {
     # New QRZ logbook contacts to TropoSpot's map (tools/tropospot.py), as
     # the repeater's TropoSpot account; the password is kept apart, in
     # config/tropospot_password. Runs beside the Tx, never in its way.
-    "tropospot": {"on": False, "call": "", "kind": "Reception", "every_min": 5},
+    "tropospot": {"on": False, "call": "", "kind": "Reception", "every_min": 15},
     # Pages from the repeater's website (tools/ttx_website.py): map lines
     # "500 1805 Technical" (teletext page, WordPress page id, title).
     "ttx_website": {"on": False, "site": "", "map": "", "index": True, "every_min": 10},
@@ -4168,7 +4168,7 @@ def tropospot_watch():
     tools = APP_DIR / "tools"
     while True:
         s = tropospot_settings()
-        wait = max(2, int(s.get("every_min") or 5)) * 60
+        wait = max(2, int(s.get("every_min") or 15)) * 60
         if s.get("on") and s.get("call") and TROPOSPOT_PW_PATH.exists():
             try:
                 msg, ok = "", True
@@ -4206,7 +4206,7 @@ class TropoSpotRequest(BaseModel):
     on: bool
     call: str = ""
     kind: str = "Reception"
-    every_min: int = 5
+    every_min: int = 15
     password: str = ""          # empty: keep the password already set
     forget_password: bool = False
 
@@ -6552,7 +6552,7 @@ PAGE = """<!DOCTYPE html>
                 <label class="form-check-label" style="color:#e8eef9" for="ts-on">Send new contacts to TropoSpot</label>
               </div>
               <div class="row g-2 mb-2">
-                <div class="col-4">
+                <div class="col-3">
                   <label class="small text-muted">Account callsign</label>
                   <input type="text" id="ts-call" maxlength="12" placeholder="GB3OO" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase">
@@ -6563,7 +6563,12 @@ PAGE = """<!DOCTYPE html>
                     <option>Reception</option><option>QSO</option>
                   </select>
                 </div>
-                <div class="col-5">
+                <div class="col-2">
+                  <label class="small text-muted">Every (min)</label>
+                  <input type="number" min="2" max="60" id="ts-every" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
                   <label class="small text-muted">TropoSpot password</label>
                   <input type="password" id="ts-pw" autocomplete="new-password" style="color:#fff"
                          class="form-control form-control-sm bg-dark border-secondary">
@@ -6575,7 +6580,7 @@ PAGE = """<!DOCTYPE html>
               <div class="small mt-2" id="ts-status"></div>
             </div>
             <div class="col-md-7">
-              <div class="text-muted small">Every few minutes, each new contact in this repeater's QRZ logbook
+              <div class="text-muted small">Every 15 minutes (or as set), each new contact in this repeater's QRZ logbook
                 (the last 24 hours, once each) goes on <a href="https://tropospot.m0cke.co.uk" target="_blank"
                 rel="noopener">TropoSpot</a>, M0CKE's map of VHF, UHF, microwave and ATV activity, as a report
                 from the account above. The repeater's own entries and test calls are left out. It uses the QRZ
@@ -7253,12 +7258,13 @@ let tsSaved = 0, tsTyped = false;
 async function tropoSpotPoll() {
   let j;
   try { j = await (await fetch('/api/tropospot')).json(); } catch (e) { return; }
-  const ids = ['ts-on', 'ts-call', 'ts-kind', 'ts-pw'];
+  const ids = ['ts-on', 'ts-call', 'ts-kind', 'ts-every', 'ts-pw'];
   const busy = ids.some(id => document.activeElement === document.getElementById(id));
   if (!busy && Date.now() - tsSaved > 4000 && !tsTyped) {
     document.getElementById('ts-on').checked = !!j.on;
     document.getElementById('ts-call').value = j.call || '';
     document.getElementById('ts-kind').value = j.kind || 'Reception';
+    document.getElementById('ts-every').value = j.every_min || 15;
     document.getElementById('ts-pw').value = '';
     document.getElementById('ts-pw').placeholder = j.password_set ? 'Set (type to change)' : 'Not set';
   }
@@ -7277,6 +7283,7 @@ async function saveTropoSpot(extra) {
     on: document.getElementById('ts-on').checked,
     call: document.getElementById('ts-call').value.trim(),
     kind: document.getElementById('ts-kind').value,
+    every_min: parseInt(document.getElementById('ts-every').value) || 15,
     password: document.getElementById('ts-pw').value}, extra || {})));
   if (r && r.success) { tsTyped = false; document.getElementById('ts-pw').value = ''; }
   setTimeout(tropoSpotPoll, 1500);
@@ -7289,7 +7296,7 @@ async function forgetTropoSpot() {
   saveTropoSpot({forget_password: true});
 }
 
-['ts-on', 'ts-call', 'ts-kind', 'ts-pw'].forEach(id =>
+['ts-on', 'ts-call', 'ts-kind', 'ts-every', 'ts-pw'].forEach(id =>
   document.getElementById(id).addEventListener('input', () => { tsTyped = true; }));
 tropoSpotPoll();
 setInterval(tropoSpotPoll, 10000);
