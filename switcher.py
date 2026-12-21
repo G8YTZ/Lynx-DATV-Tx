@@ -50,6 +50,8 @@ Control (Lynx-Tx calls these; the page at / is for stand-alone use):
 import argparse
 import json
 import socket
+import re
+import shlex
 import shutil
 import hashlib
 import os
@@ -66,7 +68,8 @@ from urllib.parse import parse_qs, urlparse
 import gi
 gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
-from gi.repository import GLib, Gst, GstVideo  # noqa: E402
+gi.require_version("GstController", "1.0")
+from gi.repository import GLib, Gst, GstController, GstVideo  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--media-dir", default="/srv/lynxdeck/media")
@@ -103,6 +106,15 @@ ap.add_argument("--width", type=int, default=3840)
 ap.add_argument("--height", type=int, default=2160)
 ap.add_argument("--video-device", default="/dev/video0")
 ap.add_argument("--audio-device", default="hw:CARD=rockchiphdmiin,DEV=0")
+ap.add_argument("--rx2m-device", default="",
+                help="the 2m receivers: ALSA capture device mixed into the programme sound (empty: none)")
+ap.add_argument("--rx2m-channel", choices=("stereo", "left", "right", "both"), default="stereo",
+                help="stereo: left on left, right on right; left/right: that side on both; both: averaged")
+ap.add_argument("--rx2m-gain-db", type=float, default=0.0, help="digital trim on the 2m input, dB")
+ap.add_argument("--rx2m-gate-db", type=float, default=-50.0,
+                help="noise gate: each side mutes below this peak level, dBFS (-96: no gate)")
+ap.add_argument("--rx2m-amixer", default="[]",
+                help='JSON list of extra "amixer -c CARD" commands for the 2m input, run at each start')
 ap.add_argument("--port", type=int, default=8090)
 ap.add_argument("--syslog", default="", help="syslog server for this log (host or host:port)")
 ap.add_argument("--callsign", default="",
@@ -209,6 +221,13 @@ else:
     UP2 = "audioconvert ! "
     AOUT = None
 Q = "queue max-size-time=3000000000 max-size-bytes=0 max-size-buffers=0"
+# The 2m receivers (Justin, 20 Dec 2026): an analogue input mixed into the
+# programme's own sound, always heard (left receiver on the left, right on
+# the right). Its own capture pipeline (rx_desc) hands the sound over as the
+# inputs' sound is (on_audio) to a third pad of the programme mixer, fed with
+# silence whenever the input is not, so a capture that fails costs only the
+# 2m sound, never the programme.
+RX = bool(a.rx2m_device)
 MEDIA_DIR = Path(a.media_dir)
 loop = GLib.MainLoop()
 source_ch = {}                               # channels each source carries; 2 if unknown
@@ -814,6 +833,7 @@ prog = Gst.parse_launch(
     f"h265parse config-interval=-1 ! {Q} ! mux. "
     f"audiomixer name=amix latency=100000000 start-time-selection=first ! {ACAPS} ! {LOOK_Q}"
     + (AOUT.replace("{Q}", Q) if AOUT else f"audioconvert ! {AENC} ! {Q} ! mux. ") +
+    (ASRC.format(ch="rx", caps=ACAPS) + f" ! {ACAPS} ! amix.sink_2 " if RX else "") +
     f"mpegtsmux name=mux{' alignment=7' if a.udp else ''} ! {sink} "
     f"intervideosrc name=src_cam channel=cam timeout=10000000000 ! {VCAPS} ! vsel. "
     f"intervideosrc name=src_med channel=med timeout=10000000000 ! {VCAPS} ! vsel. "
@@ -905,8 +925,8 @@ def _sound_51_now():
             asel.set_property("active-pad", pad)
             log(f"sound out: AC-3 5.1 ({state['on']}, picture rate back first)")
     return False
-asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in ("cam", "med")}
-a_next = {"cam": None, "med": None}
+asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in ("cam", "med", "rx")}
+a_next = {"cam": None, "med": None, "rx": None}
 
 
 def on_audio(sink, data):
@@ -956,11 +976,11 @@ def on_audio(sink, data):
 def launch_input(desc):
     """Build an input pipeline (camera or media player): on the system clock,
     its sound handed over by on_audio."""
-    for ch in ("cam", "med"):
+    for ch in ("cam", "med", "rx"):
         desc = desc.replace(f"interaudiosink channel={ch}_a", ASINK.format(ch=ch))
     p = Gst.parse_launch(desc)
     p.use_clock(SYSCLOCK)
-    for ch in ("cam", "med"):
+    for ch in ("cam", "med", "rx"):
         sink = p.get_by_name(f"ab_{ch}")
         if sink is not None:
             sink.connect("new-sample", on_audio, (p, ch))
@@ -1297,7 +1317,7 @@ for pad in apads.values():
     pad.set_property("mute", True)            # nothing heard until the first take
 
 # ---- running the inputs ----------------------------------------------------
-pipes = {"cam": None, "med": None, "cam_snd": None, "bars": None}
+pipes = {"cam": None, "med": None, "cam_snd": None, "bars": None, "rx": None}
 
 
 def watch(p, name):
@@ -1732,6 +1752,307 @@ def supervise_sound():
 GLib.timeout_add(500, supervise_sound)
 
 
+# ---- the 2m receiver: a second sound track ---------------------------------
+# The board's analogue input (the jack's mic ring) used at line level: its
+# analogue gain at the minimum, where about +2 dBu is full scale. Then one
+# side or both, a 4 kHz low-pass (speech from a 2m receiver needs no more,
+# and the encoder spends nothing above it), a trim. The processing is one
+# list (RX_CHAIN) so a limiter and a noise gate can join it.
+rx_sv = {"live": False, "started": 0.0, "buf": 0.0, "tried": 0.0, "why": "starting"}
+
+
+def rx_card():
+    m = (re.search(r"CARD=([^,]+)", a.rx2m_device)
+         or re.match(r"(?:plug)?hw:([^,]+)", a.rx2m_device))
+    return m.group(1) if m else ""
+
+
+# Analogue gain controls to put at their minimum (mic amplifiers, PGAs,
+# boosts), never the ADC's digital volume, which would only mute it.
+RX_GAIN = re.compile(r"pga|mic|boost|channel capture volume", re.I)
+RX_NOT = re.compile(r"digital|playback|dac|headphone|output|hpout|bias|detect|adc capture volume", re.I)
+
+
+RX_AUTO = re.compile(r"\b(alc|agc)\b.*switch|noise gate switch", re.I)
+
+
+def rx_unity(info):
+    """For an amixer cget answer: (value, why) nearest 0 dB from the control's
+    dB scale (ES8316 ADC PGA: value 1 is 0 dB, 0 is -3.5 dB), else the minimum."""
+    lo = re.search(r"min=(-?\d+),max=(-?\d+)", info)
+    if not lo:
+        return None
+    vmin, vmax = int(lo.group(1)), int(lo.group(2))
+    db = {}
+    ranges = re.findall(r"rangemin=(-?\d+),,rangemax=(-?\d+)\s*\|\s*dBscale-min=(-?[\d.]+)dB,step=(-?[\d.]+)dB", info)
+    if not ranges:
+        one = re.search(r"dBscale-min=(-?[\d.]+)dB,step=(-?[\d.]+)dB", info)
+        if one:
+            ranges = [(vmin, vmax, one.group(1), one.group(2))]
+    for r0, r1, d0, st in ranges:
+        for v in range(int(r0), int(r1) + 1):
+            db[v] = float(d0) + (v - int(r0)) * float(st)
+    if not db:
+        return vmin, "minimum"
+    v = min(db, key=lambda k: (abs(db[k]), k))
+    return v, f"{db[v]:+.1f} dB"
+
+
+def rx_mixer_setup():
+    """The input at line level: each analogue gain at its minimum, then the
+    keeper's own amixer commands. Every control and its value afterwards
+    goes to /tmp/lynx-rx2m-mixer.txt, to see what a board offers."""
+    card = rx_card()
+    if not card or not shutil.which("amixer"):
+        return
+    def amixer(*args):
+        try:
+            return subprocess.run(["amixer", "-c", card, *args], capture_output=True,
+                                  text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    done = []
+    for line in amixer("controls").splitlines():
+        m = re.match(r"numid=(\d+),.*name='([^']*)'", line)
+        if not m or not RX_GAIN.search(m.group(2)) or RX_NOT.search(m.group(2)):
+            continue
+        info = amixer("cget", f"numid={m.group(1)}")
+        if "type=BOOLEAN" in info and "boost" in m.group(2).lower():
+            amixer("cset", f"numid={m.group(1)}", "off")
+            done.append(f"{m.group(2)} off")
+        elif "type=INTEGER" in info:
+            v = rx_unity(info)
+            if v is not None:
+                amixer("cset", f"numid={m.group(1)}", str(v[0]))
+                done.append(f"{m.group(2)} {v[0]} ({v[1]})")
+    # The codec's own automatic level control and noise gate off: they would
+    # pump the level and chop the receiver's noise (ES8316: ALC on, gate on).
+    for line in amixer("controls").splitlines():
+        m = re.match(r"numid=(\d+),.*name='([^']*)'", line)
+        if m and RX_AUTO.search(m.group(2)) and "type=BOOLEAN" in amixer("cget", f"numid={m.group(1)}"):
+            amixer("cset", f"numid={m.group(1)}", "off")
+            done.append(f"{m.group(2)} off")
+    try:
+        extra = [str(c) for c in json.loads(a.rx2m_amixer or "[]")]
+    except ValueError:
+        extra = []
+    for cmd in extra:
+        try:
+            amixer(*shlex.split(cmd))
+            done.append(cmd)
+        except ValueError:
+            pass
+    try:
+        Path("/tmp/lynx-rx2m-mixer.txt").write_text(amixer("contents"))
+    except OSError:
+        pass
+    if not rx_sv.get("mixer_said"):
+        log(f"2m receiver: card {card}: " + ("; ".join(done) if done else "no gain controls found"))
+        rx_sv["mixer_said"] = True
+
+
+def rx_chain():
+    """Each receiver's filters, on mono float samples, before the gate: as
+    Justin's ATEM has the 2m input (20 Dec 2026), high-pass 250 Hz and
+    low-pass 4 kHz, then the trim."""
+    chain = ["audiocheblimit mode=high-pass cutoff=250 poles=4",
+             "audiocheblimit mode=low-pass cutoff=4000 poles=4"]
+    if a.rx2m_gain_db:
+        chain.append(f"volume volume={10 ** (a.rx2m_gain_db / 20):.4f}")
+    return " ! ".join(chain)
+
+
+def rx_dynamics():
+    """After the gate, as on the ATEM: compressor at -30 dBFS 2:1, make-up
+    +10 dB, limiter at -12 dBFS, then the low-pass again for anything the
+    limiter adds above 4 kHz. GStreamer's audiodynamic acts at once (no
+    attack or release), unlike the ATEM's 1.4 ms and 93 ms."""
+    return ("audiodynamic characteristics=soft-knee mode=compressor threshold=0.0316 ratio=0.5 ! "
+            "volume volume=3.162 ! "
+            "audiodynamic characteristics=hard-knee mode=compressor threshold=0.2512 ratio=0.0 ! "
+            "audiocheblimit mode=low-pass cutoff=4000 poles=4")
+
+
+# Each side picked from the capture, and where it goes in the programme:
+# columns are the input's left and right, rows the programme's left and right.
+RX_PICK = ("<<(float)1.0,(float)0.0>>", "<<(float)0.0,(float)1.0>>")
+RX_ROUTE = {"stereo": ((1.0, 0.0), (0.0, 1.0)),
+            "left": ((1.0, 1.0), (0.0, 0.0)),
+            "right": ((0.0, 0.0), (1.0, 1.0)),
+            "both": ((0.5, 0.5), (0.5, 0.5))}       # [side][programme channel]
+
+
+def rx_desc():
+    """The input's two sides, each filtered, measured (level), gated (volume,
+    driven by rx_gate_level) and through the dynamics, then onto the
+    programme's left and right as set, summed."""
+    parts = []
+    for n in (0, 1):
+        to = RX_ROUTE[a.rx2m_channel][n]
+        if not any(to):
+            continue
+        out = f"<<(float){to[0]}>,<(float){to[1]}>>"
+        parts.append(
+            f"rxt. ! queue max-size-time=200000000 ! audioconvert mix-matrix=\"{RX_PICK[n]}\" ! "
+            f"audio/x-raw,format=F32LE,channels=1 ! {rx_chain()} ! "
+            f"level name=rxlv_{n} interval=10000000 post-messages=true ! volume name=rxg_{n} ! "
+            f"{rx_dynamics()} ! audioconvert mix-matrix=\"{out}\" ! "
+            f"audio/x-raw,format=F32LE,channels=2,channel-mask=(bitmask)0x3 ! rxm.sink_{n} ")
+    return (f"alsasrc device={a.rx2m_device} buffer-time=200000 latency-time=10000 ! "
+            f"audio/x-raw,rate=48000,channels=2 ! audioconvert ! "
+            f"audio/x-raw,format=F32LE,channels=2,channel-mask=(bitmask)0x3 ! tee name=rxt "
+            + "".join(parts)
+            + f"audiomixer name=rxm latency=20000000 ! audioconvert ! "
+            f"audio/x-raw,channels=2,channel-mask=(bitmask)0x3 ! {UP2}audioresample ! {ACAPS} ! {Q} ! "
+            f"interaudiosink channel=rx_a")
+
+
+# The noise gate (Justin, 20 Dec 2026: "2m receivers produce a lot of hiss,
+# even when muted"), set as his ATEM's: each side opens as soon as its peak
+# reaches the threshold (-50 dBFS) and closes once it falls 3 dB below,
+# fading in over 1.4 ms and out over 93 ms to 60 dB down (volume under a
+# GstController ramp, so neither clicks). Measured every 10 ms.
+RX_HOLD, RX_ATTACK, RX_RELEASE, RX_HYST, RX_RANGE_DB = 0.0, 0.0014, 0.093, 3.0, 60.0
+RX_GATED = a.rx2m_gate_db > -90
+RX_SHUT = 10 ** (-RX_RANGE_DB / 20) / 10        # volume 0..10 maps to 0..1
+
+
+def rx_gate_setup(p):
+    rx_sv["gates"] = [None, None]
+    for n in (0, 1):
+        vol = p.get_by_name(f"rxg_{n}")
+        if vol is None:
+            continue
+        g = {"vol": vol, "open": not RX_GATED, "below": None, "peak": -96.0, "cs": None}
+        if RX_GATED:
+            cs = GstController.InterpolationControlSource()
+            cs.set_property("mode", GstController.InterpolationMode.LINEAR)
+            vol.add_control_binding(GstController.DirectControlBinding.new(vol, "volume", cs))
+            cs.set(0, RX_SHUT)
+            g["cs"] = cs
+        rx_sv["gates"][n] = g
+    rx_sv["pipe"] = p
+
+
+def rx_gate_level(msg):
+    """A level message from one side: its peak, and the gate's decision."""
+    src = msg.src.get_name() if msg.src else ""
+    if not src.startswith("rxlv_") or not rx_sv.get("gates"):
+        return
+    m = re.search(r"peak=\([A-Za-z]+\)[<{]\s*([-\d.e+inf]+)", msg.get_structure().to_string())
+    g = rx_sv["gates"][int(src[-1])]
+    if not m or g is None:
+        return
+    try:
+        peak = max(float(m.group(1)), -96.0)
+    except ValueError:
+        peak = -96.0
+    g["peak"] = peak
+    if g["cs"] is None:
+        return
+    now = time.monotonic()
+    want = g["open"]
+    if peak >= a.rx2m_gate_db:
+        want, g["below"] = True, None
+    elif g["open"] and peak < a.rx2m_gate_db - RX_HYST:
+        g["below"] = g["below"] or now
+        if now - g["below"] >= RX_HOLD:
+            want = False
+    if want != g["open"]:
+        g["open"] = want
+        p = rx_sv.get("pipe")
+        clock = p.get_clock() if p else None
+        if clock is None:
+            return
+        t = clock.get_time() - p.get_base_time()
+        try:
+            cur = g["cs"].get_value(t)
+        except (RuntimeError, TypeError):
+            cur = None
+        g["cs"].unset_all()
+        g["cs"].set(t, cur if cur is not None else (RX_SHUT if want else 0.1))
+        g["cs"].set(t + int((RX_ATTACK if want else RX_RELEASE) * 1e9), 0.1 if want else RX_SHUT)
+
+
+def rx_state(live, why=""):
+    if live != rx_sv["live"] or why != rx_sv["why"]:
+        log("2m receiver: sound arriving" if live else f"2m receiver: silence ({why})")
+    rx_sv.update(live=live, why=why)
+    state["rx2m"] = {"live": live, "why": why}
+    rx_sv["gates"] = rx_sv.get("gates") if live else []
+
+
+def stop_rx():
+    if pipes["rx"]:
+        pipes["rx"].set_state(Gst.State.NULL)
+        pipes["rx"] = None
+
+
+def start_rx(live=True):
+    """The 2m track's sound: the input if live, else silence. The mixer in
+    the programme must always be fed, as the inputs' sound is: an input
+    that sends nothing holds the muxer up."""
+    stop_rx()
+    rx_sv.update(trying=live, tried=time.monotonic())
+    if live:
+        rx_mixer_setup()
+    desc = rx_desc() if live else (f"audiotestsrc is-live=true wave=silence ! {ACAPS} ! {Q} ! "
+                                   f"interaudiosink channel=rx_a")
+    try:
+        p = launch_input(desc)
+    except GLib.Error as e:
+        if not live:
+            raise
+        return rx_failed(f"cannot build: {e.message}")
+    watch(p, "rx")
+    pipes["rx"] = p
+    if live:
+        rx_gate_setup(p)
+    else:
+        rx_sv["gates"] = []
+    rx_sv.update(started=time.monotonic(), buf=0.0)
+    sink = p.get_by_name("ab_rx")
+    if live and sink is not None:
+        sink.get_static_pad("sink").add_probe(
+            Gst.PadProbeType.BUFFER,
+            lambda pad, info: (rx_sv.__setitem__("buf", time.monotonic()),
+                               Gst.PadProbeReturn.OK)[1])
+    if p.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE and live:
+        return rx_failed("would not start")
+    return False
+
+
+def rx_failed(why):
+    """No sound from the input: silence in its place, the input tried again
+    every 10 s by supervise_rx."""
+    rx_state(False, why)
+    start_rx(live=False)
+    return False
+
+
+def supervise_rx():
+    now = time.monotonic()
+    if rx_sv.get("trying"):
+        if rx_sv["buf"] > rx_sv["started"]:
+            if now - rx_sv["buf"] > 3:
+                rx_failed("nothing from the input for 3 s")
+            elif not rx_sv["live"]:
+                rx_state(True)
+            if rx_sv["live"] and rx_sv.get("gates"):
+                state["rx2m"]["sides"] = [{"peak": round(g["peak"], 1), "open": g["open"]}
+                                          if g else None for g in rx_sv["gates"]]
+        elif now - rx_sv["started"] > 5:
+            rx_failed("nothing from the input")
+    elif now - rx_sv["tried"] >= 10:
+        start_rx(live=True)
+    return True
+
+
+if RX:
+    state["rx2m"] = {"live": False, "why": "starting"}
+    GLib.timeout_add(1000, supervise_rx)
+
+
 # ---- smoothness: does every frame arrive on time? -------------------------
 # A jerk on a pan with nothing late in the stream means a frame was shown
 # twice (or skipped) before the encoder ever saw it: the Media player's
@@ -1856,9 +2177,13 @@ def on_msg(bus, msg, name, pipe):
             GLib.idle_add(cam_failed, "no usable HDMI signal")
         elif name == "cam_snd":
             GLib.idle_add(snd_failed, err.message)
+        elif name == "rx":
+            GLib.idle_add(rx_failed, err.message)
         elif name == "med":
             state["media_state"] = f"error: {err.message}"
             GLib.idle_add(load_black)
+    elif msg.type == Gst.MessageType.ELEMENT and name == "rx":
+        rx_gate_level(msg)
     elif msg.type == Gst.MessageType.EOS and name == "med":
         if pipes["med"]:
             pipes["med"].seek_simple(Gst.Format.TIME,
@@ -2067,6 +2392,9 @@ set_hdmi_edid()
 announce_tx()
 GLib.timeout_add(30000, announce_tx)
 start_camera(bars=False)
+if RX:
+    start_rx(live=False)                 # silence first; the input once the programme runs
+    GLib.timeout_add(2000, lambda: start_rx(live=True))
 if a.media:
     load(a.media)
 else:

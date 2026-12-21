@@ -250,6 +250,21 @@ DEFAULT_CONFIG = {
     # off the picture's channel while it is on. DVB only, and needs tsprio
     # (encoder.sound_priority, on by default). Off by default.
     "teletext": {"on": False, "pid": 0x103, "kbps": 50, "initial": "100", "name": "LynxFax"},
+    # The 2m receivers (Justin, 20 Dec 2026): an analogue input mixed into
+    # the programme's own sound, always heard, low-passed at 4 kHz. Two
+    # receivers as a stereo pair: the input's left on the programme's left,
+    # its right on the right (in 5.1, front left and right). device "auto":
+    # the board's own codec at line level (ES8316 on the ROCK 5T, ES8388 on
+    # the Orange Pi 5 Plus; mic gain at 0 dB, about +2 dBu full scale; the
+    # ROCK's jack has one mic input, so one receiver), else an ALSA name
+    # such as "plughw:CARD=Device,DEV=0" (a USB stereo line input for two).
+    # channel: "stereo", "left" or "right" (that side on both), "both" (the
+    # two averaged onto both). gain_db: trim after the ADC. gate_db: each
+    # side's noise gate, muted below this peak level in dBFS (-96: no gate;
+    # receivers hiss even when squelched; -50 as on Justin's ATEM). amixer: extra
+    # "amixer -c CARD" commands, run at each start. Needs the switcher.
+    "rx2m": {"on": False, "device": "auto", "channel": "stereo", "gain_db": 0.0,
+             "gate_db": -50.0, "amixer": []},
     # Page 200 from the repeater's QRZ logbook (tools/ttx_logbook.py --qrz);
     # the API key is kept apart, in config/qrz_logbook_key, never in here.
     "ttx_logbook": {"on": False, "station": "", "every_min": 5},
@@ -1461,6 +1476,80 @@ def teletext_args() -> str:
             f" --ttx-initial {shlex.quote(initial)}")
 
 
+RX2M_CODECS = ("es8316", "es8388", "es8328")
+
+
+def rx2m_settings() -> dict:
+    return {**DEFAULT_CONFIG["rx2m"], **(config.get("rx2m") or {})}
+
+
+def rx2m_card() -> str:
+    """The ALSA id of the board's own codec, from /proc/asound/cards (lines
+    such as " 1 [rockchipes8316c]: ..."), or "" if there is none."""
+    try:
+        text = Path("/proc/asound/cards").read_text()
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        m = re.match(r"\s*\d+\s+\[([^\]\s]+)\s*\]:\s*(.*)", line)
+        if m and any(c in (m.group(1) + " " + m.group(2)).lower() for c in RX2M_CODECS):
+            return m.group(1)
+    return ""
+
+
+def rx2m_cards() -> list:
+    """Every sound card there is, as "id: name", for the page."""
+    try:
+        text = Path("/proc/asound/cards").read_text()
+    except OSError:
+        return []
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"\s*\d+\s+\[([^\]\s]+)\s*\]:\s*(.*)", line)
+        if m:
+            out.append(f"{m.group(1)}: {m.group(2).strip()}")
+    return out
+
+
+def rx2m_device(r: Optional[dict] = None) -> str:
+    r = r or rx2m_settings()
+    dev = str(r.get("device") or "auto").strip()
+    if dev != "auto":
+        return dev
+    card = rx2m_card()
+    return f"plughw:CARD={card},DEV=0" if card else ""
+
+
+def rx2m_why_not(r: Optional[dict] = None) -> str:
+    """Why the 2m track cannot go out as set, or "" if it can."""
+    r = r or rx2m_settings()
+    if not config.get("use_switcher", True):
+        return "Needs the switcher (use_switcher)"
+    if not rx2m_device(r):
+        return "No analogue input found (no ES8316/ES8388 sound card)"
+    return ""
+
+
+def rx2m_on() -> Optional[dict]:
+    """The 2m track's settings, with "dev", when it goes out."""
+    r = rx2m_settings()
+    if not r.get("on") or rx2m_why_not(r):
+        return None
+    return {**r, "dev": rx2m_device(r)}
+
+
+def rx2m_switcher_args() -> str:
+    r = rx2m_on()
+    if not r:
+        return ""
+    cmds = [str(c) for c in (r.get("amixer") or []) if str(c).strip()]
+    return (f" --rx2m-device {shlex.quote(r['dev'])}"
+            f" --rx2m-channel {shlex.quote(r.get('channel') or 'stereo')}"
+            f" --rx2m-gain-db {float(r.get('gain_db') or 0):g}"
+            f" --rx2m-gate-db {float(r.get('gate_db', -50.0)):g}"
+            + (f" --rx2m-amixer {shlex.quote(json.dumps(cmds))}" if cmds else ""))
+
+
 def carousel_merge(rate: int = 0) -> str:
     """The tsp stage that puts programme 2 into the main stream's null
     packets (TSDuck merge), or "" when it is off. The live programme loses
@@ -2272,7 +2361,8 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--fallback {'bars' if config.get('fallback_picture') == 'bars' else 'slate'} "
                 f"--syslog {shlex.quote(str(config.get('syslog_server') or ''))} "
                 f"--video-device {shlex.quote(config['video_device'])} "
-                f"--audio-device {shlex.quote(config['audio_device'])}")
+                f"--audio-device {shlex.quote(config['audio_device'])}"
+                + rx2m_switcher_args())
         # The chat room is not part of what the mixer is built with: it
         # changes on the fly (POST /chat), never rebuilding the mixer.
         room = chat_room()
@@ -2387,6 +2477,7 @@ def build_pipeline(dry: bool = False) -> str:
         parts.append(
             f" | python3 {shlex.quote(str(prio))} --rate {rate} --slack {slack} "
             f"--video-pid {ident['video_pid']} --audio-pid {ident['audio_pid']}{pace}"
+            +
             f"{time_args}{teletext_args()}")
 
     # -- pace it ---------------------------------------------------
@@ -5355,6 +5446,49 @@ def api_ttx_roads_now():
     return {"success": True}
 
 
+class Rx2mRequest(BaseModel):
+    on: bool
+    device: str = "auto"
+    channel: str = "stereo"
+    gain_db: float = 0.0
+    gate_db: float = -50.0
+
+
+@app.get("/api/rx2m")
+def api_rx2m():
+    """The 2m receivers: settings, the input found, the sound cards there
+    are, and what the mixer says of the input (live, or silence and why)."""
+    r = rx2m_settings()
+    why = rx2m_why_not(r) if r["on"] else ""
+    live = None
+    if r["on"] and not why:
+        st = switcher_call("GET", "/status") or {}
+        live = st.get("rx2m")
+    return {**r, "card": rx2m_card(), "device_used": rx2m_device(r),
+            "cards": rx2m_cards(), "why_not": why,
+            "on_air": bool(rx2m_on()) and tx_running(), "input": live}
+
+
+@app.post("/api/rx2m")
+def api_rx2m_set(req: Rx2mRequest):
+    if req.channel not in ("stereo", "left", "right", "both"):
+        raise HTTPException(400, "channel is stereo, left, right or both")
+    device = req.device.strip() or "auto"
+    if device != "auto" and not re.match(r"^[A-Za-z0-9_:=,.-]+$", device):
+        raise HTTPException(400, "the device is an ALSA name such as plughw:CARD=Device,DEV=0")
+    old = rx2m_settings()
+    new = {**old, "on": req.on, "device": device, "channel": req.channel,
+           "gain_db": max(-30.0, min(float(req.gain_db), 30.0)),
+           "gate_db": max(-96.0, min(float(req.gate_db), 0.0))}
+    config["rx2m"] = new
+    save_config(config)
+    restarted = False
+    if old != new and tx_running() and (old["on"] or new["on"]):
+        start_tx()          # the mixer takes it as it starts
+        restarted = True
+    return {"success": True, "restarted": restarted, **api_rx2m()}
+
+
 @app.get("/api/teletext")
 def api_teletext():
     t = {**DEFAULT_CONFIG["teletext"], **(config.get("teletext") or {})}
@@ -6365,6 +6499,63 @@ PAGE = """<!DOCTYPE html>
               <div class="text-muted small mt-2">To report a message to BATC:
                 <a href="https://batc.org.uk/incident-report-form/" target="_blank" rel="noopener">incident
                 report form</a>, choose <i>BATC Streamer chat</i>.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
+        <div class="card-header">&#x1F4FB; 2m receivers (mixed into the programme sound)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-5">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="rx-on" onchange="saveRx()">
+                <label class="form-check-label" style="color:#e8eef9" for="rx-on">Mix the 2m receivers into the programme sound</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-8">
+                  <label class="small text-muted">Input</label>
+                  <input type="text" id="rx-device" maxlength="60" style="color:#fff" placeholder="auto"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Channel</label>
+                  <select id="rx-channel" class="form-select form-select-sm bg-dark text-light border-secondary">
+                    <option value="stereo">Stereo pair</option><option value="left">Left only</option><option value="right">Right only</option><option value="both">Both, mixed</option>
+                  </select>
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Gate (dBFS; -96 off)</label>
+                  <input type="number" min="-96" max="0" step="1" id="rx-gate"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Trim (dB)</label>
+                  <input type="number" min="-30" max="30" step="1" id="rx-gain"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <button class="btn btn-outline-light btn-sm" onclick="saveRx()">Save</button>
+              <span class="small ms-2" id="rx-status"></span>
+            </div>
+            <div class="col-md-7">
+              <div class="small mb-2" id="rx-input">&mdash;</div>
+              <div class="text-muted small">The 2m receivers mixed into the programme's own sound, always heard,
+                with nothing above 4 kHz. <i>Stereo pair</i>: the input's left on the programme's left and its
+                right on the right (front left and right in 5.1), so two receivers can be heard at once.
+                <i>Left only</i> or <i>Right only</i> puts that side on both; <i>Both, mixed</i> averages them.
+                Input <i>auto</i> is the board's 3.5 mm jack (the ring nearest the sleeve: one mic input, so one
+                receiver) at line level, about +2 dBu full scale; two receivers want a USB stereo line input,
+                named here as an ALSA device such as plughw:CARD=Device,DEV=0 (the cards found are listed above).
+                Feed from the rig's line or data output, not the speaker; line-up 0 dBu (PPM 4) at -18 dBFS wants
+                about 20 dB of pad. Each side is processed as Justin's ATEM has it: high-pass 250 Hz, low-pass 4 kHz, a noise gate
+                (60 dB down below the gate level, so a squelched receiver's hiss is not heard), a 2:1
+                compressor from -30 dBFS, +10 dB make-up and a limiter at -12 dBFS. Changing these settings restarts the transmission for a moment.</div>
             </div>
           </div>
         </div>
@@ -7410,6 +7601,51 @@ async function saveSrt(clearPw) {
 
 srtPoll();
 setInterval(srtPoll, 3000);
+
+let rxSaved = 0, rxTyped = false;
+async function rxPoll() {
+  let j;
+  try { j = await (await fetch('/api/rx2m')).json(); } catch (e) { return; }
+  const ids = ['rx-on', 'rx-device', 'rx-channel', 'rx-gain', 'rx-gate'];
+  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && !rxTyped && Date.now() - rxSaved > 4000) {
+    document.getElementById('rx-on').checked = !!j.on;
+    document.getElementById('rx-device').value = j.device || 'auto';
+    document.getElementById('rx-channel').value = j.channel || 'stereo';
+    document.getElementById('rx-gain').value = j.gain_db || 0;
+    document.getElementById('rx-gate').value = (j.gate_db === undefined) ? -50 : j.gate_db;
+  }
+  const st = document.getElementById('rx-status');
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.why_not) st.innerHTML = '<span style="color:#f87171">' + esc(j.why_not) + '</span>';
+  else if (j.on_air) st.innerHTML = '<span style="color:#4ade80">On air</span>';
+  else st.innerHTML = '<span style="color:#e8a33d">On; goes out with the transmitter</span>';
+  let info = 'Input: ' + esc(j.device_used || 'none found');
+  if (j.input) info += j.input.live
+    ? ' &middot; <span style="color:#4ade80">sound arriving</span>'
+    : ' &middot; <span style="color:#f87171">silence: ' + esc(j.input.why || 'no sound') + '</span>';
+  if (j.input && j.input.live && j.input.sides) info += '<br>' + j.input.sides.map((sd, n) => !sd ? '' :
+    (n ? 'Right ' : 'Left ') + sd.peak.toFixed(0) + ' dBFS ' +
+    (sd.open ? '<span style="color:#4ade80">open</span>' : '<span class="text-muted">gated</span>')).filter(x => x).join(' &middot; ');
+  if (j.cards && j.cards.length) info += '<br><span class="text-muted">Sound cards: ' + j.cards.map(esc).join('; ') + '</span>';
+  document.getElementById('rx-input').innerHTML = info;
+}
+
+async function saveRx() {
+  rxSaved = Date.now();
+  await api('POST', '/api/rx2m', {on: document.getElementById('rx-on').checked,
+                                  device: document.getElementById('rx-device').value.trim() || 'auto',
+                                  channel: document.getElementById('rx-channel').value,
+                                  gain_db: parseFloat(document.getElementById('rx-gain').value) || 0,
+                                  gate_db: (v => isNaN(v) ? -50 : v)(parseFloat(document.getElementById('rx-gate').value))});
+  rxTyped = false;
+  rxPoll();
+}
+
+['rx-device', 'rx-gain', 'rx-gate'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => { rxTyped = true; }));
+rxPoll();
+setInterval(rxPoll, 5000);
 
 let ttxSaved = 0, ttxTyped = false;
 async function ttxPoll() {
