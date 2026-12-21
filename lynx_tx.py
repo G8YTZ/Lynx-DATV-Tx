@@ -4303,18 +4303,28 @@ def receiver_tick():
 def media_guide_watch():
     """Every 2 s while programme 1's guide is on: is the Media player on air?
     And the station on air moved on with the clock, and read from the
-    receiver."""
+    receiver. Each in its own try (GB3JT, 21 Dec 2026: the station stopped
+    being extended at its first 5 minutes; a Media player check failing
+    every time would have skipped it)."""
     while True:
+        guide = bool((config.get("epg") or {}).get("guide"))
         try:
             if epg_guide_ready():
                 media_guide_tick(media_on_air())
-                station_tick()
-            if (config.get("epg") or {}).get("guide"):
-                receiver_tick()
             elif media_guide["name"]:
                 media_guide.update(on=None, gap=None, name="", key=None)
         except Exception as ex:
-            print(f"[epg] media: {ex}")
+            print(f"[epg] media: {ex}", flush=True)
+        try:
+            if guide:
+                station_tick()
+        except Exception as ex:
+            print(f"[epg] station: {ex}", flush=True)
+        try:
+            if guide:
+                receiver_tick()
+        except Exception as ex:
+            print(f"[epg] receiver: {ex}", flush=True)
         time.sleep(2)
 
 
