@@ -276,64 +276,74 @@ def station_title(callsign: str, name: str = "") -> str:
     return " ".join(w for w in (callsign.strip().upper(), name.strip()) if w)
 
 
-def with_station(events: list, station, now: datetime.datetime, gap=None):
-    """The station on air takes over Now (Justin, 20 Dec 2026: the current
-    "old man"'s callsign and first name in the now/next pop-up, as BBC Sport
-    shows who is playing). Applied after with_media, so a station wins over
-    a clip. Unlike a clip, only the slot running now changes: Next and the
-    listing ahead stay as scheduled, since the station is live and the
-    schedule still holds.
+STATION_RUN_MIN = 5            # an open station runs to this far ahead, extended each minute
 
-    The slot running now keeps its event id (eitinject replaces an event
-    only by its id; see with_media) and starts from the minute the station
-    came on, so a new station is a new Now (begin and title both change) and
-    the Lynx bar pops up; clearing it puts the slot back at the next write.
-    With nothing on now the station gets an event of its own in the gap, as
-    a clip does, ended at the next minute once cleared.
 
-    station: {"title", "text", "since"} or None. Returns (events, gap)."""
-    out = [dict(e) for e in events]
+def station_id(start: datetime.datetime, used) -> int:
+    """A new event id for a station segment: from its start to the second,
+    never one already in use (the schedule's are by the minute)."""
+    i = int(start.timestamp()) % 0xFFFF + 1
+    while i in used:
+        i = i % 0xFFFF + 1
+    return i
+
+
+def with_stations(events: list, segments: list, now: datetime.datetime) -> list:
+    """The stations on the repeater, as programmes of their own (Justin, 21
+    Dec 2026: as the BBC runs live sport into extra time; Accurate Recording
+    style). Each station is a segment, {"id", "resume_id", "start", "end"
+    (None while on air), "title", "text"}, with an event id of its own, so a
+    receiver sees each new callsign as a new programme, not the old slot
+    renamed (the first try reused the slot's id, and the Zgemma kept the
+    old title and time).
+
+    An open segment runs to STATION_RUN_MIN minutes ahead, moved on each
+    minute and marked running, as a programme in extra time is. What it
+    covers of the schedule is cut out: the part of a slot before it keeps the
+    slot's id, the part after it the segment's resume_id; a slot due to
+    start while it is still on starts after it instead (same id, same end),
+    so Next is what follows. A slot wholly covered goes with no length under
+    its own id. Ids never change from one write to the next, because
+    eitinject only ever replaces an event by its id and cannot take one
+    away."""
     minute = now.replace(second=0, microsecond=0)
-    nxt = min((e["start"] for e in out if e["start"] > now), default=None)
-    if gap:
-        gap = dict(gap)
-        end = gap["end"]
-        if not station:
-            end = min(end, minute + datetime.timedelta(minutes=1))
-        if nxt:
-            end = min(end, nxt)
-        gap["end"] = end
-    current = None
-    for e in out:
-        end = e["start"] + datetime.timedelta(minutes=e["minutes"])
-        if e["start"] <= now < end:
-            current = (e, end)
-            break
-    if station:
-        since = min(station["since"].replace(second=0, microsecond=0), minute)
-        if current:
-            e, end = current
-            start = max(e["start"], since)
-            e.update(id=e.get("id") or event_id(e["start"]), start=start,
-                     title=station["title"], text=station.get("text", ""),
-                     minutes=max(1, int((end - start).total_seconds() // 60)))
-            if gap and gap["end"] > e["start"]:
-                gap["end"] = e["start"]
-        else:
-            if not gap or gap["end"] <= now:
-                gap = {"id": event_id(since), "start": since}
-            elif gap.get("title") != station["title"]:
-                gap["start"] = since      # a new station: a new Now, same event
-            gap.update(title=station["title"], text=station.get("text", ""),
-                       end=nxt or minute.replace(minute=0) + datetime.timedelta(hours=6))
-    if gap and gap["end"] > now and gap["end"] > gap["start"]:
-        out.append({"id": gap["id"], "start": gap["start"], "title": gap["title"],
-                    "text": gap.get("text", ""),
-                    "minutes": int((gap["end"] - gap["start"]).total_seconds() // 60)})
-        out.sort(key=lambda e: e["start"])
-    else:
-        gap = None
-    return out, gap
+    run_to = minute + datetime.timedelta(minutes=STATION_RUN_MIN)
+    spans = [(sg["start"], sg["end"] if sg["end"] is not None else max(run_to, sg["start"]), sg)
+             for sg in segments]
+    out = []
+    for e in events:
+        eid = e.get("id") or event_id(e["start"])
+        start = e["start"]
+        end = start + datetime.timedelta(minutes=e["minutes"])
+        for a, b, sg in spans:
+            if sg["end"] is None and a <= start < b:
+                start = min(b, end)          # due while a station is on: after it
+        pieces = [(start, end, eid)]
+        for a, b, sg in spans:
+            nxt = []
+            for p, q, i in pieces:
+                if b <= p or a >= q:
+                    nxt.append((p, q, i))
+                    continue
+                if p < a:
+                    nxt.append((p, a, i))
+                if b < q:
+                    nxt.append((b, q, sg["resume_id"]))
+            pieces = nxt
+        if not any(i == eid for _p, _q, i in pieces):
+            out.append(dict(e, id=eid, start=start, minutes=0))   # wholly covered
+        for p, q, i in pieces:
+            out.append(dict(e, id=i, start=p, minutes=int((q - p).total_seconds() // 60)))
+    given = {e["id"] for e in out}
+    for a, b, sg in spans:
+        if sg["resume_id"] not in given:      # sent before, nothing after it now: emptied
+            out.append({"id": sg["resume_id"], "start": b, "title": sg["title"], "text": "",
+                        "minutes": 0})
+        out.append({"id": sg["id"], "start": a, "title": sg["title"], "text": sg.get("text", ""),
+                    "minutes": max(0, int((b - a).total_seconds() // 60)),
+                    "running": "running" if sg["end"] is None else "not-running"})
+    out.sort(key=lambda e: (e["start"], e["minutes"]))
+    return out
 
 
 def eit_xml(events: list, service_id: int, ts_id: int, onid: int) -> str:
@@ -347,7 +357,7 @@ def eit_xml(events: list, service_id: int, ts_id: int, onid: int) -> str:
         h, m = divmod(e["minutes"], 60)
         lines += [f'    <event event_id="{e.get("id") or event_id(e["start"])}" '
                   f'start_time="{e["start"]:%Y-%m-%d %H:%M:%S}" duration="{h:02d}:{m:02d}:00" '
-                  f'running_status="undefined" CA_mode="false">',
+                  f'running_status="{e.get("running", "undefined")}" CA_mode="false">',
                   '      <short_event_descriptor language_code="eng">',
                   f'        <event_name>{escape(e["title"])}</event_name>',
                   f'        <text>{escape(e.get("text", ""))}</text>',

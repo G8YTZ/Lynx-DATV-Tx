@@ -3984,8 +3984,9 @@ def _epg_write(progs: list):
     events = epgmod.schedule(progs, zone, now)
     events, media_guide["gap"] = epgmod.with_media(events, media_guide.get("on"), now,
                                                    media_guide.get("gap"))
-    events, station_guide["gap"] = epgmod.with_station(events, station_guide.get("on"), now,
-                                                       station_guide.get("gap"))
+    events = epgmod.with_stations(events, station_guide["segments"], now)
+    _last_event_ids.clear()
+    _last_event_ids.update(e.get("id") or epgmod.event_id(e["start"]) for e in events)
     ident = config["identity"]
     xml = epgmod.eit_xml(events, int(ident["service_id"]), int(ident["ts_id"]),
                          int(ident["original_network_id"]))
@@ -4100,7 +4101,10 @@ def media_guide_tick(name: str, now=None):
 # on air, is held 30 s after, and the next callsign to arrive replaces it,
 # typed or from the receiver. One typed in has gone when the Tx goes off
 # air (or Clear, at once); one from the receiver when the receiver loses it.
-station_guide: dict = {"on": None, "gap": None, "callsign": "", "name": "",
+# "segments": every station still in the guide, each a programme of its own
+# (epg.with_stations), the last one open while its station is on.
+_last_event_ids: set = set()
+station_guide: dict = {"on": None, "segments": [], "callsign": "", "name": "",
                        "until": 0.0, "key": None, "source": ""}
 # The receiver (Justin, 20 Dec 2026): it already knows who it is receiving,
 # with the first name from QRZ (its OSD's), so where the receiver's
@@ -4175,14 +4179,46 @@ def station_set(callsign: str, name: str = "", source: str = "manual"):
         title = epgmod.station_title(call, name)
         since = old["since"] if old and old["title"] == title else now
         rpt = (config.get("callsign") or "").split()
+        text = f"Live on {rpt[0]}" if rpt else "Live"
+        if not (old and old["title"] == title):
+            _segment_open(title, text, now)
         station_guide.update(callsign=call, name=name, source=source,
-                             on={"title": title, "since": since,
-                                 "text": f"Live on {rpt[0]}" if rpt else "Live"},
+                             on={"title": title, "since": since, "text": text},
                              until=0.0)
     else:
+        _segment_close(datetime.datetime.now(datetime.timezone.utc))
         station_guide.update(on=None, callsign="", name="", until=0.0, source="")
     station_guide["key"] = None
     _guide_rewrite()
+
+
+def _segment_close(now):
+    """The open segment ends: at the next minute, so it is never empty."""
+    import datetime
+    minute = now.replace(second=0, microsecond=0)
+    for sg in station_guide["segments"]:
+        if sg["end"] is None:
+            sg["end"] = max(sg["start"], minute + datetime.timedelta(minutes=1))
+    # Kept while still in the guide's p/f window; older ones are past.
+    station_guide["segments"] = [sg for sg in station_guide["segments"]
+                                 if sg["end"] is None or now - sg["end"] < datetime.timedelta(hours=2)]
+
+
+def _segment_open(title: str, text: str, now):
+    """A new station: the last one ends now, this one starts, with event ids
+    of its own (one for itself, one for the schedule's slot after it)."""
+    import epg as epgmod
+    minute = now.replace(second=0, microsecond=0)
+    for sg in station_guide["segments"]:
+        if sg["end"] is None:
+            sg["end"] = max(sg["start"], minute)
+    _segment_close(now)
+    used = set(_last_event_ids) | {i for sg in station_guide["segments"]
+                                   for i in (sg["id"], sg["resume_id"])}
+    sid = epgmod.station_id(now, used)
+    rid = epgmod.station_id(now, used | {sid})
+    station_guide["segments"].append({"id": sid, "resume_id": rid, "start": minute,
+                                      "end": None, "title": title, "text": text})
 
 
 def station_going(gone: bool):
@@ -4204,7 +4240,7 @@ def station_tick(now=None):
     if station_guide["on"] and station_guide["until"] and time.time() >= station_guide["until"]:
         station_set("")
         return
-    if not station_guide["on"] and not station_guide.get("gap"):
+    if not station_guide["on"]:
         return
     now = now or datetime.datetime.now(datetime.timezone.utc)
     key = now.strftime("%Y%m%d%H%M")
@@ -7758,9 +7794,10 @@ PAGE = """<!DOCTYPE html>
                 first name it has from QRZ, goes on the guide as it locks, and comes off 30 s after
                 it is lost; a new station from the receiver replaces one typed in. Empty: not
                 read.</div>
-              <div class="text-muted small mt-2">The station on the repeater now becomes Now in programme 1's
-                guide ("G8YTZ Justin"), so receivers' now and next shows who it is, and the Lynx bar pops
-                up with it. Next and the rest of the guide stay as scheduled. It shows while the
+              <div class="text-muted small mt-2">Each station on the repeater becomes a programme of its own in
+                programme 1's guide ("G8YTZ Justin", marked running), as live sport runs into extra
+                time: it is extended a few minutes at a time while the station is on, Next moves
+                later to follow it, and receivers see a new programme start with each callsign. It shows while the
                 station is on air and for 30 s after (a callsign typed in: until Clear, or 30 s after
                 the Tx goes off air); the next callsign to arrive replaces it at once. A name typed
                 once is remembered for that callsign. From a Companion button: POST to /api/on-air
