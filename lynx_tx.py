@@ -3984,7 +3984,7 @@ def _epg_write(progs: list):
     events = epgmod.schedule(progs, zone, now)
     events, media_guide["gap"] = epgmod.with_media(events, media_guide.get("on"), now,
                                                    media_guide.get("gap"))
-    events = epgmod.with_stations(events, station_guide["segments"], now)
+    events = epgmod.with_stations(events, station_guide["segments"], now, station_guide["gone"])
     _last_event_ids.clear()
     _last_event_ids.update(e.get("id") or epgmod.event_id(e["start"]) for e in events)
     ident = config["identity"]
@@ -4104,7 +4104,7 @@ def media_guide_tick(name: str, now=None):
 # "segments": every station still in the guide, each a programme of its own
 # (epg.with_stations), the last one open while its station is on.
 _last_event_ids: set = set()
-station_guide: dict = {"on": None, "segments": [], "callsign": "", "name": "",
+station_guide: dict = {"on": None, "segments": [], "gone": {}, "callsign": "", "name": "",
                        "until": 0.0, "key": None, "source": ""}
 # The receiver (Justin, 20 Dec 2026): it already knows who it is receiving,
 # with the first name from QRZ (its OSD's), so where the receiver's
@@ -4192,32 +4192,38 @@ def station_set(callsign: str, name: str = "", source: str = "manual"):
     _guide_rewrite()
 
 
-def _segment_close(now):
-    """The open segment ends: at the next minute, so it is never empty."""
+def _change_at(now):
+    """When a change goes into the guide: a few seconds ahead, to the second
+    (epg.with_stations: eitinject drops an update to an event already over)."""
     import datetime
-    minute = now.replace(second=0, microsecond=0)
+    import epg as epgmod
+    return (now + datetime.timedelta(seconds=epgmod.STATION_LEAD_S)).replace(microsecond=0)
+
+
+def _segment_close(now):
+    """The open segment ends, a few seconds ahead."""
+    import datetime
+    at = _change_at(now)
     for sg in station_guide["segments"]:
         if sg["end"] is None:
-            sg["end"] = max(sg["start"], minute + datetime.timedelta(minutes=1))
+            sg["end"] = max(sg["start"], at)
     # Kept while still in the guide's p/f window; older ones are past.
     station_guide["segments"] = [sg for sg in station_guide["segments"]
                                  if sg["end"] is None or now - sg["end"] < datetime.timedelta(hours=2)]
 
 
 def _segment_open(title: str, text: str, now):
-    """A new station: the last one ends now, this one starts, with event ids
-    of its own (one for itself, one for the schedule's slot after it)."""
+    """A new station: the last one ends and this one starts at the same
+    moment, a few seconds ahead, with event ids of its own (one for itself,
+    one for the schedule's slot after it)."""
     import epg as epgmod
-    minute = now.replace(second=0, microsecond=0)
-    for sg in station_guide["segments"]:
-        if sg["end"] is None:
-            sg["end"] = max(sg["start"], minute)
+    at = _change_at(now)
     _segment_close(now)
-    used = set(_last_event_ids) | {i for sg in station_guide["segments"]
-                                   for i in (sg["id"], sg["resume_id"])}
+    used = set(_last_event_ids) | set(station_guide["gone"]) | {
+        i for sg in station_guide["segments"] for i in (sg["id"], sg["resume_id"])}
     sid = epgmod.station_id(now, used)
     rid = epgmod.station_id(now, used | {sid})
-    station_guide["segments"].append({"id": sid, "resume_id": rid, "start": minute,
+    station_guide["segments"].append({"id": sid, "resume_id": rid, "start": at,
                                       "end": None, "title": title, "text": text})
 
 

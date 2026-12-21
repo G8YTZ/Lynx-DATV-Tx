@@ -288,7 +288,10 @@ def station_id(start: datetime.datetime, used) -> int:
     return i
 
 
-def with_stations(events: list, segments: list, now: datetime.datetime) -> list:
+STATION_LEAD_S = 5             # a change takes effect this far ahead (see with_stations)
+
+
+def with_stations(events: list, segments: list, now: datetime.datetime, gone: dict) -> list:
     """The stations on the repeater, as programmes of their own (Justin, 21
     Dec 2026: as the BBC runs live sport into extra time; Accurate Recording
     style). Each station is a segment, {"id", "resume_id", "start", "end"
@@ -302,15 +305,27 @@ def with_stations(events: list, segments: list, now: datetime.datetime) -> list:
     covers of the schedule is cut out: the part of a slot before it keeps the
     slot's id, the part after it the segment's resume_id; a slot due to
     start while it is still on starts after it instead (same id, same end),
-    so Next is what follows. A slot wholly covered goes with no length under
-    its own id. Ids never change from one write to the next, because
-    eitinject only ever replaces an event by its id and cannot take one
-    away."""
+    so Next is what follows.
+
+    eitinject only ever replaces an event by its id, and drops an event that
+    has already ended as it loads it ("obsolete"), keeping the version it
+    had. So every change is dated a little ahead (STATION_LEAD_S, set by the
+    caller in the segments' times): a station ended "now" was dropped, its
+    old version ran on for up to 5 minutes, and the Zgemma showed the old
+    callsign that long (GB3JT, 21 Dec 2026). An event no longer wanted is
+    sent once with no length at a time just ahead, kept in gone (id: time)
+    so it is never moved again, and eitinject lets it go when that passes.
+    gone is the caller's, updated here."""
     minute = now.replace(second=0, microsecond=0)
     run_to = minute + datetime.timedelta(minutes=STATION_RUN_MIN)
+    ahead = now + datetime.timedelta(seconds=STATION_LEAD_S)
     spans = [(sg["start"], sg["end"] if sg["end"] is not None else max(run_to, sg["start"]), sg)
              for sg in segments]
     out = []
+
+    def secs(a, b):
+        return max(0, int((b - a).total_seconds()))
+
     for e in events:
         eid = e.get("id") or event_id(e["start"])
         start = e["start"]
@@ -330,19 +345,30 @@ def with_stations(events: list, segments: list, now: datetime.datetime) -> list:
                 if b < q:
                     nxt.append((b, q, sg["resume_id"]))
             pieces = nxt
-        if not any(i == eid for _p, _q, i in pieces):
-            out.append(dict(e, id=eid, start=start, minutes=0))   # wholly covered
+        pieces = [(p, q, i) for p, q, i in pieces if q > p]
         for p, q, i in pieces:
-            out.append(dict(e, id=i, start=p, minutes=int((q - p).total_seconds() // 60)))
+            gone.pop(i, None)
+            out.append(dict(e, id=i, start=p, seconds=secs(p, q)))
+        if not any(i == eid for _p, _q, i in pieces):
+            out.append(dict(e, id=eid, start=gone.setdefault(eid, ahead), seconds=0))
     given = {e["id"] for e in out}
     for a, b, sg in spans:
-        if sg["resume_id"] not in given:      # sent before, nothing after it now: emptied
-            out.append({"id": sg["resume_id"], "start": b, "title": sg["title"], "text": "",
-                        "minutes": 0})
-        out.append({"id": sg["id"], "start": a, "title": sg["title"], "text": sg.get("text", ""),
-                    "minutes": max(0, int((b - a).total_seconds() // 60)),
-                    "running": "running" if sg["end"] is None else "not-running"})
-    out.sort(key=lambda e: (e["start"], e["minutes"]))
+        if b <= a:                            # replaced before it began: let go
+            out.append({"id": sg["id"], "start": gone.setdefault(sg["id"], ahead),
+                        "title": sg["title"], "text": "", "seconds": 0})
+        else:
+            gone.pop(sg["id"], None)
+            out.append({"id": sg["id"], "start": a, "title": sg["title"], "text": sg.get("text", ""),
+                        "seconds": secs(a, b),
+                        "running": "running" if sg["end"] is None else "not-running"})
+        if sg["resume_id"] not in given:      # nothing after it now: let go
+            out.append({"id": sg["resume_id"], "start": gone.setdefault(sg["resume_id"], ahead),
+                        "title": sg["title"], "text": "", "seconds": 0})
+    # Forget what has passed: eitinject has let it go.
+    for i, t in list(gone.items()):
+        if t < now - datetime.timedelta(hours=1):
+            del gone[i]
+    out.sort(key=lambda e: (e["start"], e.get("seconds", e.get("minutes", 0) * 60)))
     return out
 
 
@@ -354,9 +380,11 @@ def eit_xml(events: list, service_id: int, ts_id: int, onid: int) -> str:
              f'service_id="{service_id}" transport_stream_id="{ts_id}" '
              f'original_network_id="{onid}" last_table_id="0x50">']
     for e in events:
-        h, m = divmod(e["minutes"], 60)
+        sec = e["seconds"] if "seconds" in e else e["minutes"] * 60
+        h, rest = divmod(int(sec), 3600)
+        m, sc = divmod(rest, 60)
         lines += [f'    <event event_id="{e.get("id") or event_id(e["start"])}" '
-                  f'start_time="{e["start"]:%Y-%m-%d %H:%M:%S}" duration="{h:02d}:{m:02d}:00" '
+                  f'start_time="{e["start"]:%Y-%m-%d %H:%M:%S}" duration="{h:02d}:{m:02d}:{sc:02d}" '
                   f'running_status="{e.get("running", "undefined")}" CA_mode="false">',
                   '      <short_event_descriptor language_code="eng">',
                   f'        <event_name>{escape(e["title"])}</event_name>',
