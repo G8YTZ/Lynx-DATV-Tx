@@ -1863,19 +1863,18 @@ def rx_mixer_setup():
         rx_sv["mixer_said"] = True
 
 
-def rx_chain():
+def rx_chain(n):
     """Each receiver's filters, on mono float samples, before the gate: the
     band's high-pass and low-pass (speech: 250 Hz and 4 kHz, as Justin's
-    ATEM has the 2m input), then the trim."""
+    ATEM has the 2m input), then the trim. Named, so the band and the trim
+    change on air without rebuilding anything (rx_set_live)."""
     lo, hi = RX_BANDS.get(rxcfg.get("band"), RX_BANDS["speech"])
-    chain = [f"audiocheblimit mode=high-pass cutoff={lo} poles=4",
-             f"audiocheblimit mode=low-pass cutoff={hi} poles=4"]
-    if rxcfg["gain_db"]:
-        chain.append(f"volume volume={10 ** (rxcfg['gain_db'] / 20):.4f}")
-    return " ! ".join(chain)
+    return (f"audiocheblimit name=rxhp_{n} mode=high-pass cutoff={lo} poles=4 ! "
+            f"audiocheblimit name=rxlp_{n} mode=low-pass cutoff={hi} poles=4 ! "
+            f"volume name=rxtrim_{n} volume={10 ** (rxcfg['gain_db'] / 20):.4f}")
 
 
-def rx_dynamics():
+def rx_dynamics(n):
     """After the gate, as on the ATEM: compressor at -30 dBFS 2:1, make-up
     +10 dB, limiter at -12 dBFS, then the low-pass again for anything the
     limiter adds above 4 kHz. GStreamer's audiodynamic acts at once (no
@@ -1883,7 +1882,8 @@ def rx_dynamics():
     return ("audiodynamic characteristics=soft-knee mode=compressor threshold=0.0316 ratio=0.5 ! "
             "volume volume=3.162 ! "
             "audiodynamic characteristics=hard-knee mode=compressor threshold=0.2512 ratio=0.0 ! "
-            f"audiocheblimit mode=low-pass cutoff={RX_BANDS.get(rxcfg.get('band'), RX_BANDS['speech'])[1]} poles=4")
+            f"audiocheblimit name=rxlq_{n} mode=low-pass "
+            f"cutoff={RX_BANDS.get(rxcfg.get('band'), RX_BANDS['speech'])[1]} poles=4")
 
 
 # Where the input goes (Justin, 21 Dec 2026): "stereo", two receivers, the
@@ -1909,9 +1909,9 @@ def rx_desc():
         out = f"<<(float){to[0]}>,<(float){to[1]}>>"
         parts.append(
             f"rxt. ! queue max-size-time=200000000 ! audioconvert mix-matrix=\"{pick}\" ! "
-            f"audio/x-raw,format=F32LE,channels=1 ! {rx_chain()} ! "
+            f"audio/x-raw,format=F32LE,channels=1 ! {rx_chain(n)} ! "
             f"level name=rxlv_{n} interval=10000000 post-messages=true ! volume name=rxg_{n} ! "
-            f"{rx_dynamics()} ! audioconvert mix-matrix=\"{out}\" ! "
+            f"{rx_dynamics(n)} ! audioconvert mix-matrix=\"{out}\" ! "
             f"audio/x-raw,format=F32LE,channels=2,channel-mask=(bitmask)0x3 ! rxm.sink_{n} ")
     return (f"alsasrc device={rxcfg['device']} buffer-time=200000 latency-time=10000 ! "
             f"audio/x-raw,rate=48000,channels=2 ! audioconvert ! "
@@ -2071,16 +2071,46 @@ def supervise_rx():
     return True
 
 
+def rx_set_live():
+    """The band, the trim and the gate changed in the running input, nothing
+    rebuilt. False if the input is not running live."""
+    p = pipes.get("rx")
+    if not p or not rx_sv.get("live") or p.get_by_name("rxhp_0") is None:
+        return False
+    lo, hi = RX_BANDS.get(rxcfg.get("band"), RX_BANDS["speech"])
+    for n in (0, 1):
+        for name, prop, val in ((f"rxhp_{n}", "cutoff", float(lo)), (f"rxlp_{n}", "cutoff", float(hi)),
+                                (f"rxlq_{n}", "cutoff", float(hi)),
+                                (f"rxtrim_{n}", "volume", 10 ** (rxcfg["gain_db"] / 20))):
+            el = p.get_by_name(name)
+            if el is not None:
+                el.set_property(prop, val)
+    return True
+
+
 def rx_reconfigure(new):
-    """New settings from the page, on air: only the input's own pipeline is
-    rebuilt (silence while it starts); the programme carries on."""
+    """New settings from the page, on air. The band, the trim and the gate
+    change in the running input; only a new device, a new channel layout or
+    switching on and off rebuild the input's own pipeline. Rebuilding it
+    cost an off-air glitch about one time in five on GB3JT (Justin, 21 Dec
+    2026), so it is kept to the changes that need it. The programme itself
+    is never rebuilt."""
+    old = dict(rxcfg)
     rxcfg.update(new)
     rx_sv["mixer_said"] = False
+    keep = ("device", "channel", "amixer")
+    same_gate = (old["gate_db"] > -90) == (rxcfg["gate_db"] > -90)    # gate on or off: rebuilt
+    if rxcfg["device"] and same_gate and all(old.get(k) == rxcfg.get(k) for k in keep) and rx_set_live():
+        log(f"analogue input (live): {rxcfg['band']}, gate {rxcfg['gate_db']:g} dBFS, "
+            f"trim {rxcfg['gain_db']:g} dB")
+        return False
+    t0 = time.monotonic()
     if rxcfg["device"]:
         log(f"analogue input: {rxcfg['device']}, {rxcfg['channel']}, {rxcfg['band']}, gate {rxcfg['gate_db']:g} dBFS"
             f", trim {rxcfg['gain_db']:g} dB")
         rx_sv["live"] = False
         start_rx(live=True)
+        log(f"analogue input: rebuilt in {time.monotonic() - t0:.2f} s")
     else:
         log("2m receivers: off")
         start_rx(live=False)
