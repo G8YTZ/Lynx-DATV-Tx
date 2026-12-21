@@ -31,10 +31,10 @@ New card on the Tx page: **2m receivers (mixed into the programme sound)**. One 
 2. **Where to plug in:** with Input set to **auto**, the ROCK's own 3.5 mm jack (the ring nearest the sleeve). It has only one microphone input, so it takes one receiver. For two receivers use a USB stereo line input and type its name in the Input box, for example `plughw:CARD=Device,DEV=0`; the card lists the sound cards it can see.
 3. **Levels:** feed it the rig's own audio, squelched by the rig (CTCSS and RF squelch), so only real overs come through. The input clips at about +2 dBu, so line-up level (0 dBu, PPM 4) wants about 20 dB of pad to sit at -18 dBFS. **Trim (dB)** adjusts it after that.
 4. **Each receiver is processed like the 2m input on the ATEM:** high-pass at 250 Hz, low-pass at 4 kHz, a noise gate (60 dB down below the gate level, to keep out any hiss left between overs), a 2:1 compressor from -30 dBFS, +10 dB make-up and a limiter at -12 dBFS. **Gate (dBFS)** is -50 by default; -96 turns the gate off.
-5. **Channel:** **Stereo pair** (the usual), **Left only** or **Right only** (that receiver on both sides), or **Both, mixed**.
+5. **Channel:** **Stereo pair (two receivers)**, or for one receiver on the jack (a mono input) **Mono to the left**, **Mono to the right** or **Mono to both**.
 6. **What the card shows:** whether sound is arriving, each side's peak level, and whether its gate is **open** or **gated**. If the input fails, the programme carries on with silence in place of the receivers.
 
-Saving a change on this card restarts the transmission for a moment, so set it up before going on air.
+Changes on this card take effect on air at once, without stopping the transmission: only the receivers drop out for a second while their input restarts.
 
 ### The HDMI input
 

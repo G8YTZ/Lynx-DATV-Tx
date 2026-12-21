@@ -2361,16 +2361,17 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--fallback {'bars' if config.get('fallback_picture') == 'bars' else 'slate'} "
                 f"--syslog {shlex.quote(str(config.get('syslog_server') or ''))} "
                 f"--video-device {shlex.quote(config['video_device'])} "
-                f"--audio-device {shlex.quote(config['audio_device'])}"
-                + rx2m_switcher_args())
-        # The chat room is not part of what the mixer is built with: it
-        # changes on the fly (POST /chat), never rebuilding the mixer.
+                f"--audio-device {shlex.quote(config['audio_device'])}")
+        # The chat room and the 2m receivers are not part of what the mixer
+        # is built with: they change on the fly (POST /chat, POST /rx2m),
+        # never rebuilding the mixer.
         room = chat_room()
         mixer_plan.update(core=core, start=core
                           + (f" --media {shlex.quote(clip)}" if clip else "")
                           + f" --start {start}"
                           + f" --chat-hidden {shlex.quote(str(CHAT_HIDDEN))}"
-                          + (f" --chat-room {shlex.quote(room)}" if room else ""))
+                          + (f" --chat-room {shlex.quote(room)}" if room else "")
+                          + rx2m_switcher_args())
         parts = []
         # The reserve between mixer and chain: 2 s of stream at most (in
         # 188-byte packets), so a slow start can never build a backlog that
@@ -3868,11 +3869,13 @@ def api_tweaks_reset():
 SWITCHER_URL = "http://127.0.0.1:8090"
 
 
-def switcher_call(method: str, path: str) -> Optional[dict]:
+def switcher_call(method: str, path: str, body: Optional[dict] = None) -> Optional[dict]:
     """Talk to the running switcher; None if it is not running."""
     import urllib.request
     try:
-        req = urllib.request.Request(SWITCHER_URL + path, method=method)
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(SWITCHER_URL + path, method=method, data=data,
+                                     headers={"Content-Type": "application/json"} if data else {})
         with urllib.request.urlopen(req, timeout=0.5) as r:
             return json.loads(r.read() or b"{}")
     except Exception:
@@ -5486,11 +5489,17 @@ def api_rx2m_set(req: Rx2mRequest):
            "gate_db": max(-96.0, min(float(req.gate_db), 0.0))}
     config["rx2m"] = new
     save_config(config)
-    restarted = False
-    if old != new and tx_running() and (old["on"] or new["on"]):
-        start_tx()          # the mixer takes it as it starts
-        restarted = True
-    return {"success": True, "restarted": restarted, **api_rx2m()}
+    # Changed on air in the mixer itself: only the input's own pipeline is
+    # rebuilt, never the programme (Justin, 21 Dec 2026: the Tx used to take
+    # a nap at every change).
+    applied = False
+    if old != new and config.get("use_switcher", True) and mixer_running():
+        r = rx2m_on()
+        applied = switcher_call("POST", "/rx2m", {
+            "device": r["dev"] if r else "", "channel": new["channel"],
+            "gain_db": new["gain_db"], "gate_db": new["gate_db"],
+            "amixer": [str(c) for c in (new.get("amixer") or []) if str(c).strip()]}) is not None
+    return {"success": True, "applied": applied, **api_rx2m()}
 
 
 @app.get("/api/teletext")
@@ -6530,7 +6539,7 @@ PAGE = """<!DOCTYPE html>
                 <div class="col-4">
                   <label class="small text-muted">Channel</label>
                   <select id="rx-channel" class="form-select form-select-sm bg-dark text-light border-secondary">
-                    <option value="stereo">Stereo pair</option><option value="left">Left only</option><option value="right">Right only</option><option value="both">Both, mixed</option>
+                    <option value="stereo">Stereo pair (two receivers)</option><option value="left">Mono to the left</option><option value="right">Mono to the right</option><option value="both">Mono to both</option>
                   </select>
                 </div>
                 <div class="col-4">
@@ -6552,14 +6561,15 @@ PAGE = """<!DOCTYPE html>
               <div class="text-muted small">The 2m receivers mixed into the programme's own sound, always heard,
                 with nothing above 4 kHz. <i>Stereo pair</i>: the input's left on the programme's left and its
                 right on the right (front left and right in 5.1), so two receivers can be heard at once.
-                <i>Left only</i> or <i>Right only</i> puts that side on both; <i>Both, mixed</i> averages them.
+                One receiver on the jack (mono): <i>Mono to the left</i>, <i>to the right</i> or <i>to both</i>.
                 Input <i>auto</i> is the board's 3.5 mm jack (the ring nearest the sleeve: one mic input, so one
                 receiver) at line level, about +2 dBu full scale; two receivers want a USB stereo line input,
                 named here as an ALSA device such as plughw:CARD=Device,DEV=0 (the cards found are listed above).
                 Feed it the rig's own audio, squelched by the rig (CTCSS and RF squelch); line-up 0 dBu (PPM 4) at -18 dBFS wants
                 about 20 dB of pad. Each side is processed as Justin's ATEM has it: high-pass 250 Hz, low-pass 4 kHz, a noise gate
                 (60 dB down below the gate level, to keep out any hiss left between overs), a 2:1
-                compressor from -30 dBFS, +10 dB make-up and a limiter at -12 dBFS. Changing these settings restarts the transmission for a moment.</div>
+                compressor from -30 dBFS, +10 dB make-up and a limiter at -12 dBFS. Changes take effect on air at once,
+                without stopping the transmission (the receivers drop out for a second).</div>
             </div>
           </div>
         </div>
@@ -7632,8 +7642,9 @@ async function rxPoll() {
   if (j.input) info += j.input.live
     ? ' &middot; <span style="color:#4ade80">sound arriving</span>'
     : ' &middot; <span style="color:#f87171">silence: ' + esc(j.input.why || 'no sound') + '</span>';
+  const one = j.input && j.input.sides && j.input.sides.filter(x => x).length === 1;
   if (j.input && j.input.live && j.input.sides) info += '<br>' + j.input.sides.map((sd, n) => !sd ? '' :
-    (n ? 'Right ' : 'Left ') + sd.peak.toFixed(0) + ' dBFS ' +
+    (one ? 'Input ' : n ? 'Right ' : 'Left ') + sd.peak.toFixed(0) + ' dBFS ' +
     (sd.open ? '<span style="color:#4ade80">open</span>' : '<span class="text-muted">gated</span>')).filter(x => x).join(' &middot; ');
   if (j.cards && j.cards.length) info += '<br><span class="text-muted">Sound cards: ' + j.cards.map(esc).join('; ') + '</span>';
   document.getElementById('rx-input').innerHTML = info;

@@ -109,7 +109,7 @@ ap.add_argument("--audio-device", default="hw:CARD=rockchiphdmiin,DEV=0")
 ap.add_argument("--rx2m-device", default="",
                 help="the 2m receivers: ALSA capture device mixed into the programme sound (empty: none)")
 ap.add_argument("--rx2m-channel", choices=("stereo", "left", "right", "both"), default="stereo",
-                help="stereo: left on left, right on right; left/right: that side on both; both: averaged")
+                help="stereo: two receivers, left on left, right on right; left/right/both: one (mono) receiver there")
 ap.add_argument("--rx2m-gain-db", type=float, default=0.0, help="digital trim on the 2m input, dB")
 ap.add_argument("--rx2m-gate-db", type=float, default=-50.0,
                 help="noise gate: each side mutes below this peak level, dBFS (-96: no gate)")
@@ -227,7 +227,13 @@ Q = "queue max-size-time=3000000000 max-size-bytes=0 max-size-buffers=0"
 # inputs' sound is (on_audio) to a third pad of the programme mixer, fed with
 # silence whenever the input is not, so a capture that fails costs only the
 # 2m sound, never the programme.
-RX = bool(a.rx2m_device)
+# The mixer always has the pad, fed silence while the input is off, so the
+# input can be switched on, off or reset while on air (POST /rx2m) without
+# rebuilding the programme (Justin, 21 Dec 2026: "Tx takes a nap if any
+# setting is changed").
+RX = True
+rxcfg = {"device": a.rx2m_device, "channel": a.rx2m_channel, "gain_db": a.rx2m_gain_db,
+         "gate_db": a.rx2m_gate_db, "amixer": a.rx2m_amixer or "[]"}
 MEDIA_DIR = Path(a.media_dir)
 loop = GLib.MainLoop()
 source_ch = {}                               # channels each source carries; 2 if unknown
@@ -1762,8 +1768,8 @@ rx_sv = {"live": False, "started": 0.0, "buf": 0.0, "tried": 0.0, "why": "starti
 
 
 def rx_card():
-    m = (re.search(r"CARD=([^,]+)", a.rx2m_device)
-         or re.match(r"(?:plug)?hw:([^,]+)", a.rx2m_device))
+    m = (re.search(r"CARD=([^,]+)", rxcfg["device"])
+         or re.match(r"(?:plug)?hw:([^,]+)", rxcfg["device"]))
     return m.group(1) if m else ""
 
 
@@ -1833,7 +1839,7 @@ def rx_mixer_setup():
             amixer("cset", f"numid={m.group(1)}", "off")
             done.append(f"{m.group(2)} off")
     try:
-        extra = [str(c) for c in json.loads(a.rx2m_amixer or "[]")]
+        extra = [str(c) for c in json.loads(rxcfg["amixer"] or "[]")]
     except ValueError:
         extra = []
     for cmd in extra:
@@ -1857,8 +1863,8 @@ def rx_chain():
     low-pass 4 kHz, then the trim."""
     chain = ["audiocheblimit mode=high-pass cutoff=250 poles=4",
              "audiocheblimit mode=low-pass cutoff=4000 poles=4"]
-    if a.rx2m_gain_db:
-        chain.append(f"volume volume={10 ** (a.rx2m_gain_db / 20):.4f}")
+    if rxcfg["gain_db"]:
+        chain.append(f"volume volume={10 ** (rxcfg['gain_db'] / 20):.4f}")
     return " ! ".join(chain)
 
 
@@ -1873,13 +1879,16 @@ def rx_dynamics():
             "audiocheblimit mode=low-pass cutoff=4000 poles=4")
 
 
-# Each side picked from the capture, and where it goes in the programme:
-# columns are the input's left and right, rows the programme's left and right.
-RX_PICK = ("<<(float)1.0,(float)0.0>>", "<<(float)0.0,(float)1.0>>")
+# Where the input goes (Justin, 21 Dec 2026): "stereo", two receivers, the
+# input's left on the programme's left and its right on the right; else one
+# receiver (a mono mic input, the same on both sides of the capture, so the
+# two are averaged) on the programme's left, right or both.
+RX_STEREO_PICK = ("<<(float)1.0,(float)0.0>>", "<<(float)0.0,(float)1.0>>")
+RX_MONO_PICK = "<<(float)0.5,(float)0.5>>"
 RX_ROUTE = {"stereo": ((1.0, 0.0), (0.0, 1.0)),
-            "left": ((1.0, 1.0), (0.0, 0.0)),
-            "right": ((0.0, 0.0), (1.0, 1.0)),
-            "both": ((0.5, 0.5), (0.5, 0.5))}       # [side][programme channel]
+            "left": ((1.0, 0.0),),
+            "right": ((0.0, 1.0),),
+            "both": ((1.0, 1.0),)}       # per branch: (programme left, right)
 
 
 def rx_desc():
@@ -1887,18 +1896,17 @@ def rx_desc():
     driven by rx_gate_level) and through the dynamics, then onto the
     programme's left and right as set, summed."""
     parts = []
-    for n in (0, 1):
-        to = RX_ROUTE[a.rx2m_channel][n]
-        if not any(to):
-            continue
+    route = RX_ROUTE.get(rxcfg["channel"], RX_ROUTE["stereo"])
+    for n, to in enumerate(route):
+        pick = RX_STEREO_PICK[n] if len(route) == 2 else RX_MONO_PICK
         out = f"<<(float){to[0]}>,<(float){to[1]}>>"
         parts.append(
-            f"rxt. ! queue max-size-time=200000000 ! audioconvert mix-matrix=\"{RX_PICK[n]}\" ! "
+            f"rxt. ! queue max-size-time=200000000 ! audioconvert mix-matrix=\"{pick}\" ! "
             f"audio/x-raw,format=F32LE,channels=1 ! {rx_chain()} ! "
             f"level name=rxlv_{n} interval=10000000 post-messages=true ! volume name=rxg_{n} ! "
             f"{rx_dynamics()} ! audioconvert mix-matrix=\"{out}\" ! "
             f"audio/x-raw,format=F32LE,channels=2,channel-mask=(bitmask)0x3 ! rxm.sink_{n} ")
-    return (f"alsasrc device={a.rx2m_device} buffer-time=200000 latency-time=10000 ! "
+    return (f"alsasrc device={rxcfg['device']} buffer-time=200000 latency-time=10000 ! "
             f"audio/x-raw,rate=48000,channels=2 ! audioconvert ! "
             f"audio/x-raw,format=F32LE,channels=2,channel-mask=(bitmask)0x3 ! tee name=rxt "
             + "".join(parts)
@@ -1913,7 +1921,10 @@ def rx_desc():
 # fading in over 1.4 ms and out over 93 ms to 60 dB down (volume under a
 # GstController ramp, so neither clicks). Measured every 10 ms.
 RX_HOLD, RX_ATTACK, RX_RELEASE, RX_HYST, RX_RANGE_DB = 0.0, 0.0014, 0.093, 3.0, 60.0
-RX_GATED = a.rx2m_gate_db > -90
+
+
+def rx_gated():
+    return rxcfg["gate_db"] > -90
 RX_SHUT = 10 ** (-RX_RANGE_DB / 20) / 10        # volume 0..10 maps to 0..1
 
 
@@ -1923,8 +1934,8 @@ def rx_gate_setup(p):
         vol = p.get_by_name(f"rxg_{n}")
         if vol is None:
             continue
-        g = {"vol": vol, "open": not RX_GATED, "below": None, "peak": -96.0, "cs": None}
-        if RX_GATED:
+        g = {"vol": vol, "open": not rx_gated(), "below": None, "peak": -96.0, "cs": None}
+        if rx_gated():
             cs = GstController.InterpolationControlSource()
             cs.set_property("mode", GstController.InterpolationMode.LINEAR)
             vol.add_control_binding(GstController.DirectControlBinding.new(vol, "volume", cs))
@@ -1952,9 +1963,9 @@ def rx_gate_level(msg):
         return
     now = time.monotonic()
     want = g["open"]
-    if peak >= a.rx2m_gate_db:
+    if peak >= rxcfg["gate_db"]:
         want, g["below"] = True, None
-    elif g["open"] and peak < a.rx2m_gate_db - RX_HYST:
+    elif g["open"] and peak < rxcfg["gate_db"] - RX_HYST:
         g["below"] = g["below"] or now
         if now - g["below"] >= RX_HOLD:
             want = False
@@ -2043,14 +2054,31 @@ def supervise_rx():
                                           if g else None for g in rx_sv["gates"]]
         elif now - rx_sv["started"] > 5:
             rx_failed("nothing from the input")
-    elif now - rx_sv["tried"] >= 10:
+    elif rxcfg["device"] and now - rx_sv["tried"] >= 10:
         start_rx(live=True)
     return True
 
 
-if RX:
-    state["rx2m"] = {"live": False, "why": "starting"}
-    GLib.timeout_add(1000, supervise_rx)
+def rx_reconfigure(new):
+    """New settings from the page, on air: only the input's own pipeline is
+    rebuilt (silence while it starts); the programme carries on."""
+    rxcfg.update(new)
+    rx_sv["mixer_said"] = False
+    if rxcfg["device"]:
+        log(f"2m receivers: {rxcfg['device']}, {rxcfg['channel']}, gate {rxcfg['gate_db']:g} dBFS"
+            f", trim {rxcfg['gain_db']:g} dB")
+        rx_sv["live"] = False
+        start_rx(live=True)
+    else:
+        log("2m receivers: off")
+        start_rx(live=False)
+        rx_sv.update(trying=False, live=False)
+        state["rx2m"] = {"live": False, "why": "off"}
+    return False
+
+
+state["rx2m"] = {"live": False, "why": "starting" if rxcfg["device"] else "off"}
+GLib.timeout_add(1000, supervise_rx)
 
 
 # ---- smoothness: does every frame arrive on time? -------------------------
@@ -2317,6 +2345,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, '{"error":"name needed"}')
             GLib.idle_add(chat.hide, name, u.path == "/chat/hide")
             return self._send(200, json.dumps({"name": name, "hidden": u.path == "/chat/hide"}))
+        if u.path == "/rx2m":
+            # The 2m receivers' settings, changed on air (JSON body: device,
+            # "" for off; channel; gain_db; gate_db; amixer, a JSON list).
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                msg = json.loads(self.rfile.read(n) or b"{}") if n else {}
+                new = {"device": str(msg.get("device") or ""),
+                       "channel": str(msg.get("channel") or "stereo"),
+                       "gain_db": float(msg.get("gain_db") or 0.0),
+                       "gate_db": float(msg.get("gate_db", -50.0)),
+                       "amixer": json.dumps([str(c) for c in (msg.get("amixer") or [])])}
+            except (ValueError, OSError, TypeError):
+                return self._send(400, '{"error":"JSON body needed"}')
+            if new["channel"] not in RX_ROUTE or not re.match(r"^[A-Za-z0-9_:=,.-]*$", new["device"]):
+                return self._send(400, '{"error":"bad channel or device"}')
+            GLib.idle_add(rx_reconfigure, new)
+            return self._send(200, json.dumps({"rx2m": new}))
         if u.path == "/sound":
             # Lynx signalling: a source tells the Tx what its programme's
             # sound is (5.1 or stereo), for the input it feeds.
@@ -2392,8 +2437,8 @@ set_hdmi_edid()
 announce_tx()
 GLib.timeout_add(30000, announce_tx)
 start_camera(bars=False)
-if RX:
-    start_rx(live=False)                 # silence first; the input once the programme runs
+start_rx(live=False)                     # silence first; the input once the programme runs
+if rxcfg["device"]:
     GLib.timeout_add(2000, lambda: start_rx(live=True))
 if a.media:
     load(a.media)
