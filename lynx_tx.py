@@ -4095,7 +4095,11 @@ def media_guide_tick(name: str, now=None):
 # so the receiver's now/next pop-up names them, as BBC Sport names who is
 # playing. Set from the EPG and time card or POST /api/on-air (a Companion
 # button). "on": title, text, since; "gap": its own event when nothing was
-# scheduled; "until": when it clears by itself (0: when cleared).
+# scheduled; "until": when it comes off, once its station has gone (0: not
+# going). Justin (21 Dec 2026): a callsign shows only while its station is
+# on air, is held 30 s after, and the next callsign to arrive replaces it,
+# typed or from the receiver. One typed in has gone when the Tx goes off
+# air (or Clear, at once); one from the receiver when the receiver loses it.
 station_guide: dict = {"on": None, "gap": None, "callsign": "", "name": "",
                        "until": 0.0, "key": None, "source": ""}
 # The receiver (Justin, 20 Dec 2026): it already knows who it is receiving,
@@ -4105,11 +4109,11 @@ station_guide: dict = {"on": None, "gap": None, "callsign": "", "name": "",
 # locked) and "operator" (or "callsign_name"), as the Lynx DATV Receiver's
 # /api/snmp gives. A station lost for RECEIVER_HOLD_S comes off the guide,
 # so a fade does not flap the pop-up. Only what the receiver set is cleared
-# by it; a station typed in stays.
+# by it; a callsign typed in stays until the receiver's next new station.
 receiver_watch_state: dict = {"ok": None, "when": 0.0, "detail": "", "seen": 0.0,
-                              "callsign": "", "name": ""}
-RECEIVER_HOLD_S = 30
-STATION_MINUTES = 60          # cleared by itself after this, unless set again
+                              "callsign": "", "name": "", "acted": ""}
+
+STATION_HOLD_S = 30           # held this long after its station has gone
 
 
 def station_names() -> dict:
@@ -4121,19 +4125,35 @@ def station_names() -> dict:
 
 
 def _guide_rewrite():
-    """Rewrite programme 1's guide now, from the programmes kept."""
+    """Rewrite programme 1's guide now, from the programmes kept (written
+    even when empty, as epg_refresh does: a station coming off must leave
+    the guide)."""
     with _epg_lock:
         try:
             progs = json.loads(EPG_CACHE.read_text())
         except (OSError, ValueError):
             progs = []
-        if progs or media_guide["on"] or media_guide.get("gap") \
-                or station_guide["on"] or station_guide.get("gap"):
-            _epg_write(progs)
+        _epg_write(progs)
 
 
-def station_set(callsign: str, name: str = "", minutes: int = STATION_MINUTES,
-                source: str = "manual"):
+def parse_station(text: str, name: str = ""):
+    """(callsign, name) from what was typed: "G8YTZ", "G8YTZ Justin" or
+    "JUSTIN G8YTZ" in the callsign box alike (Justin, 21 Dec 2026, typed
+    the name first). The callsign is the word with a digit in it; the other
+    words are the name, unless the name box has one. ("", "") if no word
+    is a callsign."""
+    words = text.split()
+    call = next((w.upper() for w in words if re.match(r"^[A-Za-z0-9/]{3,12}$", w)
+                 and re.search(r"\d", w) and re.search(r"[A-Za-z]", w)), "")
+    if not call:
+        return "", ""
+    if not name.strip():
+        rest = [w for w in words if w.upper() != call]
+        name = " ".join(w.capitalize() if w.islower() or w.isupper() else w for w in rest)
+    return call, " ".join(name.split())[:24]
+
+
+def station_set(callsign: str, name: str = "", source: str = "manual"):
     """Put a station on air in the guide, or clear it (callsign "")."""
     import datetime
     import epg as epgmod
@@ -4158,17 +4178,29 @@ def station_set(callsign: str, name: str = "", minutes: int = STATION_MINUTES,
         station_guide.update(callsign=call, name=name, source=source,
                              on={"title": title, "since": since,
                                  "text": f"Live on {rpt[0]}" if rpt else "Live"},
-                             until=time.time() + minutes * 60 if minutes > 0 else 0.0)
+                             until=0.0)
     else:
         station_guide.update(on=None, callsign="", name="", until=0.0, source="")
     station_guide["key"] = None
     _guide_rewrite()
 
 
+def station_going(gone: bool):
+    """Its station has gone (held STATION_HOLD_S from now), or is back."""
+    if not station_guide["on"]:
+        return
+    if not gone:
+        station_guide["until"] = 0.0
+    elif not station_guide["until"]:
+        station_guide["until"] = time.time() + STATION_HOLD_S
+
+
 def station_tick(now=None):
-    """Once a minute while a station is on (or its gap event still ends):
-    clear it when its time is up, and move the guide on as slots end."""
+    """Every 2 s: one typed in goes with the Tx off air; a station gone is
+    taken off once held; and once a minute the guide moves on as slots end."""
     import datetime
+    if station_guide["on"] and station_guide["source"] == "manual":
+        station_going(not tx_running())
     if station_guide["on"] and station_guide["until"] and time.time() >= station_guide["until"]:
         station_set("")
         return
@@ -4213,14 +4245,23 @@ def receiver_tick():
         # the receiver), then its station comes off rather than stay for ever.
         if station_guide["source"] == "receiver" and time.time() - r["seen"] >= 300:
             station_set("")
+            r["acted"] = ""
         return
+    mine = station_guide["source"] == "receiver"
     if call:
         r["seen"] = time.time()
-        if (station_guide["source"] != "receiver" or call != station_guide["callsign"]
-                or (name and name != station_guide["name"])):
-            station_set(call, name, 0, source="receiver")
-    elif station_guide["source"] == "receiver" and time.time() - r["seen"] >= RECEIVER_HOLD_S:
-        station_set("")
+        if call != r.get("acted"):
+            # A station arriving: it replaces whatever is on, typed or not.
+            r["acted"] = call
+            station_set(call, name, source="receiver")
+        elif mine:
+            station_going(False)
+            if name and name != station_guide["name"]:
+                station_set(call, name, source="receiver")
+    else:
+        r["acted"] = ""                 # the same station again is an arrival
+        if mine:
+            station_going(True)
 
 
 def media_guide_watch():
@@ -4337,9 +4378,8 @@ def api_epg_set(req: EpgRequest):
 
 
 class OnAirRequest(BaseModel):
-    callsign: str = ""          # empty: clear, the schedule back
-    name: str = ""              # empty: the name remembered for the callsign
-    minutes: int = STATION_MINUTES   # cleared by itself after; 0: never
+    callsign: str = ""          # empty: clear, the schedule back; "G8YTZ Justin" too
+    name: str = ""              # empty: from the callsign box, else the name remembered
 
 
 def _on_air_state() -> dict:
@@ -4388,15 +4428,12 @@ def api_on_air_set(req: OnAirRequest):
     """Name the station on the repeater now in programme 1's Now (the
     receiver's now/next pop-up), or clear it. For a Companion button:
     POST http://<lynx-tx>:8080/api/on-air  {"callsign": "G4ABC"}."""
-    call = req.callsign.strip().upper()
-    if call and not re.match(r"^[A-Z0-9/]{3,12}$", call):
-        raise HTTPException(400, "the callsign is letters, digits and / only")
-    name = " ".join(req.name.split())
-    if len(name) > 24:
-        raise HTTPException(400, "the name is 24 characters at most")
+    call, name = parse_station(req.callsign, req.name)
+    if req.callsign.strip() and not call:
+        raise HTTPException(400, "no callsign there: a callsign has letters and a digit, e.g. G8YTZ")
     if not (config.get("epg") or {}).get("guide"):
         raise HTTPException(400, "switch the programme guide on first (EPG and time card)")
-    station_set(call, name, max(0, min(req.minutes, 24 * 60)))
+    station_set(call, name)
     return {"success": True, **_on_air_state()}
 
 
@@ -7685,15 +7722,23 @@ PAGE = """<!DOCTYPE html>
           <hr class="border-secondary">
           <div class="row g-3">
             <div class="col-md-4">
-              <label class="small text-muted">On air now (callsign and first name)</label>
-              <div class="input-group input-group-sm">
-                <input type="text" list="oa-calls" class="form-control form-control-sm bg-dark text-light border-secondary"
-                       id="oa-call" maxlength="12" placeholder="G4ABC" style="text-transform:uppercase"
-                       oninput="onAirFill()" onkeydown="if(event.key==='Enter')setOnAir()">
-                <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
-                       id="oa-name" maxlength="24" placeholder="Dave" onkeydown="if(event.key==='Enter')setOnAir()">
-                <button class="btn btn-outline-success" type="button" onclick="setOnAir()">On air</button>
-                <button class="btn btn-outline-secondary" type="button" onclick="clearOnAir()">Clear</button>
+              <div class="fw-semibold mb-1" style="color:#e8eef9">On air now</div>
+              <div class="row g-2">
+                <div class="col-6">
+                  <label class="small text-muted" for="oa-call">Callsign</label>
+                  <input type="text" list="oa-calls" class="form-control form-control-sm bg-dark text-light border-secondary"
+                         id="oa-call" maxlength="40" placeholder="e.g. G8YTZ" style="text-transform:uppercase"
+                         oninput="onAirFill()" onkeydown="if(event.key==='Enter')setOnAir()">
+                </div>
+                <div class="col-6">
+                  <label class="small text-muted" for="oa-name">First name (optional)</label>
+                  <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                         id="oa-name" maxlength="24" placeholder="e.g. Justin" onkeydown="if(event.key==='Enter')setOnAir()">
+                </div>
+              </div>
+              <div class="mt-2">
+                <button class="btn btn-sm btn-success" type="button" onclick="setOnAir()">Put on air</button>
+                <button class="btn btn-sm btn-outline-secondary" type="button" onclick="clearOnAir()">Clear</button>
               </div>
               <datalist id="oa-calls"></datalist>
               <div class="small mt-2" style="color:#f87171" id="oa-error"></div>
@@ -7711,15 +7756,16 @@ PAGE = """<!DOCTYPE html>
                 the like: the Lynx DATV Receiver's address (its /api/snmp is read every 2 s), or any
                 web address giving JSON with "callsign" and "operator". Its station, with the
                 first name it has from QRZ, goes on the guide as it locks, and comes off 30 s after
-                it is lost. While the receiver has a station it wins over one typed in. Empty: not
+                it is lost; a new station from the receiver replaces one typed in. Empty: not
                 read.</div>
               <div class="text-muted small mt-2">The station on the repeater now becomes Now in programme 1's
-                guide ("G4ABC Dave"), so receivers' now and next shows who it is, and the Lynx bar pops
-                up with it. Next and the rest of the guide stay as scheduled. Clear puts the
-                schedule (or the Media player's clip) back; it clears by itself after an hour unless
-                set again. A name typed once is remembered for that callsign. From a Companion
-                button: POST to /api/on-air with {"callsign": "G4ABC"}, or {"callsign": ""} to
-                clear. Needs the programme guide on.</div>
+                guide ("G8YTZ Justin"), so receivers' now and next shows who it is, and the Lynx bar pops
+                up with it. Next and the rest of the guide stay as scheduled. It shows while the
+                station is on air and for 30 s after (a callsign typed in: until Clear, or 30 s after
+                the Tx goes off air); the next callsign to arrive replaces it at once. A name typed
+                once is remembered for that callsign. From a Companion button: POST to /api/on-air
+                with {"callsign": "G8YTZ"}, or {"callsign": ""} to clear. Needs the programme
+                guide on.</div>
             </div>
           </div>
         </div>
@@ -8638,7 +8684,7 @@ function onAirShow(j) {
   const t = s => new Date(s * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
   el.innerHTML = '<span style="color:#4ade80">Now: ' + esc(j.title) + '</span> since ' + t(j.since) +
     (j.source === 'receiver' ? ', from the receiver' : '') +
-    (j.until ? ', clears at ' + t(j.until) : '') +
+    (j.until ? ', going at ' + t(j.until) + ' (its station has gone)' : '') +
     (j.guide_on_air ? '' : '<br><span style="color:#e8a33d">The guide is not on air yet: it goes out at the next TX on</span>');
 }
 async function onAirPoll() {
@@ -8647,6 +8693,7 @@ async function onAirPoll() {
 function onAirFill() {
   const c = document.getElementById('oa-call').value.trim().toUpperCase();
   if (onAirNames[c]) document.getElementById('oa-name').value = onAirNames[c];
+  document.getElementById('oa-error').textContent = '';
 }
 async function postOnAir(body) {
   const err = document.getElementById('oa-error');
@@ -8660,7 +8707,7 @@ async function postOnAir(body) {
   } catch (e) { err.textContent = 'Not set: ' + e; }
 }
 function setOnAir() {
-  const call = document.getElementById('oa-call').value.trim().toUpperCase();
+  const call = document.getElementById('oa-call').value.trim();
   if (!call) { document.getElementById('oa-error').textContent = 'Type a callsign first'; return; }
   postOnAir({callsign: call, name: document.getElementById('oa-name').value.trim()});
 }
