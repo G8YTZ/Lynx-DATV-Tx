@@ -54,7 +54,8 @@ The [Installation Guide](https://github.com/G8YTZ/Lynx-DATV-Tx/raw/main/docs/lyn
 - A PlutoSky R2 or LibreSDR on [Tezuka firmware](https://github.com/F5OEO/tezuka_fw/releases) v0.3.24 or later, on its own Cat 6 lead to the ROCK's second Ethernet port
 - Ideally a GNSS 10 MHz reference
 - For PA control and Automatic Drive Control: a Modbus TCP relay board with a forward power detector
-- A receiver: a [BATC PicoTuner](https://wiki.batc.org.uk/PicoTuner_Ethernet_Interface) for DVB-S2, an [HDHomeRun FLEX 4K](https://shop.silicondust.com/shop/product/hdfx-4k/) for ATSC 3.0
+- A receiver. For DVB-S2: the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receiver) with a [BATC PicoTuner](https://wiki.batc.org.uk/PicoTuner_Ethernet_Interface), or a Zgemma (or other Enigma2 box) with Lynx for Enigma2, which also shows LynxFax and the Lynx bar. For ATSC 3.0: an [HDHomeRun FLEX 4K](https://shop.silicondust.com/shop/product/hdfx-4k/)
+- To watch over the internet: Lynx for Apple TV, iPhone and iPad, or Lynx for Enigma2, by SRT from an edge server such as [Lynx-Edge](https://github.com/G8YTZ/Lynx-Edge)
 
 ## Credits
 

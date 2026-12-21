@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Installation Guide: From Blank SD Card to Working Transmitter
-version: Version 1.5  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.6  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Before You Start
 
@@ -14,7 +14,8 @@ version: Version 1.5  ·  G8YTZ / EI3IOB  ·  December 2026
 - **An SDR:** A PlutoSky R2 (preferred) or a LibreSDR, running Evariste F5OEO's [Tezuka firmware](https://github.com/F5OEO/tezuka_fw/releases) v0.3.24 or later, with a 5 V USB-C supply of its own (a Raspberry Pi 5 supply is ideal) and its own microSD card.
 - **Two Cat 6 leads:** One from the ROCK to your LAN, one from the ROCK to the SDR.
 - **A computer** on the same network, to write the card, log in and use the web page.
-- **A 30 to 40 dB attenuator** and a receiver for the first test on a cable: a [BATC PicoTuner](https://wiki.batc.org.uk/PicoTuner_Ethernet_Interface) for DVB-S2, a [SiliconDust HDHomeRun FLEX 4K](https://shop.silicondust.com/shop/product/hdfx-4k/) for ATSC 3.0.
+- **A 30 to 40 dB attenuator** and a receiver for the first test on a cable: the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receiver) with a [BATC PicoTuner](https://wiki.batc.org.uk/PicoTuner_Ethernet_Interface), or a Zgemma with Lynx for Enigma2, for DVB-S2, a [SiliconDust HDHomeRun FLEX 4K](https://shop.silicondust.com/shop/product/hdfx-4k/) for ATSC 3.0.
+- **Optional, to watch over the internet:** Lynx for Apple TV, iPhone and iPad, or Lynx for Enigma2 on a Zgemma, fed by SRT from an edge server such as [Lynx-Edge](https://github.com/G8YTZ/Lynx-Edge) (see the Streaming Guide).
 - **Optionally:** An HDMI camera or source (up to 3840 × 2160 at 25 fps), and a GNSS 10 MHz reference such as the Leo Bodnar LBE-1420, which puts the carrier on frequency and holds it there.
 
 The full list, with part numbers, is in Appendix C.
@@ -287,7 +288,7 @@ The card changes the address through a small root helper, `/usr/local/sbin/lynx-
 
 | Mode | Modulator | SDR | Receiver |
 |---|---|---|---|
-| DVB-S2 | ROCK: gr-dtv (default) | Any Pluto-class with Ethernet, Tezuka preferred | BATC PicoTuner, MiniTiouner, satellite receivers |
+| DVB-S2 | ROCK: gr-dtv (default) | Any Pluto-class with Ethernet, Tezuka preferred | Lynx DATV Receiver (BATC PicoTuner), a Zgemma with Lynx for Enigma2, MiniTiouner, satellite receivers |
 | DVB-S2 | LibreSDR on board: DL1JM's firmware | LibreSDR with DL1JM's firmware only | As above |
 | ATSC 3.0 | ROCK: gr-atsc3 | Any Pluto-class with Ethernet | HDHomeRun FLEX 4K (HDFX-4K) |
 | DVB-T2 (coming soon) | ROCK: gr-dtv | Any Pluto-class with Ethernet | DVB-T2 receivers, Lynx DVB-T2 Receiver |
@@ -410,6 +411,7 @@ A file the repository tracks was changed on the ROCK, so git will not switch bra
 | 1.3 | 30 November 2026 | `mem=4G` on boards over 4 GB (11.11); a card left in the slot starts before NVMe (11.12, A.5) |
 | 1.4 | 1 December 2026 | `mem=3584M` replaces `mem=4G`, which still left 258 MB above 4 GB (11.11) |
 | 1.5 | 11 December 2026 | Back on air by itself after a restart (7); the Update button, the main and beta branches and the 500 MB log cap (7); a log filling with decoder messages (11.13); local changes stopping an install (11.14) |
+| 1.6 | 21 December 2026 | The Lynx receivers named: the Lynx DATV Receiver, Lynx for Enigma2 (Zgemma) and, over the internet, Lynx for Apple TV (1.1, 8) |
 
 # Appendix A. Moving from a microSD Card to NVMe
 
