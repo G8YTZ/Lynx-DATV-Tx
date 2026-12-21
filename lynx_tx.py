@@ -4214,7 +4214,11 @@ class TropoSpotRequest(BaseModel):
 @app.get("/api/tropospot")
 def api_tropospot():
     s = tropospot_settings()
-    return {**s, "password_set": TROPOSPOT_PW_PATH.exists(),
+    try:
+        pw = TROPOSPOT_PW_PATH.read_text().strip()
+    except OSError:
+        pw = ""
+    return {**s, "password_set": bool(pw), "password": pw,
             "qrz_key_set": QRZ_KEY_PATH.exists(),
             "ago_s": int(time.time() - TROPOSPOT["when"]) if TROPOSPOT["when"] else None,
             "ok": TROPOSPOT["ok"], "message": TROPOSPOT["message"]}
@@ -6570,8 +6574,12 @@ PAGE = """<!DOCTYPE html>
                 </div>
                 <div class="col-4">
                   <label class="small text-muted">TropoSpot password</label>
-                  <input type="password" id="ts-pw" autocomplete="new-password" style="color:#fff"
-                         class="form-control form-control-sm bg-dark border-secondary">
+                  <div class="input-group input-group-sm">
+                    <input type="password" id="ts-pw" autocomplete="new-password" style="color:#fff"
+                           class="form-control form-control-sm bg-dark border-secondary">
+                    <button class="btn btn-outline-secondary" type="button" title="Show or hide the password"
+                            onclick="const k = document.getElementById('ts-pw'); k.type = k.type === 'password' ? 'text' : 'password'">&#x1F441;</button>
+                  </div>
                 </div>
               </div>
               <button class="btn btn-outline-light btn-sm" id="ts-save" onclick="saveTropoSpot()">Save</button>
@@ -6588,7 +6596,7 @@ PAGE = """<!DOCTYPE html>
                 page 200 is not changed. It runs beside the transmitter, never in its way: with no internet a
                 look just fails and the next one sends what was missed. The password is the account's
                 TropoSpot sign-in, kept on the ROCK in config/tropospot_password, readable by this user only,
-                never shown here, and sent nowhere but TropoSpot.</div>
+                hidden here unless you press the eye, and sent nowhere but TropoSpot (over HTTPS).</div>
             </div>
           </div>
         </div>
@@ -7265,8 +7273,8 @@ async function tropoSpotPoll() {
     document.getElementById('ts-call').value = j.call || '';
     document.getElementById('ts-kind').value = j.kind || 'Reception';
     document.getElementById('ts-every').value = j.every_min || 15;
-    document.getElementById('ts-pw').value = '';
-    document.getElementById('ts-pw').placeholder = j.password_set ? 'Set (type to change)' : 'Not set';
+    document.getElementById('ts-pw').value = j.password || '';
+    document.getElementById('ts-pw').placeholder = 'Not set';
   }
   const st = document.getElementById('ts-status');
   const ago = s => s < 120 ? s + ' s ago' : s < 7200 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
@@ -7285,7 +7293,7 @@ async function saveTropoSpot(extra) {
     kind: document.getElementById('ts-kind').value,
     every_min: parseInt(document.getElementById('ts-every').value) || 15,
     password: document.getElementById('ts-pw').value}, extra || {})));
-  if (r && r.success) { tsTyped = false; document.getElementById('ts-pw').value = ''; }
+  if (r && r.success) tsTyped = false;     // a refusal keeps what was typed
   setTimeout(tropoSpotPoll, 1500);
 }
 
