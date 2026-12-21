@@ -58,9 +58,9 @@
 
   <rect x="40" y="400" width="260" height="120" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2"/>
   <text x="170" y="428" font-size="16" font-weight="700" text-anchor="middle" fill="#1e3a8a">2m receivers A and B</text>
-  <text x="170" y="450" font-size="12" text-anchor="middle" fill="#1e40af">Talkback, from the rig's line or data</text>
-  <text x="170" y="467" font-size="12" text-anchor="middle" fill="#1e40af">output (not the speaker); 0 dBu = PPM 4,</text>
-  <text x="170" y="484" font-size="12" text-anchor="middle" fill="#1e40af">about 20 dB pad; clips near +2 dBu</text>
+  <text x="170" y="450" font-size="12" text-anchor="middle" fill="#1e40af">Talkback: the rig's own audio, squelched</text>
+  <text x="170" y="467" font-size="12" text-anchor="middle" fill="#1e40af">by the rig (CTCSS and RF squelch)</text>
+  <text x="170" y="484" font-size="12" text-anchor="middle" fill="#1e40af">0 dBu = PPM 4; clips near +2 dBu</text>
   <text x="170" y="506" font-size="12" text-anchor="middle" fill="#1e40af">One: 3.5 mm jack. Two: USB stereo line in</text>
 
   <!-- ===== ROCK ===== -->

@@ -6556,9 +6556,9 @@ PAGE = """<!DOCTYPE html>
                 Input <i>auto</i> is the board's 3.5 mm jack (the ring nearest the sleeve: one mic input, so one
                 receiver) at line level, about +2 dBu full scale; two receivers want a USB stereo line input,
                 named here as an ALSA device such as plughw:CARD=Device,DEV=0 (the cards found are listed above).
-                Feed from the rig's line or data output, not the speaker; line-up 0 dBu (PPM 4) at -18 dBFS wants
+                Feed it the rig's own audio, squelched by the rig (CTCSS and RF squelch); line-up 0 dBu (PPM 4) at -18 dBFS wants
                 about 20 dB of pad. Each side is processed as Justin's ATEM has it: high-pass 250 Hz, low-pass 4 kHz, a noise gate
-                (60 dB down below the gate level, so a squelched receiver's hiss is not heard), a 2:1
+                (60 dB down below the gate level, to keep out any hiss left between overs), a 2:1
                 compressor from -30 dBFS, +10 dB make-up and a limiter at -12 dBFS. Changing these settings restarts the transmission for a moment.</div>
             </div>
           </div>
