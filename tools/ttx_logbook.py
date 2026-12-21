@@ -318,7 +318,10 @@ def main():
         except Exception as e:                    # one ROCK off must not stop the rest
             print(f"{url}: {e}", file=sys.stderr)
             failed += 1
-    save(not failed)
+    # Only a page that went to a Lynx-Tx counts as sent: a run with no
+    # --post (TropoSpot's look at the logbook) must not stop the next run
+    # that does post from sending it (GB3OO, 21 Dec 2026).
+    save(bool(a.post) and not failed)
     sys.exit(1 if failed else 0)
 
 
