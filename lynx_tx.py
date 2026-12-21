@@ -263,7 +263,7 @@ DEFAULT_CONFIG = {
     # side's noise gate, muted below this peak level in dBFS (-96: no gate;
     # receivers hiss even when squelched; -50 as on Justin's ATEM). amixer: extra
     # "amixer -c CARD" commands, run at each start. Needs the switcher.
-    "rx2m": {"on": False, "device": "auto", "channel": "stereo", "gain_db": 0.0,
+    "rx2m": {"on": False, "device": "auto", "channel": "stereo", "band": "speech", "gain_db": 0.0,
              "gate_db": -50.0, "amixer": []},
     # Page 200 from the repeater's QRZ logbook (tools/ttx_logbook.py --qrz);
     # the API key is kept apart, in config/qrz_logbook_key, never in here.
@@ -1545,6 +1545,7 @@ def rx2m_switcher_args() -> str:
     cmds = [str(c) for c in (r.get("amixer") or []) if str(c).strip()]
     return (f" --rx2m-device {shlex.quote(r['dev'])}"
             f" --rx2m-channel {shlex.quote(r.get('channel') or 'stereo')}"
+            f" --rx2m-band {'wide' if r.get('band') == 'wide' else 'speech'}"
             f" --rx2m-gain-db {float(r.get('gain_db') or 0):g}"
             f" --rx2m-gate-db {float(r.get('gate_db', -50.0)):g}"
             + (f" --rx2m-amixer {shlex.quote(json.dumps(cmds))}" if cmds else ""))
@@ -5457,6 +5458,7 @@ class Rx2mRequest(BaseModel):
     on: bool
     device: str = "auto"
     channel: str = "stereo"
+    band: str = "speech"
     gain_db: float = 0.0
     gate_db: float = -50.0
 
@@ -5484,7 +5486,9 @@ def api_rx2m_set(req: Rx2mRequest):
     if device != "auto" and not re.match(r"^[A-Za-z0-9_:=,.-]+$", device):
         raise HTTPException(400, "the device is an ALSA name such as plughw:CARD=Device,DEV=0")
     old = rx2m_settings()
-    new = {**old, "on": req.on, "device": device, "channel": req.channel,
+    if req.band not in ("speech", "wide"):
+        raise HTTPException(400, "band is speech or wide")
+    new = {**old, "on": req.on, "device": device, "channel": req.channel, "band": req.band,
            "gain_db": max(-30.0, min(float(req.gain_db), 30.0)),
            "gate_db": max(-96.0, min(float(req.gate_db), 0.0))}
     config["rx2m"] = new
@@ -5496,7 +5500,7 @@ def api_rx2m_set(req: Rx2mRequest):
     if old != new and config.get("use_switcher", True) and mixer_running():
         r = rx2m_on()
         applied = switcher_call("POST", "/rx2m", {
-            "device": r["dev"] if r else "", "channel": new["channel"],
+            "device": r["dev"] if r else "", "channel": new["channel"], "band": new["band"],
             "gain_db": new["gain_db"], "gate_db": new["gate_db"],
             "amixer": [str(c) for c in (new.get("amixer") or []) if str(c).strip()]}) is not None
     return {"success": True, "applied": applied, **api_rx2m()}
@@ -6522,13 +6526,13 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
-        <div class="card-header">&#x1F4FB; 2m receivers (mixed into the programme sound)</div>
+        <div class="card-header">&#x1F399;&#xFE0F; Analogue input (mixed into the programme sound)</div>
         <div class="card-body">
           <div class="row g-3">
             <div class="col-md-5">
               <div class="form-check form-switch mb-2">
                 <input class="form-check-input" type="checkbox" id="rx-on" onchange="saveRx()">
-                <label class="form-check-label" style="color:#e8eef9" for="rx-on">Mix the 2m receivers into the programme sound</label>
+                <label class="form-check-label" style="color:#e8eef9" for="rx-on">Mix the analogue input into the programme sound</label>
               </div>
               <div class="row g-2 mb-2">
                 <div class="col-8">
@@ -6540,6 +6544,12 @@ PAGE = """<!DOCTYPE html>
                   <label class="small text-muted">Channel</label>
                   <select id="rx-channel" class="form-select form-select-sm bg-dark text-light border-secondary">
                     <option value="stereo">Stereo pair (two receivers)</option><option value="left">Mono to the left</option><option value="right">Mono to the right</option><option value="both">Mono to both</option>
+                  </select>
+                </div>
+                <div class="col-12">
+                  <label class="small text-muted">Bandwidth</label>
+                  <select id="rx-band" class="form-select form-select-sm bg-dark text-light border-secondary">
+                    <option value="speech">250 Hz to 4 kHz (2m receivers)</option><option value="wide">20 Hz to 15 kHz (announcements)</option>
                   </select>
                 </div>
                 <div class="col-4">
@@ -6558,15 +6568,15 @@ PAGE = """<!DOCTYPE html>
             </div>
             <div class="col-md-7">
               <div class="small mb-2" id="rx-input">&mdash;</div>
-              <div class="text-muted small">The 2m receivers mixed into the programme's own sound, always heard,
-                with nothing above 4 kHz. <i>Stereo pair</i>: the input's left on the programme's left and its
+              <div class="text-muted small">An analogue input mixed into the programme's own sound, always heard:
+                2m receivers (<i>250 Hz to 4 kHz</i>) or announcements (<i>20 Hz to 15 kHz</i>). <i>Stereo pair</i>: the input's left on the programme's left and its
                 right on the right (front left and right in 5.1), so two receivers can be heard at once.
                 One receiver on the jack (mono): <i>Mono to the left</i>, <i>to the right</i> or <i>to both</i>.
                 Input <i>auto</i> is the board's 3.5 mm jack (the ring nearest the sleeve: one mic input, so one
                 receiver) at line level, about +2 dBu full scale; two receivers want a USB stereo line input,
                 named here as an ALSA device such as plughw:CARD=Device,DEV=0 (the cards found are listed above).
                 Feed it the rig's own audio, squelched by the rig (CTCSS and RF squelch); line-up 0 dBu (PPM 4) at -18 dBFS wants
-                about 20 dB of pad. Each side is processed as Justin's ATEM has it: high-pass 250 Hz, low-pass 4 kHz, a noise gate
+                about 20 dB of pad. Each side is processed as Justin's ATEM has its 2m input: the band's filters, a noise gate
                 (60 dB down below the gate level, to keep out any hiss left between overs), a 2:1
                 compressor from -30 dBFS, +10 dB make-up and a limiter at -12 dBFS. Changes take effect on air at once,
                 without stopping the transmission (the receivers drop out for a second).</div>
@@ -7624,12 +7634,13 @@ let rxSaved = 0, rxTyped = false;
 async function rxPoll() {
   let j;
   try { j = await (await fetch('/api/rx2m')).json(); } catch (e) { return; }
-  const ids = ['rx-on', 'rx-device', 'rx-channel', 'rx-gain', 'rx-gate'];
+  const ids = ['rx-on', 'rx-device', 'rx-channel', 'rx-band', 'rx-gain', 'rx-gate'];
   const busy = ids.some(id => document.activeElement === document.getElementById(id));
   if (!busy && !rxTyped && Date.now() - rxSaved > 4000) {
     document.getElementById('rx-on').checked = !!j.on;
     document.getElementById('rx-device').value = j.device || 'auto';
     document.getElementById('rx-channel').value = j.channel || 'stereo';
+    document.getElementById('rx-band').value = j.band || 'speech';
     document.getElementById('rx-gain').value = j.gain_db || 0;
     document.getElementById('rx-gate').value = (j.gate_db === undefined) ? -50 : j.gate_db;
   }
@@ -7655,6 +7666,7 @@ async function saveRx() {
   await api('POST', '/api/rx2m', {on: document.getElementById('rx-on').checked,
                                   device: document.getElementById('rx-device').value.trim() || 'auto',
                                   channel: document.getElementById('rx-channel').value,
+                                  band: document.getElementById('rx-band').value,
                                   gain_db: parseFloat(document.getElementById('rx-gain').value) || 0,
                                   gate_db: (v => isNaN(v) ? -50 : v)(parseFloat(document.getElementById('rx-gate').value))});
   rxTyped = false;

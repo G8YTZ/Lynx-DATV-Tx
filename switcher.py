@@ -110,6 +110,9 @@ ap.add_argument("--rx2m-device", default="",
                 help="the 2m receivers: ALSA capture device mixed into the programme sound (empty: none)")
 ap.add_argument("--rx2m-channel", choices=("stereo", "left", "right", "both"), default="stereo",
                 help="stereo: two receivers, left on left, right on right; left/right/both: one (mono) receiver there")
+ap.add_argument("--rx2m-band", choices=("speech", "wide"), default="speech",
+                help="the analogue input's bandwidth: speech 250 Hz to 4 kHz (2m receivers), "
+                     "wide 20 Hz to 15 kHz (announcements)")
 ap.add_argument("--rx2m-gain-db", type=float, default=0.0, help="digital trim on the 2m input, dB")
 ap.add_argument("--rx2m-gate-db", type=float, default=-50.0,
                 help="noise gate: each side mutes below this peak level, dBFS (-96: no gate)")
@@ -233,7 +236,10 @@ Q = "queue max-size-time=3000000000 max-size-bytes=0 max-size-buffers=0"
 # setting is changed").
 RX = True
 rxcfg = {"device": a.rx2m_device, "channel": a.rx2m_channel, "gain_db": a.rx2m_gain_db,
-         "gate_db": a.rx2m_gate_db, "amixer": a.rx2m_amixer or "[]"}
+         "gate_db": a.rx2m_gate_db, "amixer": a.rx2m_amixer or "[]", "band": a.rx2m_band}
+# The input's bandwidth (Justin, 21 Dec 2026): speech, as his ATEM's 2m
+# input, or wide, for announcements.
+RX_BANDS = {"speech": (250, 4000), "wide": (20, 15000)}
 MEDIA_DIR = Path(a.media_dir)
 loop = GLib.MainLoop()
 source_ch = {}                               # channels each source carries; 2 if unknown
@@ -1858,11 +1864,12 @@ def rx_mixer_setup():
 
 
 def rx_chain():
-    """Each receiver's filters, on mono float samples, before the gate: as
-    Justin's ATEM has the 2m input (20 Dec 2026), high-pass 250 Hz and
-    low-pass 4 kHz, then the trim."""
-    chain = ["audiocheblimit mode=high-pass cutoff=250 poles=4",
-             "audiocheblimit mode=low-pass cutoff=4000 poles=4"]
+    """Each receiver's filters, on mono float samples, before the gate: the
+    band's high-pass and low-pass (speech: 250 Hz and 4 kHz, as Justin's
+    ATEM has the 2m input), then the trim."""
+    lo, hi = RX_BANDS.get(rxcfg.get("band"), RX_BANDS["speech"])
+    chain = [f"audiocheblimit mode=high-pass cutoff={lo} poles=4",
+             f"audiocheblimit mode=low-pass cutoff={hi} poles=4"]
     if rxcfg["gain_db"]:
         chain.append(f"volume volume={10 ** (rxcfg['gain_db'] / 20):.4f}")
     return " ! ".join(chain)
@@ -1876,7 +1883,7 @@ def rx_dynamics():
     return ("audiodynamic characteristics=soft-knee mode=compressor threshold=0.0316 ratio=0.5 ! "
             "volume volume=3.162 ! "
             "audiodynamic characteristics=hard-knee mode=compressor threshold=0.2512 ratio=0.0 ! "
-            "audiocheblimit mode=low-pass cutoff=4000 poles=4")
+            f"audiocheblimit mode=low-pass cutoff={RX_BANDS.get(rxcfg.get('band'), RX_BANDS['speech'])[1]} poles=4")
 
 
 # Where the input goes (Justin, 21 Dec 2026): "stereo", two receivers, the
@@ -2065,7 +2072,7 @@ def rx_reconfigure(new):
     rxcfg.update(new)
     rx_sv["mixer_said"] = False
     if rxcfg["device"]:
-        log(f"2m receivers: {rxcfg['device']}, {rxcfg['channel']}, gate {rxcfg['gate_db']:g} dBFS"
+        log(f"analogue input: {rxcfg['device']}, {rxcfg['channel']}, {rxcfg['band']}, gate {rxcfg['gate_db']:g} dBFS"
             f", trim {rxcfg['gain_db']:g} dB")
         rx_sv["live"] = False
         start_rx(live=True)
@@ -2355,10 +2362,11 @@ class Handler(BaseHTTPRequestHandler):
                        "channel": str(msg.get("channel") or "stereo"),
                        "gain_db": float(msg.get("gain_db") or 0.0),
                        "gate_db": float(msg.get("gate_db", -50.0)),
+                       "band": str(msg.get("band") or "speech"),
                        "amixer": json.dumps([str(c) for c in (msg.get("amixer") or [])])}
             except (ValueError, OSError, TypeError):
                 return self._send(400, '{"error":"JSON body needed"}')
-            if new["channel"] not in RX_ROUTE or not re.match(r"^[A-Za-z0-9_:=,.-]*$", new["device"]):
+            if new["channel"] not in RX_ROUTE or new["band"] not in RX_BANDS or not re.match(r"^[A-Za-z0-9_:=,.-]*$", new["device"]):
                 return self._send(400, '{"error":"bad channel or device"}')
             GLib.idle_add(rx_reconfigure, new)
             return self._send(200, json.dumps({"rx2m": new}))
