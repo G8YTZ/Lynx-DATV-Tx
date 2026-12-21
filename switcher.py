@@ -1983,13 +1983,18 @@ def rx_gate_level(msg):
         if clock is None:
             return
         t = clock.get_time() - p.get_base_time()
-        try:
-            cur = g["cs"].get_value(t)
-        except (RuntimeError, TypeError):
-            cur = None
+        # Where the last ramp had got to, worked out here: asking the control
+        # source (get_value) prints a PyGObject warning every time on the ROCK.
+        r = g.get("ramp")
+        if r and t < r[1]:
+            cur = r[2] + (r[3] - r[2]) * (t - r[0]) / max(1, r[1] - r[0])
+        else:
+            cur = r[3] if r else (RX_SHUT if want else 0.1)
+        end, to = t + int((RX_ATTACK if want else RX_RELEASE) * 1e9), (0.1 if want else RX_SHUT)
+        g["ramp"] = (t, end, cur, to)
         g["cs"].unset_all()
-        g["cs"].set(t, cur if cur is not None else (RX_SHUT if want else 0.1))
-        g["cs"].set(t + int((RX_ATTACK if want else RX_RELEASE) * 1e9), 0.1 if want else RX_SHUT)
+        g["cs"].set(t, cur)
+        g["cs"].set(end, to)
 
 
 def rx_state(live, why=""):
