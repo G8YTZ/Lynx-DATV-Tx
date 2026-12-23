@@ -4294,8 +4294,8 @@ def receiver_tick():
         r["seen"] = time.time()
         if call != r.get("acted"):
             # A station arriving: it replaces whatever is on, typed or not.
-            r["acted"] = call
             station_set(call, name, source="receiver")
+            r["acted"] = call           # only once it is written: else tried again
         elif mine:
             station_going(False)
             if name and name != station_guide["name"]:
@@ -4465,7 +4465,9 @@ def api_on_air_receiver(req: OnAirReceiverRequest):
         url = url.rstrip("/") + "/api/snmp"     # a Lynx DATV Receiver's
     config["on_air"] = {**on_air_settings(), "receiver": url}
     save_config(config)
-    receiver_watch_state.update(ok=None, when=0.0, detail="", callsign="", name="")
+    # "acted" too: a station already being received is an arrival at an
+    # address just entered, or it would not be shown until it next locked.
+    receiver_watch_state.update(ok=None, when=0.0, detail="", callsign="", name="", acted="")
     return {"success": True, **_on_air_state()}
 
 
