@@ -1,7 +1,7 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: LynxFax Guide: Teletext on Your Repeater
-version: Version 2.1  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 2.2  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Overview
 
@@ -89,25 +89,34 @@ The key is kept on the ROCK in `config/qrz_logbook_key`, readable by the Lynx-Tx
 
 ## 5.1 TropoSpot: New Contacts on the Map
 
-[TropoSpot](https://tropospot.m0cke.co.uk) is M0CKE's live map of VHF, UHF, microwave and ATV activity. Lynx-Tx can put each new contact from the repeater's QRZ logbook on that map for you, under the repeater's own TropoSpot account. It is not a teletext page; it sits here because it reads the same logbook as page 200.
+[TropoSpot](https://tropospot.m0cke.co.uk) is M0CKE's live map of VHF, UHF, microwave and ATV activity. Lynx-Tx can put each new contact from the repeater's QRZ logbook on that map for you, as the station heard by the repeater, such as **G4GHD heard by GB3OO, 437.000 MHz, DATV**. It is not a teletext page; it sits here because it reads the same logbook as page 200.
 
-You need a TropoSpot account in the repeater's callsign, such as **GB3OO**, registered on the TropoSpot site and approved there. Then open the **TropoSpot (new contacts on the map)** card, just below the logbook card:
+You need a repeater API key, which M0CKE gives to each repeater. Then open the **TropoSpot (new contacts on the map)** card, just below the logbook card:
 
 | Setting | What it does |
 |---|---|
 | Send new contacts to TropoSpot | Turns it on. |
-| Account callsign | The repeater's TropoSpot account, such as **GB3OO**. It must be the same station as the QRZ logbook. |
-| Report as | **Reception** (the default) or **QSO**: how each contact shows on the map. |
+| Repeater callsign | The repeater the key was given to, such as **GB3OO**. It must be the same station as the QRZ logbook. |
+| Input (MHz) | The repeater's input frequency, such as **437**, never its output. For more than one input, put commas between them: **437, 146.5**. The input in the contact's band is the one reported. |
 | Every (min) | How often Lynx-Tx looks for new contacts and sends them. **15** is the default; anything from 2 to 60. |
-| TropoSpot password | The account's TropoSpot sign-in. |
+| TropoSpot API key | The repeater's key from M0CKE. |
 
-Press **Save**. **Send now** looks straight away rather than waiting for the next turn, and **Forget password** removes the password from the ROCK. The line under the buttons shows the last look and what it sent.
+Press **Save**. The other buttons:
 
-- **Each contact goes once,** and only contacts from the last 24 hours, which is as long as TropoSpot shows them.
+- **Send now** looks straight away rather than waiting for the next turn.
+- **Preview** shows what the next look would send, and sends nothing. It works with the card switched off and without a key, so you can check a repeater before its key arrives. With nothing new, it shows the newest contact as an example.
+- **Send last again** sends the last contact once more, to check that TropoSpot recognises a duplicate.
+- **Forget key** removes the key from the ROCK.
+
+The line under the buttons shows the last look and what it sent.
+
+- **Each contact goes once,** with the time in the log, and only contacts from the last 24 hours, which is as long as TropoSpot takes them.
+- **A contact is held back** if the log has no locator for it, or has it on a band where no input is set. The line under the buttons says which and why. Put the QRZ log right within the 24 hours and it goes; Lynx-Tx notices a changed entry within about an hour.
 - **The repeater's own entries and test calls** (such as SERVICE01 or MYCALL) are left out.
 - **It uses the QRZ logbook key** from the logbook card above. If the logbook card is off, Lynx-Tx still reads the logbook for TropoSpot but leaves page 200 alone, so a page 200 that comes from somewhere else is not touched.
 - **It never gets in the transmitter's way.** It runs beside the Tx as a separate job with a time limit. With no internet, or TropoSpot down, that look just fails, and the next one sends what was missed.
-- **The password** is kept on the ROCK in `config/tropospot_password`, readable by the Lynx-Tx user only, never shown on the page, and sent nowhere but TropoSpot.
+- **The key** is kept on the ROCK in `config/tropospot_key`, readable by the Lynx-Tx user only. It is hidden on the page unless you press the eye, and sent nowhere but TropoSpot.
+- **No key yet?** Open **No API key: use the account's password** on the card and enter the password of the repeater's TropoSpot account. The map then shows only the band. Once a key is set, the password is not used, and you can press **Forget password**.
 
 > If you set TropoSpot up earlier with a cron line running `tools/tropospot.py`, turn the card on and then remove the cron line, so the contacts are not sent twice.
 
@@ -554,6 +563,8 @@ The Lynx-Tx log shows each card's looks, with any problems: `journalctl -u lynx-
 | Page 200 does not change | Check the QRZ key and callsign on the logbook card; it changes only when a new contact is logged. |
 | TropoSpot: "this logbook is GB3JT's, not GB3OO's" | The QRZ key belongs to another repeater's logbook. The account callsign and the QRZ logbook must be the same station. |
 | TropoSpot: "TropoSpot not reached" | No internet at the site, or TropoSpot is down. Nothing to do: the next look sends what was missed. |
+| TropoSpot: "refused the API key" | Check the key, and that the callsign is the repeater it was given to. |
+| TropoSpot: a contact "held back" | The QRZ log has no locator for it, or has it on a band where the card has no input. Correct the log, or the card's **Input (MHz)**. |
 | TropoSpot: the password is refused | Check the password, and that the account has been approved on TropoSpot. |
 | TropoSpot card missing from the page | Restart Lynx-Tx once after updating. |
 | A website page needs a log-in | It is never sent. Make it public, or leave it out. |
@@ -605,3 +616,4 @@ The Lynx-Tx log shows each card's looks, with any problems: `journalctl -u lynx-
 | 1.2 | 15 December 2026 | The LynxFax cards on a page of their own, reached from the buttons at the top; power cuts on page 820 from six network operators |
 | 2.0 | 16 December 2026 | One guide for all of LynxFax: the Weather Guide (now Section 9) and the Power Cuts Guide (Section 10) brought in. Road closures from National Highways on page 830, with the closures set on the signs every quarter of an hour (Section 11). Every LynxFax download paced (Section 12) |
 | 2.1 | 21 December 2026 | TropoSpot: the repeater's new QRZ logbook contacts on M0CKE's live map, with how often to send (Section 5.1) |
+| 2.2 | 23 December 2026 | TropoSpot's repeater API: a key instead of the password, the repeater's input frequency, Preview and Send last again (Section 5.1) |
