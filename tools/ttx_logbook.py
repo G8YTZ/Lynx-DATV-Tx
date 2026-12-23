@@ -181,8 +181,8 @@ def qrz_fetch(a):
     except (OSError, ValueError):
         state = {}
     qsos = state.get("qsos", {})
-    if state.get("v") != 3:                      # kept fields changed (book's callsign)
-        state["full"], state["v"] = 0, 3
+    if state.get("v") != 4:                      # kept fields changed (frequencies)
+        state["full"], state["v"] = 0, 4
     if time.time() - state.get("full", 0) > FULL_EVERY_S:
         qsos, state["full"] = {}, time.time()
     # The key decides the logbook, not the callsign on the card: a key
@@ -216,7 +216,7 @@ def _fetch_after(key, qsos):
             if lid and lid.isdigit():
                 qsos[lid] = {k: r.get(k, "") for k in
                              ("call", "qso_date", "time_on", "name", "gridsquare", "country",
-                              "band", "mode", "station_callsign")}
+                              "band", "mode", "station_callsign", "freq", "freq_rx")}
         ids = [int(r["app_qrzlog_logid"]) for r in got
                if r.get("app_qrzlog_logid", "").isdigit()]
         if len(got) < QRZ_PAGE or not ids or max(ids) <= after:

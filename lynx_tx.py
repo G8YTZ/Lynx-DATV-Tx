@@ -252,9 +252,12 @@ DEFAULT_CONFIG = {
     # the API key is kept apart, in config/qrz_logbook_key, never in here.
     "ttx_logbook": {"on": False, "station": "", "every_min": 5},
     # New QRZ logbook contacts to TropoSpot's map (tools/tropospot.py), as
-    # the repeater's TropoSpot account; the password is kept apart, in
-    # config/tropospot_password. Runs beside the Tx, never in its way.
-    "tropospot": {"on": False, "call": "", "kind": "Reception", "every_min": 15},
+    # heard by the repeater on its input (input_mhz: "437", or "437, 146.5");
+    # the repeater API key is kept apart, in config/tropospot_key (or an
+    # account password, the older way, in config/tropospot_password). Runs
+    # beside the Tx, never in its way.
+    "tropospot": {"on": False, "call": "", "kind": "Reception", "every_min": 15,
+                  "input_mhz": ""},
     # Pages from the repeater's website (tools/ttx_website.py): map lines
     # "500 1805 Technical" (teletext page, WordPress page id, title).
     "ttx_website": {"on": False, "site": "", "map": "", "index": True, "every_min": 10},
@@ -295,6 +298,7 @@ EPG_XML = APP_DIR / "config" / "epg_events.xml"
 TTX_DIR = APP_DIR / "config" / "teletext"      # the pages on air
 QRZ_KEY_PATH = APP_DIR / "config" / "qrz_logbook_key"
 TROPOSPOT_PW_PATH = APP_DIR / "config" / "tropospot_password"
+TROPOSPOT_KEY_PATH = APP_DIR / "config" / "tropospot_key"
 METOFFICE_KEY_PATH = APP_DIR / "config" / "metoffice_key"
 UKPN_KEY_PATH = APP_DIR / "config" / "ukpn_key"
 NH_KEY_PATH = APP_DIR / "config" / "nh_key"         # National Highways (road closures)
@@ -4158,6 +4162,24 @@ def tropospot_settings() -> dict:
     return {**DEFAULT_CONFIG["tropospot"], **(config.get("tropospot") or {})}
 
 
+def tropospot_ready() -> bool:
+    return TROPOSPOT_KEY_PATH.exists() or TROPOSPOT_PW_PATH.exists()
+
+
+def tropospot_run(*extra) -> tuple[bool, str, str]:
+    """One run of tools/tropospot.py: (ok, its last line, all it printed)."""
+    s = tropospot_settings()
+    r = subprocess.run(
+        [sys.executable, str(APP_DIR / "tools" / "tropospot.py"), "--call", s["call"],
+         "--kind", s.get("kind") or "Reception", "--input-mhz", str(s.get("input_mhz") or ""),
+         *extra],
+        capture_output=True, text=True, timeout=120, cwd=str(APP_DIR))
+    out, err = r.stdout.strip(), r.stderr.strip()
+    ok = r.returncode == 0
+    text = out if ok else (err or out)
+    return ok, (text.splitlines() or [""])[-1], text
+
+
 def tropospot_watch():
     """Every few minutes, the repeater's new QRZ logbook contacts to
     TropoSpot. Both steps are separate programs with a time limit, so no
@@ -4169,7 +4191,7 @@ def tropospot_watch():
     while True:
         s = tropospot_settings()
         wait = max(2, int(s.get("every_min") or 15)) * 60
-        if s.get("on") and s.get("call") and TROPOSPOT_PW_PATH.exists():
+        if s.get("on") and s.get("call") and tropospot_ready():
             try:
                 msg, ok = "", True
                 if not ttx_logbook_settings().get("on"):
@@ -4185,14 +4207,7 @@ def tropospot_watch():
                             msg = (r.stderr.strip().splitlines() or r.stdout.strip().splitlines()
                                    or ["QRZ logbook failed"])[-1]
                 if ok:
-                    r = subprocess.run(
-                        [sys.executable, str(tools / "tropospot.py"), "--call", s["call"],
-                         "--kind", s.get("kind") or "Reception"],
-                        capture_output=True, text=True, timeout=120, cwd=str(APP_DIR))
-                    out = (r.stdout.strip().splitlines() or [""])[-1]
-                    err = (r.stderr.strip().splitlines() or [""])[-1]
-                    ok = r.returncode == 0
-                    msg = out if ok else (err or out)
+                    ok, msg, _ = tropospot_run()
                 TROPOSPOT.update(when=time.time(), ok=ok, message=msg)
             except Exception as e:
                 TROPOSPOT.update(when=time.time(), ok=False, message=str(e))
@@ -4207,18 +4222,37 @@ class TropoSpotRequest(BaseModel):
     call: str = ""
     kind: str = "Reception"
     every_min: int = 15
+    input_mhz: Optional[str] = None     # none: keep the one already set
+    key: str = ""               # empty: keep the key already set
+    forget_key: bool = False
     password: str = ""          # empty: keep the password already set
     forget_password: bool = False
+
+
+def _keep_secret(path: Path, value: str, forget: bool):
+    """A key or password in its own file, readable by this user only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if forget:
+        path.unlink(missing_ok=True)
+    if value:
+        tmp = path.with_suffix(".tmp")
+        tmp.touch(mode=0o600)
+        os.chmod(tmp, 0o600)
+        tmp.write_text(value + "\n")
+        os.replace(tmp, path)
 
 
 @app.get("/api/tropospot")
 def api_tropospot():
     s = tropospot_settings()
-    try:
-        pw = TROPOSPOT_PW_PATH.read_text().strip()
-    except OSError:
-        pw = ""
-    return {**s, "password_set": bool(pw), "password": pw,
+    def read(path):
+        try:
+            return path.read_text().strip()
+        except OSError:
+            return ""
+    key, pw = read(TROPOSPOT_KEY_PATH), read(TROPOSPOT_PW_PATH)
+    return {**s, "key_set": bool(key), "key": key,
+            "password_set": bool(pw), "password": pw,
             "qrz_key_set": QRZ_KEY_PATH.exists(),
             "ago_s": int(time.time() - TROPOSPOT["when"]) if TROPOSPOT["when"] else None,
             "ok": TROPOSPOT["ok"], "message": TROPOSPOT["message"]}
@@ -4236,18 +4270,24 @@ def api_tropospot_set(req: TropoSpotRequest):
     pw = req.password.strip()
     if "\n" in pw or len(pw) > 200:
         raise HTTPException(400, "that does not look like a password")
-    TROPOSPOT_PW_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if req.forget_password:
-        TROPOSPOT_PW_PATH.unlink(missing_ok=True)
-    if pw:
-        tmp = TROPOSPOT_PW_PATH.with_suffix(".tmp")
-        tmp.write_text(pw + "\n")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, TROPOSPOT_PW_PATH)
-    if req.on and not TROPOSPOT_PW_PATH.exists():
-        raise HTTPException(400, "enter the TropoSpot password first")
+    key = req.key.strip()
+    if key and not re.match(r"^[\x21-\x7e]{8,300}$", key):
+        raise HTTPException(400, "that does not look like a TropoSpot API key")
+    old = tropospot_settings()
+    mhz = (old.get("input_mhz", "") if req.input_mhz is None else req.input_mhz).strip()
+    parts = [p for p in re.split(r"[,;\s]+", mhz) if p]
+    if not all(re.match(r"^\d{2,6}(\.\d{1,6})?$", p) and 30 <= float(p) <= 100000 for p in parts):
+        raise HTTPException(400, "the input frequency is in MHz, such as 437 or 437, 146.5")
+    mhz = ", ".join(parts)
+    has_key = bool(key) or (TROPOSPOT_KEY_PATH.exists() and not req.forget_key)
+    if req.on and has_key and not mhz:
+        raise HTTPException(400, "give the repeater's input frequency in MHz, such as 437")
+    _keep_secret(TROPOSPOT_KEY_PATH, key, req.forget_key)
+    _keep_secret(TROPOSPOT_PW_PATH, pw, req.forget_password)
+    if req.on and not tropospot_ready():
+        raise HTTPException(400, "enter the TropoSpot API key first")
     config["tropospot"] = {"on": req.on, "call": call, "kind": req.kind,
-                           "every_min": max(2, min(req.every_min, 60))}
+                           "every_min": max(2, min(req.every_min, 60)), "input_mhz": mhz}
     save_config(config)
     TROPOSPOT_WAKE.set()        # look now
     return {"success": True, **api_tropospot()}
@@ -4257,6 +4297,28 @@ def api_tropospot_set(req: TropoSpotRequest):
 def api_tropospot_now():
     TROPOSPOT_WAKE.set()
     return {"success": True}
+
+
+@app.post("/api/tropospot/preview")
+def api_tropospot_preview():
+    """What the next look would send, from the logbook as last read. Sends nothing."""
+    return _tropospot_try("--dry-run")
+
+
+@app.post("/api/tropospot/resend")
+def api_tropospot_resend():
+    """The last contact once more, to see TropoSpot refuse the duplicate."""
+    return _tropospot_try("--resend-last")
+
+
+def _tropospot_try(option: str):
+    if not tropospot_settings().get("call"):
+        raise HTTPException(400, "give the repeater's callsign and press Save first")
+    try:
+        ok, _, text = tropospot_run(option)
+    except subprocess.TimeoutExpired:
+        ok, text = False, "TropoSpot took too long to answer"
+    return {"success": True, "ok": ok, "text": text}
 
 
 # -- LynxFax pages from the website -------------------------------------------
@@ -6557,15 +6619,14 @@ PAGE = """<!DOCTYPE html>
               </div>
               <div class="row g-2 mb-2">
                 <div class="col-3">
-                  <label class="small text-muted">Account callsign</label>
+                  <label class="small text-muted">Repeater callsign</label>
                   <input type="text" id="ts-call" maxlength="12" placeholder="GB3OO" style="color:#fff"
                          class="form-control form-control-sm bg-dark text-light border-secondary text-uppercase">
                 </div>
                 <div class="col-3">
-                  <label class="small text-muted">Report as</label>
-                  <select id="ts-kind" class="form-select form-select-sm bg-dark text-light border-secondary">
-                    <option>Reception</option><option>QSO</option>
-                  </select>
+                  <label class="small text-muted">Input (MHz)</label>
+                  <input type="text" id="ts-mhz" maxlength="60" placeholder="437" style="color:#fff"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-2">
                   <label class="small text-muted">Every (min)</label>
@@ -6573,29 +6634,60 @@ PAGE = """<!DOCTYPE html>
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-4">
-                  <label class="small text-muted">TropoSpot password</label>
+                  <label class="small text-muted">TropoSpot API key</label>
                   <div class="input-group input-group-sm">
-                    <input type="password" id="ts-pw" autocomplete="new-password" style="color:#fff"
+                    <input type="password" id="ts-key" autocomplete="new-password" style="color:#fff"
                            class="form-control form-control-sm bg-dark border-secondary">
-                    <button class="btn btn-outline-secondary" type="button" title="Show or hide the password"
-                            onclick="const k = document.getElementById('ts-pw'); k.type = k.type === 'password' ? 'text' : 'password'">&#x1F441;</button>
+                    <button class="btn btn-outline-secondary" type="button" title="Show or hide the key"
+                            onclick="const k = document.getElementById('ts-key'); k.type = k.type === 'password' ? 'text' : 'password'">&#x1F441;</button>
                   </div>
                 </div>
               </div>
+              <details class="mb-2" id="ts-old">
+                <summary class="small text-muted">No API key: use the account's password</summary>
+                <div class="row g-2 mt-1">
+                  <div class="col-3">
+                    <label class="small text-muted">Report as</label>
+                    <select id="ts-kind" class="form-select form-select-sm bg-dark text-light border-secondary">
+                      <option>Reception</option><option>QSO</option>
+                    </select>
+                  </div>
+                  <div class="col-5">
+                    <label class="small text-muted">TropoSpot password</label>
+                    <div class="input-group input-group-sm">
+                      <input type="password" id="ts-pw" autocomplete="new-password" style="color:#fff"
+                             class="form-control form-control-sm bg-dark border-secondary">
+                      <button class="btn btn-outline-secondary" type="button" title="Show or hide the password"
+                              onclick="const k = document.getElementById('ts-pw'); k.type = k.type === 'password' ? 'text' : 'password'">&#x1F441;</button>
+                    </div>
+                  </div>
+                  <div class="col-4 d-flex align-items-end">
+                    <button class="btn btn-outline-danger btn-sm" onclick="forgetTropoSpot('password')">Forget password</button>
+                  </div>
+                </div>
+              </details>
               <button class="btn btn-outline-light btn-sm" id="ts-save" onclick="saveTropoSpot()">Save</button>
               <button class="btn btn-outline-secondary btn-sm ms-1" onclick="tropoSpotNow()">Send now</button>
-              <button class="btn btn-outline-danger btn-sm ms-1" onclick="forgetTropoSpot()">Forget password</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="tropoSpotTry('preview')"
+                      title="Shows what the next look would send. Sends nothing.">Preview</button>
+              <button class="btn btn-outline-secondary btn-sm ms-1" onclick="tropoSpotTry('resend')"
+                      title="Sends the last contact once more, to see TropoSpot refuse the duplicate">Send last again</button>
+              <button class="btn btn-outline-danger btn-sm ms-1" onclick="forgetTropoSpot('key')">Forget key</button>
               <div class="small mt-2" id="ts-status"></div>
+              <pre class="small mt-2 mb-0" id="ts-try" style="display:none;white-space:pre-wrap;color:#e8eef9"></pre>
             </div>
             <div class="col-md-7">
               <div class="text-muted small">Every 15 minutes (or as set), each new contact in this repeater's QRZ logbook
                 (the last 24 hours, once each) goes on <a href="https://tropospot.m0cke.co.uk" target="_blank"
-                rel="noopener">TropoSpot</a>, M0CKE's map of VHF, UHF, microwave and ATV activity, as a report
-                from the account above. The repeater's own entries and test calls are left out. It uses the QRZ
-                logbook key from the LynxFax logbook card; with that card off, the logbook is still read but
-                page 200 is not changed. It runs beside the transmitter, never in its way: with no internet a
-                look just fails and the next one sends what was missed. The password is the account's
-                TropoSpot sign-in, kept on the ROCK in config/tropospot_password, readable by this user only,
+                rel="noopener">TropoSpot</a>, M0CKE's map of VHF, UHF, microwave and ATV activity, as heard by
+                this repeater: its input frequency (not the output), the station's locator and the time in the
+                log. With more than one input, put commas between them; the one in the contact's band is used.
+                A contact with no locator, or logged on a band with no input here, is held back and named below
+                the buttons, and goes once the log is put right. The repeater's own entries and test calls are
+                left out. It uses the QRZ logbook key from the LynxFax logbook card; with that card off, the
+                logbook is still read but page 200 is not changed. It runs beside the transmitter, never in its
+                way: with no internet a look just fails and the next one sends what was missed. The API key
+                comes from M0CKE. It is kept on the ROCK in config/tropospot_key, readable by this user only,
                 hidden here unless you press the eye, and sent nowhere but TropoSpot (over HTTPS).</div>
             </div>
           </div>
@@ -7266,13 +7358,16 @@ let tsSaved = 0, tsTyped = false;
 async function tropoSpotPoll() {
   let j;
   try { j = await (await fetch('/api/tropospot')).json(); } catch (e) { return; }
-  const ids = ['ts-on', 'ts-call', 'ts-kind', 'ts-every', 'ts-pw'];
+  const ids = ['ts-on', 'ts-call', 'ts-kind', 'ts-every', 'ts-pw', 'ts-key', 'ts-mhz'];
   const busy = ids.some(id => document.activeElement === document.getElementById(id));
   if (!busy && Date.now() - tsSaved > 4000 && !tsTyped) {
     document.getElementById('ts-on').checked = !!j.on;
     document.getElementById('ts-call').value = j.call || '';
     document.getElementById('ts-kind').value = j.kind || 'Reception';
     document.getElementById('ts-every').value = j.every_min || 15;
+    document.getElementById('ts-mhz').value = j.input_mhz || '';
+    document.getElementById('ts-key').value = j.key || '';
+    document.getElementById('ts-key').placeholder = 'Not set';
     document.getElementById('ts-pw').value = j.password || '';
     document.getElementById('ts-pw').placeholder = 'Not set';
   }
@@ -7292,19 +7387,28 @@ async function saveTropoSpot(extra) {
     call: document.getElementById('ts-call').value.trim(),
     kind: document.getElementById('ts-kind').value,
     every_min: parseInt(document.getElementById('ts-every').value) || 15,
+    input_mhz: document.getElementById('ts-mhz').value.trim(),
+    key: document.getElementById('ts-key').value.trim(),
     password: document.getElementById('ts-pw').value}, extra || {})));
   if (r && r.success) tsTyped = false;     // a refusal keeps what was typed
   setTimeout(tropoSpotPoll, 1500);
 }
 
 async function tropoSpotNow() { await api('POST', '/api/tropospot/now', {}); setTimeout(tropoSpotPoll, 5000); }
-async function forgetTropoSpot() {
-  if (!confirm('Forget the TropoSpot password on this ROCK?')) return;
+async function tropoSpotTry(what) {
+  const box = document.getElementById('ts-try');
+  box.style.display = 'block';
+  box.textContent = what === 'preview' ? 'Reading the logbook...' : 'Sending the last contact again...';
+  const r = await api('POST', '/api/tropospot/' + what, {});
+  box.textContent = r && r.success ? r.text : 'That did not work';
+}
+async function forgetTropoSpot(what) {
+  if (!confirm('Forget the TropoSpot ' + (what === 'key' ? 'API key' : 'password') + ' on this ROCK?')) return;
   document.getElementById('ts-on').checked = false;
-  saveTropoSpot({forget_password: true});
+  saveTropoSpot(what === 'key' ? {forget_key: true, key: ''} : {forget_password: true, password: ''});
 }
 
-['ts-on', 'ts-call', 'ts-kind', 'ts-every', 'ts-pw'].forEach(id =>
+['ts-on', 'ts-call', 'ts-kind', 'ts-every', 'ts-pw', 'ts-key', 'ts-mhz'].forEach(id =>
   document.getElementById(id).addEventListener('input', () => { tsTyped = true; }));
 tropoSpotPoll();
 setInterval(tropoSpotPoll, 10000);
