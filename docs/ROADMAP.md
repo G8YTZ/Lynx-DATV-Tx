@@ -14,9 +14,14 @@ Agreed with Justin G8YTZ, 2 November 2026. In order; each step is tried on Justi
 
 Once the 5C and the current beta (Pi 5 zero-copy H.265, the mpv restart fix, the 90 s start-up wait) have had more testing.
 
-## 3. Lynx-Tx takes SRT streams
+## 3. The Lynx Mixer
 
-From a Pi 4-based receiver at the repeater site, so Lynx-Tx becomes a repeater: receive, SRT, transmit, all managed from one page.
+Changed 24 December 2026. This replaces "Lynx-Tx takes SRT streams": taking SRT straight into the transmitter ran into problems, and a misbehaving stream must never be able to upset what is on air.
+
+- **A box of its own:** A ROCK 5C (4 GB) in front of Lynx-Tx, feeding it over HDMI. Lynx-Tx keeps no SRT inputs of its own.
+- **Inputs over SRT:** Receivers at the repeater site, Remote Rx at other sites, and a Lynx Deck.
+- **Diversity combining:** Inputs carrying the same transmission are grouped by their service information, and the one receiving it well goes to air, with the local receiver taking precedence.
+- **Until then:** A Remote Rx sends to the main Lynx receiver at the repeater, whose HDMI output feeds the repeater. Companion and the GPIO output follow the Remote Rx's lock while it is selected.
 
 ## 4. Lynx Rx inside Lynx-Tx
 
