@@ -89,7 +89,7 @@ resume_tx: false
 
 > The first restart after updating to a version with this feature stays off: nothing has been remembered yet. Press TX On once, and from then on it is covered.
 
-> The same status points are also on teletext: **MIC**, the Monitoring & Information Centre, on page 643, for this transmitter and every other Lynx unit at the site. The LynxFax Guide, Section 8, sets it up.
+> The same status points are also on teletext: **MIC**, the Monitoring & Information Centre, on page 642 by default, for this transmitter and every other Lynx unit at the site. The LynxFax Guide, Section 8, sets it up.
 
 # 4. Checking It from the ROCK
 
