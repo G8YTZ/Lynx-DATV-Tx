@@ -612,8 +612,10 @@ A 2U case is cooled well enough by two 60 mm fans: one blowing straight over the
 |---|---|---|
 | RS PRO 2U 19-inch rack mount case, 245 × 425 × 84 mm | 1 | RS stock no. 188-1316. 250 mm deep, with a separate aluminium sub-chassis |
 | Sunon axial fan, 12 V DC, 60 × 60 × 15 mm, 30.4 cfm, 2.22 W | 2 | RS stock no. 202-5421. One over the SDR and the board, one over the power supply and the Modbus relay board |
-| Mean Well LRS-50-12, 12 V 50 W | 1 | 12 V for the Modbus relay board (it needs 12 V) and the 12 V fans, with either board; and for the ROCK 5T itself |
-| 5 V supply for the SDR and the Orange Pi | 1 | The one in use: [Amazon B0FN3Z97QZ](https://www.amazon.co.uk/dp/B0FN3Z97QZ) |
+| Mean Well LRS-50-12, 12 V 50 W | 1 | 12 V for the Modbus relay board (it needs 12 V) and the fans, with either board; the ROCK 5T itself, or the two 5 V converters below for an Orange Pi build |
+| 5 V buck converter, 9 to 36 V in, 5.2 V 5 A out (USB) | 2 | Fed from the LRS-50-12: one for the Orange Pi, one for the SDR. The one in use: [Amazon B0FN3Z97QZ](https://www.amazon.co.uk/dp/B0FN3Z97QZ) |
+
+> Or the other way about: a Mean Well 5 V 50 W supply for the Orange Pi and the SDR, and a 12 V boost converter for the Modbus relay board and the fans.
 
 ## C.6 Bench Testing
 
