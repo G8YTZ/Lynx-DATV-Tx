@@ -414,7 +414,7 @@ if ! ip link show "$SDR_PORT" >/dev/null 2>&1; then
 elif [ "$have_ours" = 1 ]; then
   sdr_dhcp
   sudo nmcli con up lynx-sdr >/dev/null 2>&1 || true
-  note "lynx-sdr already set up: ROCK 192.168.254.1, SDR gets 192.168.254.2"
+  note "lynx-sdr already set up: this board 192.168.254.1, SDR gets 192.168.254.2"
 elif [ -n "$theirs" ]; then
   warn "$SDR_PORT has your own connection '$theirs': left as it is. Lynx-Tx expects the SDR on its own link (Installation Guide, Section 5.2)."
 else
@@ -543,7 +543,7 @@ IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"
 echo
 echo "=== Done ==="
 echo "Open http://${IP:-<rock address>}:8080"
-echo "Connect the SDR to the ROCK's second Ethernet port (far right) and power it: it appears on the Transmit card."
+echo "Connect the SDR to the board's second Ethernet port ($SDR_PORT; far right on a ROCK 5T) and power it: it appears on the Transmit card."
 if [ ${#WARNINGS[@]} -gt 0 ]; then
   echo; echo "Finished with warnings:"; for w in "${WARNINGS[@]}"; do echo "  - $w"; done
 fi
