@@ -23,8 +23,9 @@
     </marker>
   </defs>
   <rect width="1800" height="1180" fill="#ffffff"/>
-  <text x="40" y="44" font-size="26" font-weight="700" fill="#0f172a">Lynx-Tx wiring</text>
+  <text x="40" y="44" font-size="26" font-weight="700" fill="#0f172a">Lynx-Tx wiring: Radxa ROCK 5T</text>
   <text x="40" y="70" font-size="14" fill="#475569">Supported: the SDR on its own cable to the ROCK's second Ethernet port. On the LAN also works, unsupported.</text>
+  <text x="40" y="111" font-size="14" font-weight="700" fill="#dc2626">On an Orange Pi 5 Plus the Ethernet sockets are the other way round: use its own wiring diagram.</text>
   <text x="40" y="90" font-size="14" fill="#475569">Every internet service is optional and runs apart from the transmitter, with time limits: if the internet goes down, nothing on air stops.</text>
 
   <!-- Legend -->
@@ -232,7 +233,7 @@
   <text x="1030" y="738" font-size="16" font-weight="700" text-anchor="middle" fill="#134e4a">LynxFax: our own CEEFAX</text>
   <text x="836" y="760" font-size="12" fill="#115e59">Page tools on the ROCK (tools/ttx_*.py) fetch, build TTI</text>
   <text x="836" y="776" font-size="12" fill="#115e59">pages and send them in; other machines can too.</text>
-  <text x="836" y="798" font-size="12" fill="#115e59"><tspan font-weight="700">200</tspan> logbook (QRZ)  <tspan font-weight="700">643</tspan> MIC (SNMP: Tx, Deck, Edge)</text>
+  <text x="836" y="798" font-size="12" fill="#115e59"><tspan font-weight="700">200</tspan> logbook (QRZ)  <tspan font-weight="700">642</tspan> MIC (SNMP: Tx, Deck, Edge)</text>
   <text x="836" y="816" font-size="12" fill="#115e59"><tspan font-weight="700">800</tspan> weather  <tspan font-weight="700">820</tspan> power cuts  <tspan font-weight="700">830</tspan> road closures</text>
   <text x="836" y="834" font-size="12" fill="#115e59">Pages from the repeater's website and wiki</text>
   <text x="836" y="856" font-size="12" fill="#115e59">On the teletext key: VLC, Enigma2, DVB TVs; Fastext keys</text>

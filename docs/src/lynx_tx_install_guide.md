@@ -1,18 +1,18 @@
 title: Lynx
 subtitle: DATV Transmitter (Lynx-Tx)
 tagline: Installation Guide: From Blank SD Card to Working Transmitter
-version: Version 1.6  ·  G8YTZ / EI3IOB  ·  December 2026
+version: Version 1.7  ·  G8YTZ / EI3IOB  ·  December 2026
 
 # 1. Before You Start
 
 ## 1.1 What You'll Need
 
-- **A Radxa ROCK 5T,** 8 GB or more. It mixes, encodes and modulates: the whole transmitter except the RF.
-- **A 12 V DC supply** for the ROCK (it takes 9 to 20 V). RS PRO ECD-65-12, 12 V 5 A, is the one in use.
-- **A heatsink for the ROCK:** Radxa Heatsink 6240B (with fan) or 4025A (fanless). In a closed cabinet, choose the fan.
-- **A microSD card** for the ROCK, 32 GB or more and A2-rated (SanDisk Extreme, Samsung PRO Plus). Cheap cards make the install painfully slow. For a repeater, an NVMe drive instead (Appendix A).
+- **The board:** A Radxa ROCK 5T, 8 GB or more, or an Orange Pi 5 Plus, 4 GB or more. Either mixes, encodes and modulates: the whole transmitter except the RF. Both use the same RK3588 chip and the same installer; this guide says "the board" where either will do.
+- **Its power supply:** For the ROCK, a 12 V DC supply (it takes 9 to 20 V); RS PRO ECD-65-12, 12 V 5 A, is the one in use. For the Orange Pi, the Raspberry Pi 27 W USB-C supply (SC1149), into the far-right USB-C socket seen from the HDMI side (not the USB-C on the other side).
+- **A heatsink:** For the ROCK, Radxa Heatsink 6240B (with fan) or 4025A (fanless); for the Orange Pi, a heatsink with a fan. In a closed cabinet, choose the fan.
+- **A microSD card** for the board, 32 GB or more and A2-rated (SanDisk Extreme, Samsung PRO Plus). Cheap cards make the install painfully slow. For a repeater, an NVMe drive instead (Appendix A covers the ROCK).
 - **An SDR:** A PlutoSky R2 (preferred) or a LibreSDR, running Evariste F5OEO's [Tezuka firmware](https://github.com/F5OEO/tezuka_fw/releases) v0.3.24 or later, with a 5 V USB-C supply of its own (a Raspberry Pi 5 supply is ideal) and its own microSD card.
-- **Two Cat 6 leads:** One from the ROCK to your LAN, one from the ROCK to the SDR.
+- **Two Cat 6 leads:** One from the board to your LAN, one from the board to the SDR.
 - **A computer** on the same network, to write the card, log in and use the web page.
 - **A 30 to 40 dB attenuator** and a receiver for the first test on a cable: the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receiver) with a [BATC PicoTuner](https://wiki.batc.org.uk/PicoTuner_Ethernet_Interface), or a Zgemma with Lynx for Enigma2, for DVB-S2, a [SiliconDust HDHomeRun FLEX 4K](https://shop.silicondust.com/shop/product/hdfx-4k/) for ATSC 3.0.
 - **Optional, to watch over the internet:** Lynx for Apple TV, iPhone and iPad, or Lynx for Enigma2 on a Zgemma, fed by SRT from an edge server such as [Lynx-Edge](https://github.com/G8YTZ/Lynx-Edge) (see the Streaming Guide).
@@ -24,7 +24,7 @@ The full list, with part numbers, is in Appendix C.
 
 ## 1.2 What You'll End Up With
 
-A ROCK 5T that boots straight to a working transmitter, controlled from one web page on any computer, tablet or phone on your network:
+A board that boots straight to a working transmitter, controlled from one web page on any computer, tablet or phone on your network:
 
 - **A vision mixer:** Camera (HDMI, up to 4K) and the built-in 4K media player run all the time, and the cut happens in front of the encoder, with no break on air.
 - **Hardware HEVC:** The RK3588's encoder does 4K25 at about a quarter of one core, with frame-by-frame rate control so the receiver's buffer is never late, and sound always ahead of pictures.
@@ -32,9 +32,15 @@ A ROCK 5T that boots straight to a working transmitter, controlled from one web 
 - **Any Pluto-class SDR with Ethernet,** found automatically on its own cable, with its model, firmware and reference lock shown on the page.
 - **Broadcast habits:** The SDR mutes itself if the ROCK stops, auto-recover restarts the transmitter after a fault (with a lockout after three in an hour), and SNMP alarms reach your phone through Home Assistant (see the Monitoring Guide).
 
-![Lynx-Tx wiring](img/wiring.png){6.3}
+![Lynx-Tx wiring: Radxa ROCK 5T](img/wiring.png){6.3}
 
-# 2. Flash the ROCK's Operating System
+![Lynx-Tx wiring: Orange Pi 5 Plus](img/wiring-orangepi.png){6.3}
+
+!> Orange Pi 5 Plus: the two Ethernet sockets are the other way round from the ROCK 5T. Seen from the HDMI side, the SDR goes in the LEFT socket (the inner one) and your LAN in the RIGHT socket (on the edge of the board).
+
+# 2. Flash the Board's Operating System
+
+## 2.1 Radxa ROCK 5T
 
 Lynx-Tx runs on Radxa's own Debian 12 image for the ROCK 5T. It must be Radxa's: only their image carries the video encoder and HDMI capture drivers Lynx-Tx needs.
 
@@ -46,7 +52,21 @@ Lynx-Tx runs on Radxa's own Debian 12 image for the ROCK 5T. It must be Radxa's:
 
 > First boot takes about 40 seconds. With a screen attached you get a desktop; Lynx-Tx does not need one.
 
+## 2.2 Orange Pi 5 Plus
+
+On the Orange Pi, Lynx-Tx runs on Armbian: Debian 13 "Trixie" with Armbian's **vendor** kernel, which carries the video encoder and HDMI capture drivers.
+
+- Download Armbian for the Orange Pi 5 Plus from [armbian.com](https://www.armbian.com/orangepi-5-plus/): the **Armbian Minimal (CLI), Debian 13 (Trixie), vendor kernel** image (26.11.3 at the time of writing). Not the desktop images, and not the "current" or "edge" kernels: those lack the drivers.
+- Write it to the card with balenaEtcher, as for the ROCK above.
+- Put the card in the Orange Pi, your LAN cable in the **right-hand** Ethernet socket seen from the HDMI side (the one on the edge), and power it up from the far-right USB-C socket.
+
+!> The Orange Pi's Ethernet sockets are the other way round from the ROCK 5T: LAN on the RIGHT (edge), SDR on the LEFT (inner), seen from the HDMI side.
+
+> Armbian's own kernel lacked the fix for HDMI-in sound until December 2026. The installer brings a fixed one by itself (it takes a restart): nothing to do by hand.
+
 # 3. Initial Connection
+
+## 3.1 Radxa ROCK 5T
 
 Find the ROCK's address: Look in your router's list of connected devices for one called `rock-5t`. Then, from a terminal on your computer (Terminal on a Mac, PowerShell or Windows Terminal on Windows):
 
@@ -68,6 +88,23 @@ sudo apt update && sudo apt full-upgrade -y && sudo reboot
 
 > This may take several minutes on first run. Wait a minute after the restart, then connect again with ssh.
 
+## 3.2 Orange Pi 5 Plus
+
+Find the Orange Pi's address in your router's list (it calls itself `orangepi5-plus`), then log in as root:
+
+```
+ssh root@192.168.1.XXX
+```
+
+The password is `1234`. Armbian then asks you to set a new root password, and to make your own user: name it `orange` (any name will do; this guide assumes `orange`), give it a password, and answer the questions on language and time zone. Then log out, log in again as that user, bring the system up to date and restart:
+
+```
+ssh orange@192.168.1.XXX
+sudo apt update && sudo apt full-upgrade -y && sudo reboot
+```
+
+Run everything from here on as that user, not root.
+
 # 4. Installing Lynx-Tx
 
 ## 4.1 Quick Install (Recommended)
@@ -78,7 +115,7 @@ One command installs everything:
 curl -sSL https://raw.githubusercontent.com/G8YTZ/Lynx-DATV-Tx/main/install.sh | bash
 ```
 
-It installs every package, TSDuck, the video loopback for the media player, Ron Economos W6RZ's gr-atsc3, the patched HEVC encoder, Lynx-Tx itself, the direct link to the SDR (with DHCP, so the SDR needs no setting up), SNMP monitoring, quiet fan control, and the service that starts it at boot. It asks for your password once at the start.
+The same command on either board: it finds out which it is on. It installs every package, TSDuck, the video loopback for the media player, Ron Economos W6RZ's gr-atsc3, the patched HEVC encoder, Lynx-Tx itself, the direct link to the SDR (with DHCP, so the SDR needs no setting up), SNMP monitoring, quiet fan control, and the service that starts it at boot. It asks for your password once at the start.
 
 > About 15 minutes on a fresh ROCK, most of it compiling. Leave it running; if your ssh connection drops, run the command again: it carries on where it left off.
 
@@ -169,13 +206,15 @@ The SDR is used purely as an IQ transmitter: the ROCK makes the signal and the b
 
 ## 5.2 The Direct Link
 
-The supported connection: the SDR on its own Cat 6 lead to the ROCK's **second** Ethernet port, the RJ45 at the far edge of the board. Nothing else shares that cable, so the IQ stream (about 130 Mb/s at 2 MS/s, 260 Mb/s at 4 MS/s) never meets your other traffic.
+The supported connection: the SDR on its own Cat 6 lead to the board's SDR socket. On the ROCK 5T that is the **second** Ethernet port, the RJ45 at the far edge of the board.
+
+!> On the Orange Pi 5 Plus it is the other way round: the SDR goes in the LEFT socket seen from the HDMI side (the inner one), and the socket on the edge is your LAN. Both boards call the SDR's socket `enP4p65s0`. Nothing else shares that cable, so the IQ stream (about 130 Mb/s at 2 MS/s, 260 Mb/s at 4 MS/s) never meets your other traffic.
 
 ![ROCK 5T connections](img/rock5t-ports.jpg){4.5}
 
 | Port | Address |
 |---|---|
-| ROCK, second port | 192.168.254.1 / 24 |
+| The board's SDR socket | 192.168.254.1 / 24 |
 | SDR | 192.168.254.2, given by the ROCK (DHCP). A replacement board gets another address for a while; the Transmit card shows it |
 
 The installer sets this up. By hand, the port is usually `enP4p65s0` (check with `ip -br link`: the one showing `UP` that is not your LAN):
@@ -194,7 +233,7 @@ If Radxa's automatic "Wired connection 2" is on the same port, delete it: `sudo 
 ## 5.3 Plugging It In
 
 - Card in the SDR (pushed fully home: the PlutoSky's push-push latch can let it ride out), unless it runs from flash.
-- Ethernet from the SDR to the ROCK's second port.
+- Ethernet from the SDR to the board's SDR socket: the ROCK's second port, or the Orange Pi's LEFT (inner) socket.
 - Power: The SDR's own 5 V supply into its USB socket. Not a computer: it is only power.
 - If you have a 10 MHz reference, into the SDR's 10 MHz input (MMCX on both boards).
 - Within a minute or so the board appears on the page's Transmit card with its model and firmware.
@@ -412,6 +451,7 @@ A file the repository tracks was changed on the ROCK, so git will not switch bra
 | 1.4 | 1 December 2026 | `mem=3584M` replaces `mem=4G`, which still left 258 MB above 4 GB (11.11) |
 | 1.5 | 11 December 2026 | Back on air by itself after a restart (7); the Update button, the main and beta branches and the 500 MB log cap (7); a log filling with decoder messages (11.13); local changes stopping an install (11.14) |
 | 1.6 | 21 December 2026 | The Lynx receivers named: the Lynx DATV Receiver, Lynx for Enigma2 (Zgemma) and, over the internet, Lynx for Apple TV (1.1, 8) |
+| 1.7 | 26 December 2026 | The Orange Pi 5 Plus: Armbian (2.2, 3.2), its own wiring diagram, its Ethernet sockets the other way round from the ROCK (red warnings in 1.2, 2.2, 5.2), power and parts (Appendix C) |
 
 # Appendix A. Moving from a microSD Card to NVMe
 
@@ -530,10 +570,13 @@ Part numbers marked **TBC** are still to be filled in.
 | Radxa ROCK 5T (RK3588) | 1 | 8 GB or more. Two Ethernet ports: one for the LAN, one for the SDR |
 | ROCK 5T power supply | 1 | RS PRO ECD-65-12, 12 V 5 A (60 W), C14 mains inlet. RS stock no. 304-023 |
 | Heatsink for the ROCK | 1 | Radxa Heatsink 6240B (PWM fan) or 4025A (fanless). The ROCK ran at about 35 °C on the bench at 4 MS/s; in a closed cabinet, choose the fan |
+| *or* Orange Pi 5 Plus (RK3588) | 1 | 4 GB is enough: on the bench, everything on air (4K second programme, 5.1) used under 0.7 GB, 33 °C. Ethernet sockets the other way round from the ROCK (5.2) |
+| Orange Pi 5 Plus power supply | 1 | Raspberry Pi 27 W USB-C supply, SC1149 (5.1 V 5 A), into the far-right USB-C seen from the HDMI side |
+| Heatsink for the Orange Pi | 1 | With a fan, for a closed cabinet |
 | microSD card or NVMe SSD | 1 | Card: 32 GB+, A2. NVMe for a repeater (Appendix A); a 500 GB WD Blue is in use |
 | SDR: PlutoSky R2 or LibreSDR | 1 | Tezuka firmware v0.3.24 or later |
 | microSD card for the SDR | 1 | 8 GB or more, FAT32. Not needed on a PlutoSky running from flash (Appendix B) |
-| Cat 6 patch lead | 2 | ROCK to SDR (the direct link), ROCK to the LAN |
+| Cat 6 patch lead | 2 | Board to SDR (the direct link), board to the LAN |
 | 5 V supply for the SDR | 1 | Raspberry Pi 5 USB-C supply (27 W, 5.1 V). Never a computer |
 
 ## C.2 Reference
@@ -548,7 +591,7 @@ Part numbers marked **TBC** are still to be filled in.
 | Item | Qty | Notes |
 |---|---|---|
 | HDMI camera or source | 1 | Up to 3840 × 2160 at 25 fps |
-| HDMI lead | 1 | Into the ROCK's HDMI input |
+| HDMI lead | 1 | Into the board's HDMI input (the Orange Pi's is the leftmost HDMI socket) |
 
 ## C.4 RF (for on-air use)
 

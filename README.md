@@ -8,7 +8,9 @@ Companion to the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receive
 
 **Branches:** `main` is the stable release and the recommended version to deploy; the installer uses it. `beta` has the latest features, for testing before they go into `main` (install it with `bash -s -- --branch beta` on the end of the install command). What's new in beta, and how to move an existing Tx to it: [docs/BETA.md](docs/BETA.md).
 
-![Lynx-Tx wiring](docs/wiring.svg)
+![Lynx-Tx wiring: Radxa ROCK 5T](docs/wiring.svg)
+
+**Orange Pi 5 Plus:** [its own wiring diagram](docs/wiring-orangepi.svg). Its Ethernet sockets are the other way round from the ROCK 5T: seen from the HDMI side, the SDR goes in the **left** (inner) socket and the LAN in the **right** (edge) one.
 
 ## Features
 

@@ -32,7 +32,7 @@ if [ -z "$BRANCH" ]; then
 fi
 SRC_DIR="$HOME/src"
 MEDIA_DIR="/srv/lynxdeck/media"
-SDR_PORT="${LYNX_SDR_PORT:-enP4p65s0}"     # the ROCK 5T's second RJ45
+SDR_PORT="${LYNX_SDR_PORT:-enP4p65s0}"     # the ROCK 5T's second RJ45; on the Orange Pi 5 Plus the inner (left) one
 ARCH_LIB="/usr/lib/aarch64-linux-gnu"
 PLUGIN="$ARCH_LIB/gstreamer-1.0/libgstrockchipmpp.so"
 
