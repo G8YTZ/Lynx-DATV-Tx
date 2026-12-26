@@ -351,20 +351,24 @@ if [[ "$KREL" =~ ^6\.1\.84-([0-9]+)-rk2410 ]] && [ "${BASH_REMATCH[1]}" -lt 9 ];
 fi
 # Armbian's vendor kernel (the Orange Pi 5 Plus): HDMI-in sound needs a
 # build from 20 Dec 2026 or later. Until Armbian's stable repository has one,
-# the kernel packages alone come from its rolling repository (pinned, nothing
-# else); once stable catches up the pin goes by itself (tools/lynx-kernel.sh,
-# 26 Dec 2026).
+# the kernel packages alone come from its rolling repository, pinned (nothing
+# else), whatever kernel is running: without the pin, apt takes stable's
+# 26.11.6 as newer and puts the unfixed kernel back. Once stable catches up
+# the pin goes by itself (tools/lynx-kernel.sh, 26 Dec 2026).
 if [ -f /etc/armbian-release ] && [[ "$KREL" =~ ^6\.1\.[0-9]+-vendor-rk35xx$ ]]; then
-  sudo /usr/local/sbin/lynx-kernel tidy
-  if python3 -c "import sys,platform; sys.path.insert(0,'$APP_DIR'); import kernel_dates as k; sys.exit(0 if k.armbian_fixed(platform.release(), platform.version()) else 1)"; then
-    note "Kernel $KREL ($(uname -v | grep -oE '[A-Z][a-z]{2} +[0-9]+ [0-9:]+.*[0-9]{4}')): has the HDMI sound fixes"
-  else
-    note "Kernel $KREL is from before Armbian's HDMI sound fixes: installing a newer one, a few minutes"
-    if sudo /usr/local/sbin/lynx-kernel upgrade; then
-      CMA_REBOOT=1; note "New kernel installed: it runs after the restart"
+  note "Armbian kernel: checking for the HDMI sound fixes (a few minutes if a new kernel is needed)"
+  if KOUT=$(sudo /usr/local/sbin/lynx-kernel upgrade); then
+    KVER=$(dpkg-query -W -f='${Version}' linux-image-vendor-rk35xx 2>/dev/null || echo "?")
+    if [ -f /etc/apt/preferences.d/lynx-armbian-kernel ]; then
+      note "Kernel packages $KVER from Armbian's rolling repository (pinned until stable has the fixes)"
     else
-      warn "Kernel upgrade failed: HDMI-in sound may be silent until Armbian's kernel is built from 20 Dec 2026 or later"
+      note "Kernel packages $KVER from Armbian's stable repository"
     fi
+    if [[ "$KOUT" == *LYNX-KERNEL-CHANGED* ]]; then
+      CMA_REBOOT=1; note "Kernel packages changed: the new kernel runs after the restart"
+    fi
+  else
+    warn "Kernel update failed: HDMI-in sound may be silent until Armbian's kernel is built from 20 Dec 2026 or later"
   fi
 fi
 

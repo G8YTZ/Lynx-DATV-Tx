@@ -52,6 +52,11 @@ bootmenu() {
 # than 26.11.6 (built after the fixes, as every Armbian kernel build takes
 # the branch as it stands), the pin and the extra source go by themselves
 # and the board is back on stable kernels (G8YTZ, 26 Dec 2026).
+# The pin is kept whatever kernel is running until stable is fixed: without
+# it a plain "apt upgrade" takes 26.11.6 as newer than trunk.N and puts the
+# unfixed kernel back (seen on the bench Orange Pi, 26 Dec 2026: its headers
+# went from trunk.181 to 26.11.6 when the stable source came back). Safe to
+# run every time: nothing changes when the packages are already right.
 ARMBIAN_LAST_UNFIXED=26.11.6
 ARM_SRC=/etc/apt/sources.list.d/lynx-armbian-kernel.sources
 ARM_PIN=/etc/apt/preferences.d/lynx-armbian-kernel
@@ -99,7 +104,8 @@ armbian_tidy() {          # stable has caught up: back to stable kernels
 }
 
 armbian_upgrade() {
-  local main sig suites comps c pkgs
+  local main sig suites comps c pkgs before
+  before=$(dpkg-query -W -f='${Version}' linux-image-vendor-rk35xx 2>/dev/null || true)
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
   apt-get update -qq
   pkgs=$(armbian_pkgs)
@@ -132,8 +138,12 @@ armbian_upgrade() {
     # shellcheck disable=SC2086
     apt-get install -y -qq --allow-downgrades -o Dpkg::Options::=--force-confold $pkgs
   fi
-  logger -t lynx-kernel "Armbian kernel packages now: $(dpkg-query -W -f='${Version}' linux-image-vendor-rk35xx)"
-  mkdir -p "$(dirname "$ARM_PENDING")"; date +%s > "$ARM_PENDING"
+  c=$(dpkg-query -W -f='${Version}' linux-image-vendor-rk35xx 2>/dev/null || true)
+  logger -t lynx-kernel "Armbian kernel packages now: $c (were ${before:-none})"
+  if [ "$c" != "$before" ]; then
+    mkdir -p "$(dirname "$ARM_PENDING")"; date +%s > "$ARM_PENDING"
+    echo "LYNX-KERNEL-CHANGED"   # the installer: a restart is needed
+  fi
 }
 
 case "${1:-}" in
