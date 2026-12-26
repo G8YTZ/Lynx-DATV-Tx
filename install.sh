@@ -9,7 +9,7 @@
 #  starts it at boot.
 #
 #  For a Radxa ROCK 5T on Radxa's Debian 12 image, run as the normal
-#  user (radxa), not root:
+#  user (radxa on a ROCK; on Armbian the one made at first boot), not root:
 #
 #    curl -sSL https://raw.githubusercontent.com/G8YTZ/Lynx-DATV-Tx/main/install.sh | bash
 #
@@ -45,7 +45,7 @@ echo "=== Lynx-DATV-Tx installer (branch: $BRANCH) ==="
 
 # --- Sanity ---------------------------------------------------
 if [ "$(id -u)" = "0" ]; then
-  echo "Run this as your normal user (radxa), not root: it uses sudo where it must."; exit 1
+  echo "Run this as your normal user (radxa on a ROCK, the one you made on Armbian), not root: it uses sudo where it must."; exit 1
 fi
 if [ "$(uname -m)" != "aarch64" ]; then
   echo "This is for the ROCK 5T (aarch64); this machine is $(uname -m)."; exit 1
