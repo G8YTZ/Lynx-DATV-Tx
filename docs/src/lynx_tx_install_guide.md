@@ -10,7 +10,7 @@ version: Version 1.7  ·  G8YTZ / EI3IOB  ·  December 2026
 - **The board:** A Radxa ROCK 5T, 8 GB or more, or an Orange Pi 5 Plus, 4 GB or more. Either mixes, encodes and modulates: the whole transmitter except the RF. Both use the same RK3588 chip and the same installer; this guide says "the board" where either will do.
 - **Its power supply:** For the ROCK, a 12 V DC supply (it takes 9 to 20 V); RS PRO ECD-65-12, 12 V 5 A, is the one in use. For the Orange Pi, the Raspberry Pi 27 W USB-C supply (SC1149), into the far-right USB-C socket seen from the HDMI side (not the USB-C on the other side).
 - **A heatsink:** For the ROCK, Radxa Heatsink 6240B (with fan) or 4025A (fanless); for the Orange Pi, a copper heatsink (Appendix C) or Orange Pi's official one. In a closed cabinet, choose one with a fan.
-- **A microSD card** for the board, 128 GB (room for the media player's clips) and A2-rated (SanDisk Extreme, Samsung PRO Plus). Cheap cards make the install painfully slow. For a repeater, an NVMe drive instead (Appendix A covers the ROCK).
+- **A microSD card** for the board, 128 GB (room for the media player's clips) and A2-rated (SanDisk Extreme, Samsung PRO Plus). Cheap cards make the install painfully slow. For a repeater, an NVMe drive instead: both boards have a full-length M.2 2280 slot, and 512 GB is more than enough (Appendix A).
 - **An SDR:** A PlutoSky R2 (preferred) or a LibreSDR, running Evariste F5OEO's [Tezuka firmware](https://github.com/F5OEO/tezuka_fw/releases) v0.3.24 or later, with a 5 V USB-C supply of its own (a Raspberry Pi 5 supply is ideal) and its own microSD card.
 - **Two Cat 6 leads:** One from the board to your LAN, one from the board to the SDR.
 - **A computer** on the same network, to write the card, log in and use the web page.
@@ -451,15 +451,17 @@ A file the repository tracks was changed on the ROCK, so git will not switch bra
 | 1.4 | 1 December 2026 | `mem=3584M` replaces `mem=4G`, which still left 258 MB above 4 GB (11.11) |
 | 1.5 | 11 December 2026 | Back on air by itself after a restart (7); the Update button, the main and beta branches and the 500 MB log cap (7); a log filling with decoder messages (11.13); local changes stopping an install (11.14) |
 | 1.6 | 21 December 2026 | The Lynx receivers named: the Lynx DATV Receiver, Lynx for Enigma2 (Zgemma) and, over the internet, Lynx for Apple TV (1.1, 8) |
-| 1.7 | 26 December 2026 | The Orange Pi 5 Plus: Armbian (2.2, 3.2), its own wiring diagram, its Ethernet sockets the other way round from the ROCK (red warnings in 1.2, 2.2, 5.2), power and parts (Appendix C) |
+| 1.7 | 26 December 2026 | The Orange Pi 5 Plus: Armbian (2.2, 3.2), its own wiring diagram, its Ethernet sockets the other way round from the ROCK (red warnings in 1.2, 2.2, 5.2), power and parts (Appendix C); a 128 GB card; NVMe 512 GB for a repeater (A); the repeater case and its cooling (C.5) |
 
 # Appendix A. Moving from a microSD Card to NVMe
 
-For a repeater, or anything left running unattended. Cards wear out and fail without warning; an NVMe drive does not.
+For a repeater, or anything left running unattended. Cards wear out and fail without warning; an NVMe drive does not. 512 GB is more than enough.
+
+> The steps below are for the ROCK 5T. The Orange Pi 5 Plus also has a full-length M.2 2280 slot; its steps will be added once tried.
 
 ## A.1 What You'll Need
 
-- An M.2 2280 NVMe drive (a 500 GB WD Blue is in use).
+- An M.2 2280 NVMe drive, 512 GB (a WD Blue, now sold as SanDisk, is in use).
 - The working microSD card from Section 2, and the image file you wrote to it.
 
 ## A.2 Update the Boot Loader
@@ -568,12 +570,12 @@ Part numbers marked **TBC** are still to be filled in.
 | Item | Qty | Notes |
 |---|---|---|
 | Radxa ROCK 5T (RK3588) | 1 | 8 GB or more. Two Ethernet ports: one for the LAN, one for the SDR |
-| ROCK 5T power supply | 1 | RS PRO ECD-65-12, 12 V 5 A (60 W), C14 mains inlet. RS stock no. 304-023 |
+| ROCK 5T power supply | 1 | On the bench: RS PRO ECD-65-12, 12 V 5 A (60 W), C14 mains inlet, RS stock no. 304-023. In a repeater case: Mean Well LRS-50-12 (C.5) |
 | Heatsink for the ROCK | 1 | Radxa Heatsink 6240B (PWM fan) or 4025A (fanless). The ROCK ran at about 35 °C on the bench at 4 MS/s; in a closed cabinet, choose the fan |
 | *or* Orange Pi 5 Plus (RK3588) | 1 | 4 GB is enough: on the bench, everything on air (4K second programme, 5.1) used under 0.7 GB, 33 °C. Ethernet sockets the other way round from the ROCK (5.2) |
-| Orange Pi 5 Plus power supply | 1 | Raspberry Pi 27 W USB-C supply, SC1149 (5.1 V 5 A), into the far-right USB-C seen from the HDMI side |
+| Orange Pi 5 Plus power supply | 1 | Raspberry Pi 27 W USB-C supply, SC1149 (5.1 V 5 A), into the far-right USB-C seen from the HDMI side. In a repeater case: C.5 |
 | Heatsink for the Orange Pi | 1 | A copper RK3588 heatsink is in use, and works very well: [AliExpress item 1005006205368963](https://www.aliexpress.com/item/1005006205368963.html). Orange Pi's official heatsink also fits |
-| microSD card or NVMe SSD | 1 | Card: 128 GB (room for media), A2; both boards have a card slot. NVMe for a repeater (Appendix A); a 500 GB WD Blue is in use |
+| microSD card or NVMe SSD | 1 | Card: 128 GB (room for media), A2; both boards have a card slot. For a repeater, NVMe in the board's full-length M.2 2280 slot, for reliability: 512 GB is more than enough; a WD Blue (SanDisk) is in use on the ROCK (Appendix A) |
 | SDR: PlutoSky R2 or LibreSDR | 1 | Tezuka firmware v0.3.24 or later |
 | microSD card for the SDR | 1 | 8 GB or more, FAT32. Not needed on a PlutoSky running from flash (Appendix B) |
 | Cat 6 patch lead | 2 | Board to SDR (the direct link), board to the LAN |
@@ -602,7 +604,18 @@ Part numbers marked **TBC** are still to be filled in.
 | PTT sequencer | 1 | Keyed by the SDR's PTT line (Tezuka) |
 | Antenna and feeder | 1 | TBC |
 
-## C.5 Bench Testing
+## C.5 Repeater Case
+
+A 2U case is cooled well enough by two 60 mm fans: one blowing straight over the SDR and the board, the other over the power supply and the Modbus relay board. The one in use has its own aluminium sub-chassis inside.
+
+| Item | Qty | Notes |
+|---|---|---|
+| RS PRO 2U 19-inch rack mount case, 245 × 425 × 84 mm | 1 | RS stock no. 188-1316. 250 mm deep, with a separate aluminium sub-chassis |
+| Sunon axial fan, 12 V DC, 60 × 60 × 15 mm, 30.4 cfm, 2.22 W | 2 | RS stock no. 202-5421. One over the SDR and the board, one over the power supply and the Modbus relay board |
+| Mean Well LRS-50-12, 12 V 50 W | 1 | For the ROCK 5T |
+| 5 V supply for the SDR and the Orange Pi | 1 | The one in use: [Amazon B0FN3Z97QZ](https://www.amazon.co.uk/dp/B0FN3Z97QZ) |
+
+## C.6 Bench Testing
 
 | Item | Qty | Notes |
 |---|---|---|
