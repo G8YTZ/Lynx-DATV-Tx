@@ -16,7 +16,7 @@ version: Version 1.7  ·  G8YTZ / EI3IOB  ·  December 2026
 - **A computer** on the same network, to write the card, log in and use the web page.
 - **A 30 to 40 dB attenuator** and a receiver for the first test on a cable: the [Lynx DATV Receiver](https://github.com/G8YTZ/lynx-datv-receiver) with a [BATC PicoTuner](https://wiki.batc.org.uk/PicoTuner_Ethernet_Interface), or a Zgemma with Lynx for Enigma2, for DVB-S2, a [SiliconDust HDHomeRun FLEX 4K](https://shop.silicondust.com/shop/product/hdfx-4k/) for ATSC 3.0.
 - **Optional, to watch over the internet:** Lynx for Apple TV, iPhone and iPad, or Lynx for Enigma2 on a Zgemma, fed by SRT from an edge server such as [Lynx-Edge](https://github.com/G8YTZ/Lynx-Edge) (see the Streaming Guide).
-- **Optionally:** An HDMI camera or source (up to 3840 × 2160 at 25 fps), and a GNSS 10 MHz reference such as the Leo Bodnar LBE-1420, which puts the carrier on frequency and holds it there.
+- **Optionally:** An HDMI camera or source (up to 3840 × 2160 at 25 fps), and a GNSS 10 MHz reference such as the Leo Bodnar LBE-1420, which puts the carrier on frequency and holds it there. The LBE-1420 comes with a 20 dB attenuator: use it, and keep its drive level set to the minimum.
 
 The full list, with part numbers, is in Appendix C.
 
@@ -212,6 +212,10 @@ The supported connection: the SDR on its own Cat 6 lead to the board's SDR socke
 
 ![ROCK 5T connections](img/rock5t-ports.jpg){4.5}
 
+![Orange Pi 5 Plus connections](img/orangepi5plus-ports.jpg){4.5}
+
+> The Orange Pi 5 Plus from above, with the socket edge at the top: the LAN socket is at the corner of the board, the SDR's beside it, the HDMI input the third HDMI socket, and power the USB-C at the corner. Looking at that edge from outside, they appear the other way round: SDR on the left, LAN on the right, HDMI in leftmost, power far right.
+
 | Port | Address |
 |---|---|
 | The board's SDR socket | 192.168.254.1 / 24 |
@@ -235,7 +239,7 @@ If Radxa's automatic "Wired connection 2" is on the same port, delete it: `sudo 
 - Card in the SDR (pushed fully home: the PlutoSky's push-push latch can let it ride out), unless it runs from flash.
 - Ethernet from the SDR to the board's SDR socket: the ROCK's second port, or the Orange Pi's LEFT (inner) socket.
 - Power: The SDR's own 5 V supply into its USB socket. Not a computer: it is only power.
-- If you have a 10 MHz reference, into the SDR's 10 MHz input (MMCX on both boards).
+- If you have a 10 MHz reference, into the SDR's 10 MHz input (MMCX on both boards). On the Leo Bodnar LBE-1420, fit the 20 dB attenuator supplied with it and set its drive level to the minimum.
 - Within a minute or so the board appears on the page's Transmit card with its model and firmware.
 
 **First time only, a PlutoSky or LibreSDR on Tezuka:** Lynx-Tx prepares it as soon as it finds it, off air. The Transmit card says "SDR: Lynx-Tx script installed - the SDR is restarting (about a minute)", the board restarts once, and it is ready. Nothing to type. Section 5.4 says what the script does.
@@ -585,7 +589,7 @@ Part numbers marked **TBC** are still to be filled in.
 
 | Item | Qty | Notes |
 |---|---|---|
-| Leo Bodnar LBE-1420 GPSDO | 1 | GNSS-disciplined 10 MHz, complete kit with antenna. The antenna needs a view of the sky |
+| Leo Bodnar LBE-1420 GPSDO | 1 | GNSS-disciplined 10 MHz, complete kit with antenna. The antenna needs a view of the sky. Use the 20 dB attenuator supplied with it, and keep the drive level at the minimum |
 | 10 MHz lead, MMCX male to SMA male, RG316 | 1 | From the LBE-1420's SMA output to the SDR's MMCX 10 MHz input |
 
 ## C.3 Source
