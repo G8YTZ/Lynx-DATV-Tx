@@ -260,7 +260,7 @@ DEFAULT_CONFIG = {
     # MIC, the Monitoring & Information Centre (tools/ttx_mic.py): every SNMP
     # status point of this transmitter and the units listed ("ADDRESS
     # [COMMUNITY]" a line: Lynx Deck, Lynx-Edge...), a unit to a subpage.
-    "ttx_mic": {"on": False, "page": "643", "units": "", "every_min": 1},
+    "ttx_mic": {"on": False, "page": "642", "units": "", "every_min": 1},
     # SRT inputs to the switcher (switcher.py, s1 to s4): each listens on its
     # port for a Lynx Rx, a Remote Rx, a Lynx Deck or any SRT transport
     # stream, decoded all the time and ready to cut to (G8YTZ, 12 Dec 2026).
@@ -4534,11 +4534,46 @@ def ttx_mic_settings() -> dict:
     return {**DEFAULT_CONFIG["ttx_mic"], **(config.get("ttx_mic") or {})}
 
 
+MIC_LABEL = "DE,MIC:"      # the first line of every MIC page (tools/ttx_mic.py)
+
+
+def mic_tidy() -> list:
+    """MIC's pages on any number but the one it is set to, or all of them
+    with MIC off, leave the air. Moving MIC from 643 to 642 left 643 on air
+    with frozen readings, for good, until deleted by hand (G8YTZ, 26 Dec
+    2026): MIC writes its page each minute but never knew where it had
+    written before. Its pages are known by their own label, so nothing
+    else (your own pages, other feeds) is ever touched. Returns the names
+    taken off."""
+    s = ttx_mic_settings()
+    keep = f"P{int(s['page'], 16):03X}.tti" if s.get("on") and \
+        re.match(r"^[1-8][0-9A-Fa-f]{2}$", str(s.get("page") or "")) else None
+    gone = []
+    for f in sorted(TTX_DIR.glob("*.tti")) if TTX_DIR.is_dir() else []:
+        if f.name == keep:
+            continue
+        try:
+            with open(f, encoding="latin-1") as fh:
+                first = fh.readline()
+        except OSError:
+            continue
+        if first.startswith(MIC_LABEL):
+            f.unlink(missing_ok=True)
+            gone.append(f.stem)
+    if gone:
+        print(f"[mic] off the air: {' '.join(gone)}")
+        WEBSITE_WAKE.set()      # off the index too
+    return gone
+
+
 def mic_watch():
     """Every minute or so, every Lynx unit's SNMP status points onto the MIC
-    page, this transmitter's first (tools/ttx_mic.py)."""
+    page, this transmitter's first (tools/ttx_mic.py). Each round starts by
+    taking any old MIC page off the air (mic_tidy), so the first round after
+    a start clears what an older version left behind."""
     script = APP_DIR / "tools" / "ttx_mic.py"
     while True:
+        mic_tidy()
         s = ttx_mic_settings()
         wait = max(1, int(s.get("every_min") or 1)) * 60
         if s.get("on"):
@@ -4564,7 +4599,7 @@ def mic_watch():
 
 class MicRequest(BaseModel):
     on: bool
-    page: str = "643"
+    page: str = "642"
     units: str = ""
     every_min: int = 1
 
@@ -4580,7 +4615,7 @@ def api_ttx_mic():
 def api_ttx_mic_set(req: MicRequest):
     page = req.page.strip()
     if not re.match(r"^[1-8][0-9A-Fa-f]{2}$", page):
-        raise HTTPException(400, "the page is a teletext page number, such as 643")
+        raise HTTPException(400, "the page is a teletext page number, such as 642")
     no = int(page, 16)
     if no in (0x100, 0x200, 0x300):
         raise HTTPException(400, f"page {page} is LynxFax's own (index, logbook, how to watch)")
@@ -4605,6 +4640,7 @@ def api_ttx_mic_set(req: MicRequest):
     config["ttx_mic"] = {"on": req.on, "page": page.upper(), "units": "\n".join(units),
                          "every_min": max(1, min(req.every_min, 60))}
     save_config(config)
+    mic_tidy()                  # a page moved or MIC off: the old page leaves the air now
     MIC_WAKE.set()
     WEBSITE_WAKE.set()          # the index lists MIC
     return {"success": True, **api_ttx_mic()}
@@ -7244,7 +7280,7 @@ async function micPoll() {
   const busy = ids.some(id => document.activeElement === document.getElementById(id));
   if (!busy && !micTyped && Date.now() - micSaved > 4000) {
     document.getElementById('mic-on').checked = !!j.on;
-    document.getElementById('mic-page').value = j.page || '643';
+    document.getElementById('mic-page').value = j.page || '642';
     document.getElementById('mic-every').value = j.every_min || 1;
     document.getElementById('mic-units').value = j.units || '';
   }
@@ -7260,7 +7296,7 @@ async function saveMic() {
   micSaved = Date.now();
   const r = await withSaving('mic-save', () => api('POST', '/api/ttx-mic', {
     on: document.getElementById('mic-on').checked,
-    page: document.getElementById('mic-page').value.trim() || '643',
+    page: document.getElementById('mic-page').value.trim() || '642',
     units: document.getElementById('mic-units').value,
     every_min: parseInt(document.getElementById('mic-every').value) || 1}));
   if (r && r.success) micTyped = false;

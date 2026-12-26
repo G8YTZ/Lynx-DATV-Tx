@@ -25,7 +25,7 @@ Most pages make themselves. Lynx-Tx builds them from places you already keep up 
 | 300 | How to watch: a starter page, yours to edit | (a file) |
 | 400 onwards | Pages of the repeater's website (WordPress) | LynxFax website |
 | Your choice (610 onwards suggested) | Sections of the repeater's wiki page (MediaWiki) | LynxFax wiki |
-| 643 | MIC: every unit's SNMP status points | LynxFax MIC |
+| 642 | MIC: every unit's SNMP status points | LynxFax MIC |
 | 800 onwards | Met Office weather: see the Weather Guide | LynxFax weather |
 | 820 | Power cuts from your network operator: see the Power Cuts Guide | LynxFax power cuts |
 | 150 | A seasonal card, such as Christmas | (a tool) |
@@ -168,7 +168,7 @@ Open the **LynxFax MIC (Monitoring & Information Centre)** card:
 | Setting | What it does |
 |---|---|
 | Keep the MIC page up to date | Turns MIC on. |
-| Page | **643** by default. |
+| Page | **642** by default. Move it and the old page leaves the air by itself. |
 | Every (min) | How often the units are read. **1** is the default. |
 | Other units | One a line: the unit's address, then its SNMP community if it is not **lynx**. Lynx-Tx and Lynx Deck use **lynx**; Lynx-Edge's own agent uses **public** unless you have changed it: **192.168.40.103 public**. An APC UPS with a network card is just its address, **192.168.60.11**: an address that is not a Lynx unit is tried as an APC UPS (SNMP v1, community **public** unless you add another). The UPS card answers only the addresses in its own list (Configuration, Network, SNMPv1, Access Control): give the ROCK a read-only row of its own, such as **public3** for 192.168.40.100, and put that community after the address. It gets a subpage of its own: Status, charge, runtime, battery, mains in and out, load, last transfer and self-test, with the bad news in red. |
 

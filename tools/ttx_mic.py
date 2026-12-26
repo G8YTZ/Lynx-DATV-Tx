@@ -510,7 +510,7 @@ def main():
     ap.add_argument("--unit", action="append", default=[],
                     help='"ADDRESS[:PORT] [COMMUNITY]", one per unit (repeat); 127.0.0.1 is this transmitter')
     ap.add_argument("--community", default="lynx")
-    ap.add_argument("--page", default="643")
+    ap.add_argument("--page", default="642")
     ap.add_argument("--station", default="")
     ap.add_argument("--out", help="also write the TTI file here")
     ap.add_argument("--post", action="append", default=[], help="Lynx-Tx address (repeat)")
