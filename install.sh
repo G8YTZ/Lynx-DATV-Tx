@@ -349,6 +349,24 @@ if [[ "$KREL" =~ ^6\.1\.84-([0-9]+)-rk2410 ]] && [ "${BASH_REMATCH[1]}" -lt 9 ];
     warn "Kernel upgrade failed: 5.1 over HDMI needs 6.1.84-9 or later (stereo works meanwhile)"
   fi
 fi
+# Armbian's vendor kernel (the Orange Pi 5 Plus): HDMI-in sound needs a
+# build from 20 Dec 2026 or later. Until Armbian's stable repository has one,
+# the kernel packages alone come from its rolling repository (pinned, nothing
+# else); once stable catches up the pin goes by itself (tools/lynx-kernel.sh,
+# 26 Dec 2026).
+if [ -f /etc/armbian-release ] && [[ "$KREL" =~ ^6\.1\.[0-9]+-vendor-rk35xx$ ]]; then
+  sudo /usr/local/sbin/lynx-kernel tidy
+  if python3 -c "import sys,platform; sys.path.insert(0,'$APP_DIR'); import kernel_dates as k; sys.exit(0 if k.armbian_fixed(platform.release(), platform.version()) else 1)"; then
+    note "Kernel $KREL ($(uname -v | grep -oE '[A-Z][a-z]{2} +[0-9]+ [0-9:]+.*[0-9]{4}')): has the HDMI sound fixes"
+  else
+    note "Kernel $KREL is from before Armbian's HDMI sound fixes: installing a newer one, a few minutes"
+    if sudo /usr/local/sbin/lynx-kernel upgrade; then
+      CMA_REBOOT=1; note "New kernel installed: it runs after the restart"
+    else
+      warn "Kernel upgrade failed: HDMI-in sound may be silent until Armbian's kernel is built from 20 Dec 2026 or later"
+    fi
+  fi
+fi
 
 # --- 8. Direct link to the SDR ---------------------------------
 step "8/9 Direct link to the SDR ($SDR_PORT)"

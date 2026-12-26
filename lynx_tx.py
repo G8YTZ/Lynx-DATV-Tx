@@ -3336,6 +3336,14 @@ def kernel_state() -> str:
     one and no newer is installed yet, "reboot" when a newer one is
     installed but not running, else "ok"."""
     import platform
+    if re.match(r"6\.1\.\d+-vendor-rk35xx$", platform.release()):
+        # Armbian's vendor kernel (the Orange Pi 5 Plus): fixed in every build
+        # from 20 Dec 2026 (switcher.ARMBIAN_FIXED_FROM); tools/lynx-kernel.sh
+        # installs one and leaves a mark until the restart (26 Dec 2026).
+        from kernel_dates import armbian_fixed
+        if armbian_fixed(platform.release(), platform.version()):
+            return "ok"
+        return "reboot" if Path("/var/lib/lynx-kernel/pending").exists() else "old"
     m = re.match(r"6\.1\.84-(\d+)-rk2410", platform.release())
     if not m:
         return "ok"                    # not Radxa's rk2410 line: nothing to say
@@ -3364,7 +3372,7 @@ def setup_missing() -> list:
     elif subprocess.run(["sudo", "-n", "-l", str(helper)], capture_output=True).returncode != 0:
         miss.append("permission for the HDMI channel-count helper")
     if not KERNEL_HELPER.exists():
-        miss.append("the kernel updater: Update installs Radxa's newer kernel")
+        miss.append("the kernel updater: Update installs the newer kernel")
     return miss
 
 
@@ -9191,12 +9199,11 @@ function renderUpdate(u) {
     kb.dataset.auto = (u.kernel === 'old' && u.kernel_helper) ? '1' : '';
     kb.style.cursor = kb.dataset.auto === '1' ? 'pointer' : 'help';
     kb.title = u.kernel === 'reboot'
-      ? 'A newer kernel is installed: restart the ROCK to run it (5.1 over HDMI needs it).'
-      : "Radxa's newer kernel (6.1.84-9) fixes 5.1 sound over the HDMI input. "
+      ? 'A newer kernel is installed: restart the board to run it (5.1 over HDMI needs it).'
+      : "A newer kernel fixes 5.1 sound over the HDMI input. "
         + (u.kernel_helper ? 'Click to install it now (TX off first): a few minutes, then the ROCK restarts. '
              + '(An Update also installs it.)'
-           : 'On the ROCK:\\n\\nsudo apt update\\nsudo apt install linux-image-rock-5t linux-headers-rock-5t\\n'
-             + 'sudo reboot\\n\\n(not U-Boot), or run the installer again.');
+           : 'Run the installer again:\\n\\ncd ~/lynx-tx && ./install.sh');
   }
   if (u.error) {
     b.style.background = '#b45309'; b.title = u.error;
@@ -9214,7 +9221,7 @@ async function kernelNow() {
   const kb = $('kernel-badge');
   if (!kb || kb.dataset.auto !== '1') return;
   if (cfg && cfg.transmitting) { alert('Take the transmitter off air first (TX Off).'); return; }
-  if (!confirm("Install Radxa's newer kernel now? It takes a few minutes, then the ROCK restarts "
+  if (!confirm("Install the newer kernel now? It takes a few minutes, then the board restarts "
                + 'by itself (about a minute). Do not switch it off meanwhile.')) return;
   const j = await api('POST', '/api/kernel/upgrade');     // a refusal is shown by api()
   if (j.success) { kb.textContent = 'Installing kernel...'; kb.style.cursor = 'wait'; kb.dataset.auto = ''; }
@@ -9230,7 +9237,7 @@ async function applyUpdate() {
   if (cfg && cfg.transmitting) { alert('Take the transmitter off air first (TX Off), then update.'); return; }
   const list = $('version-badge').title;
   const kmsg = ($('kernel-badge') && $('kernel-badge').dataset.auto === '1')
-    ? "Update Lynx-Tx and Radxa's kernel now? The kernel takes a few minutes, then the ROCK restarts: "
+    ? "Update Lynx-Tx and its kernel now? The kernel takes a few minutes, then the board restarts: "
       + 'the page comes back in about 5 minutes.\\n\\n'
     : 'Update Lynx-Tx now? It restarts, and the page comes back in about 20 seconds.\\n\\n';
   if (!confirm(kmsg + list)) return;

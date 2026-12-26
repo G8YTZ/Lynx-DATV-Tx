@@ -364,21 +364,7 @@ def hdmi_sound_desc(live):
 # fixed or not, so the build date tells them apart: every 6.1 vendor
 # kernel built from that branch since carries it (the first seen: trunk.181,
 # built 24 Dec 2026, git 0717bb9). Their 6.12 kernel does not have it yet.
-ARMBIAN_FIXED_FROM = (2026, 12, 20)
-
-
-def _armbian_fixed(release: str, version: str) -> bool:
-    import re, time
-    if not re.match(r"6\.1\.\d+-vendor-rk35xx$", release):
-        return False
-    m = re.search(r"\b([A-Z][a-z]{2}) +(\d{1,2}) [\d:]+ (?:[A-Z]{2,5} )?(\d{4})\b", version)
-    if not m:
-        return False
-    try:
-        t = time.strptime(f"{m.group(1)} {m.group(2)} {m.group(3)}", "%b %d %Y")
-    except ValueError:
-        return False
-    return (t.tm_year, t.tm_mon, t.tm_mday) >= ARMBIAN_FIXED_FROM
+from kernel_dates import ARMBIAN_FIXED_FROM, armbian_fixed as _armbian_fixed  # noqa: E402,F401
 
 
 def _fixed_hdmirx_driver() -> bool:
