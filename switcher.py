@@ -350,20 +350,47 @@ def hdmi_sound_desc(live):
 # declares), read by tools/lynx-hdmirx-audio.sh. AC-3 5.1 or 2.0 follows
 # that, never the sound itself. In stereo (AAC) mode the same 8 channels
 # are taken and 5.1 is folded down to the pair (18 Dec 2026).
-# Needs Radxa's kernel 6.1.84-9-rk2410 or later: older drivers set a
+# Needs Radxa's kernel 6.1.84-9-rk2410 or later, or an Armbian vendor
+# kernel built from 20 Dec 2026 (the Orange Pi 5 Plus): older drivers set a
 # multichannel override that starved the receiver's audio buffer (their fix
 # cd3a74e; see docs/rk3588-hdmirx-multichannel.md). With an older kernel,
 # stereo. Measured channel by channel through the Tx: FL FR LFE FC RL RR in
 # slots 0-5 for 5.1, L R in 0 and 1 for stereo.
 
 
+# Armbian's vendor kernel (the Orange Pi 5 Plus) took the same fix from
+# G8YTZ's pull request, armbian/linux-rockchip#653, merged into
+# rk-6.1-rkr7.2 on 19 Dec 2026. Its kernels all say 6.1.172-vendor-rk35xx,
+# fixed or not, so the build date tells them apart: every 6.1 vendor
+# kernel built from that branch since carries it (the first seen: trunk.181,
+# built 24 Dec 2026, git 0717bb9). Their 6.12 kernel does not have it yet.
+ARMBIAN_FIXED_FROM = (2026, 12, 20)
+
+
+def _armbian_fixed(release: str, version: str) -> bool:
+    import re, time
+    if not re.match(r"6\.1\.\d+-vendor-rk35xx$", release):
+        return False
+    m = re.search(r"\b([A-Z][a-z]{2}) +(\d{1,2}) [\d:]+ (?:[A-Z]{2,5} )?(\d{4})\b", version)
+    if not m:
+        return False
+    try:
+        t = time.strptime(f"{m.group(1)} {m.group(2)} {m.group(3)}", "%b %d %Y")
+    except ValueError:
+        return False
+    return (t.tm_year, t.tm_mon, t.tm_mday) >= ARMBIAN_FIXED_FROM
+
+
 def _fixed_hdmirx_driver() -> bool:
     """Radxa fixed it themselves (cd3a74e, Sep 2026: "fix 5.1-channel audio
     capture", the same change), shipped in kernel 6.1.84-9-rk2410: 5.1
-    confirmed on the ROCK with it, 17 Dec 2026. Or the Lynx lab build."""
+    confirmed on the ROCK with it, 17 Dec 2026. Armbian's vendor kernel
+    built since the fix went in (above). Or the Lynx lab build."""
     import platform, re
     m = re.match(r"6\.1\.84-(\d+)-rk2410", platform.release())
     if m and int(m.group(1)) >= 9:
+        return True
+    if _armbian_fixed(platform.release(), platform.version()):
         return True
     try:
         return Path("/sys/module/rk_hdmirx_lab/parameters/lab_ovr").read_text().strip() == "0"
