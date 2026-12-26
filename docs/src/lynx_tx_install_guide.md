@@ -10,7 +10,7 @@ version: Version 1.7  ·  G8YTZ / EI3IOB  ·  December 2026
 - **The board:** A Radxa ROCK 5T, 8 GB or more, or an Orange Pi 5 Plus, 4 GB or more. Either mixes, encodes and modulates: the whole transmitter except the RF. Both use the same RK3588 chip and the same installer; this guide says "the board" where either will do.
 - **Its power supply:** For the ROCK, a 12 V DC supply (it takes 9 to 20 V); RS PRO ECD-65-12, 12 V 5 A, is the one in use. For the Orange Pi, the Raspberry Pi 27 W USB-C supply (SC1149), into the far-right USB-C socket seen from the HDMI side (not the USB-C on the other side).
 - **A heatsink:** For the ROCK, Radxa Heatsink 6240B (with fan) or 4025A (fanless); for the Orange Pi, a copper heatsink (Appendix C) or Orange Pi's official one. In a closed cabinet, choose one with a fan.
-- **A microSD card** for the board, 32 GB or more and A2-rated (SanDisk Extreme, Samsung PRO Plus). Cheap cards make the install painfully slow. For a repeater, an NVMe drive instead (Appendix A covers the ROCK).
+- **A microSD card** for the board, 128 GB recommended (room for the media player's clips; 32 GB is the least) and A2-rated (SanDisk Extreme, Samsung PRO Plus). Cheap cards make the install painfully slow. For a repeater, an NVMe drive instead (Appendix A covers the ROCK).
 - **An SDR:** A PlutoSky R2 (preferred) or a LibreSDR, running Evariste F5OEO's [Tezuka firmware](https://github.com/F5OEO/tezuka_fw/releases) v0.3.24 or later, with a 5 V USB-C supply of its own (a Raspberry Pi 5 supply is ideal) and its own microSD card.
 - **Two Cat 6 leads:** One from the board to your LAN, one from the board to the SDR.
 - **A computer** on the same network, to write the card, log in and use the web page.
@@ -573,7 +573,7 @@ Part numbers marked **TBC** are still to be filled in.
 | *or* Orange Pi 5 Plus (RK3588) | 1 | 4 GB is enough: on the bench, everything on air (4K second programme, 5.1) used under 0.7 GB, 33 °C. Ethernet sockets the other way round from the ROCK (5.2) |
 | Orange Pi 5 Plus power supply | 1 | Raspberry Pi 27 W USB-C supply, SC1149 (5.1 V 5 A), into the far-right USB-C seen from the HDMI side |
 | Heatsink for the Orange Pi | 1 | A copper RK3588 heatsink is in use, and works very well: [AliExpress item 1005006205368963](https://www.aliexpress.com/item/1005006205368963.html). Orange Pi's official heatsink also fits |
-| microSD card or NVMe SSD | 1 | Card: 32 GB+, A2 (both boards have a card slot). NVMe for a repeater (Appendix A); a 500 GB WD Blue is in use |
+| microSD card or NVMe SSD | 1 | Card: 128 GB recommended, for media (32 GB the least), A2; both boards have a card slot. NVMe for a repeater (Appendix A); a 500 GB WD Blue is in use |
 | SDR: PlutoSky R2 or LibreSDR | 1 | Tezuka firmware v0.3.24 or later |
 | microSD card for the SDR | 1 | 8 GB or more, FAT32. Not needed on a PlutoSky running from flash (Appendix B) |
 | Cat 6 patch lead | 2 | Board to SDR (the direct link), board to the LAN |
