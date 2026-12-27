@@ -455,28 +455,28 @@ A file the repository tracks was changed on the ROCK, so git will not switch bra
 | 1.4 | 1 December 2026 | `mem=3584M` replaces `mem=4G`, which still left 258 MB above 4 GB (11.11) |
 | 1.5 | 11 December 2026 | Back on air by itself after a restart (7); the Update button, the main and beta branches and the 500 MB log cap (7); a log filling with decoder messages (11.13); local changes stopping an install (11.14) |
 | 1.6 | 21 December 2026 | The Lynx receivers named: the Lynx DATV Receiver, Lynx for Enigma2 (Zgemma) and, over the internet, Lynx for Apple TV (1.1, 8) |
-| 1.7 | 26 December 2026 | The Orange Pi 5 Plus: Armbian (2.2, 3.2), its own wiring diagram, its Ethernet sockets the other way round from the ROCK (red warnings in 1.2, 2.2, 5.2), power and parts (Appendix C); a 128 GB card; NVMe 512 GB for a repeater (A); the repeater case and its cooling (C.5) |
+| 1.7 | 27 December 2026 | The Orange Pi 5 Plus: Armbian (2.2, 3.2), its own wiring diagram, its Ethernet sockets the other way round from the ROCK (red warnings in 1.2, 2.2, 5.2), power and parts (Appendix C); a 128 GB card; NVMe 512 GB for a repeater (A), with the Orange Pi's steps (A.6); the repeater case and its cooling (C.5) |
 
 # Appendix A. Moving from a microSD Card to NVMe
 
 For a repeater, or anything left running unattended. Cards wear out and fail without warning; an NVMe drive does not. 512 GB is more than enough.
 
-> The steps below are for the ROCK 5T. The Orange Pi 5 Plus also has a full-length M.2 2280 slot; its steps will be added once tried.
+The two boards do it differently. The Orange Pi copies its running system across, settings and all (A.6), so set it up on the card first if you like. The ROCK starts afresh on the NVMe (A.1 to A.5).
 
-## A.1 What You'll Need
+## A.1 ROCK 5T: What You'll Need
 
 - An M.2 2280 NVMe drive, 512 GB (a WD Blue, now sold as SanDisk, is in use).
 - The working microSD card from Section 2, and the image file you wrote to it.
 
-## A.2 Update the Boot Loader
+## A.2 ROCK 5T: Update the Boot Loader
 
 So the ROCK can start from NVMe: `sudo rsetup`, then **System Maintenance**, **Update SPI Bootloader**, choose the ROCK 5T one, and confirm.
 
-## A.3 Fit the Drive and Check It
+## A.3 ROCK 5T: Fit the Drive and Check It
 
 Power off, fit the drive, power on from the card. `lsblk` should list `nvme0n1`.
 
-## A.4 Copy the Image onto It
+## A.4 ROCK 5T: Copy the Image onto It
 
 Put the downloaded `.img.xz` on the ROCK (`scp` from your computer), then, checking `nvme0n1` really is the drive, as this erases it:
 
@@ -484,9 +484,45 @@ Put the downloaded `.img.xz` on the ROCK (`scp` from your computer), then, check
 xzcat rock-5t_bookworm_kde_r7.output_512.img.xz | sudo dd of=/dev/nvme0n1 bs=1M status=progress
 ```
 
-## A.5 Remove the Card and Start Again
+## A.5 ROCK 5T: Remove the Card and Start Again
 
 Power off, take the card out, and power on. It now starts from the NVMe: carry on from Section 3 as for a new ROCK. Keep the slot empty from now on: a card left in, or put back later, is started in preference to the NVMe.
+
+## A.6 Orange Pi 5 Plus: Copy the Running System Across
+
+Armbian's own installer copies the whole system from the card to the NVMe: Lynx-Tx, its settings, your media, and the kernel with the HDMI sound fixes. The boot loader goes into the board's own flash, so no card is needed afterwards. The card is not changed: keep it as your backup. The copy took about four minutes on the bench; the transmitter is off air while it runs.
+
+Power off, fit the drive in the M.2 2280 slot under the board, and power on from the card. Check that the board sees the drive and its flash:
+
+```
+lsblk; cat /proc/mtd
+```
+
+`nvme0n1` should be in the first list, and `mtd0` in the second. Then stop the transmitter and start the installer:
+
+```
+sudo systemctl stop lynx-tx
+sudo armbian-install
+```
+
+- **Destination disk:** `nvme0n1`. Everything on it is erased.
+- **How it should boot:** "Boot from SPI/MTD flash, system on this disk". Not the choice that keeps booting from the current media, which would still need the card.
+- **Root filesystem:** `ext4`.
+- **Encrypt the root filesystem?** Choose **No** (Encrypt is highlighted: press Tab first). An encrypted transmitter waits for a passphrase after every power cut.
+- **The warning:** It should name `nvme0n1` and the SPI/MTD flash. If so, choose "Erase and install". If it does not mention SPI/MTD flash, cancel and start again.
+
+!> Do not cut the power while it runs. It writes the boot loader to the board's flash, which the board reads before the card.
+
+When it says "finished successfully", choose OK and shut down with `sudo poweroff`. Unplug the power, **take the card out**, and power on. Then check it:
+
+```
+findmnt -no SOURCE /
+systemctl is-active lynx-tx
+```
+
+The first should name `nvme0n1`, and the second say `active`.
+
+> The card is a complete copy of your transmitter, with its callsign, passwords and stream keys. Do not lend it or give it to another builder.
 
 # Appendix B. PlutoSky R2: Running Tezuka from Flash
 
@@ -579,7 +615,7 @@ Part numbers marked **TBC** are still to be filled in.
 | *or* Orange Pi 5 Plus (RK3588) | 1 | 4 GB is enough: on the bench, everything on air (4K second programme, 5.1) used under 0.7 GB, 33 °C. Ethernet sockets the other way round from the ROCK (5.2) |
 | Orange Pi 5 Plus power supply | 1 | Raspberry Pi 27 W USB-C supply, SC1149 (5.1 V 5 A), into the far-right USB-C seen from the HDMI side. In a repeater case: C.5 |
 | Heatsink for the Orange Pi | 1 | A copper RK3588 heatsink is in use, and works very well: [AliExpress item 1005006205368963](https://www.aliexpress.com/item/1005006205368963.html). Orange Pi's official heatsink also fits |
-| microSD card or NVMe SSD | 1 | Card: 128 GB (room for media), A2; both boards have a card slot. For a repeater, NVMe in the board's full-length M.2 2280 slot, for reliability: 512 GB is more than enough; a WD Blue (SanDisk) is in use on the ROCK (Appendix A) |
+| microSD card or NVMe SSD | 1 | Card: 128 GB (room for media), A2; both boards have a card slot. For a repeater, NVMe in the board's full-length M.2 2280 slot, for reliability: 512 GB is more than enough; a WD Blue (SanDisk) is in use on the ROCK, and an Integral M2 Series 250 GB on the Orange Pi (Appendix A) |
 | SDR: PlutoSky R2 or LibreSDR | 1 | Tezuka firmware v0.3.24 or later |
 | microSD card for the SDR | 1 | 8 GB or more, FAT32. Not needed on a PlutoSky running from flash (Appendix B) |
 | Cat 6 patch lead | 2 | Board to SDR (the direct link), board to the LAN |
