@@ -1520,6 +1520,11 @@ def start_camera(bars=False):
     cam_sv["started"] = cam_sv["frame"] = time.monotonic()
     cam_sv["run_since"] = None
     tap_cam(p)
+    log(f"HDMI pipeline: {desc}")
+    try:
+        tap_stages(p)
+    except Exception as e:
+        log(f"HDMI stages: cannot measure ({e})")
     p.set_state(Gst.State.PLAYING)
     if pipes["bars"] is None:
         state["camera"] = "live"
@@ -1599,6 +1604,70 @@ _hdmi_arrived = _hdmi_guard(lambda buf: hdmi_meter.arrived(_hdmi_print(buf), tim
 _hdmi_taken = _hdmi_guard(
     lambda buf: hdmi_meter.taken(_hdmi_print(buf)) if state.get("camera") == "live" else None)
 prog.get_by_name("src_cam").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_taken)
+
+
+# Where along the HDMI pipeline are they lost? Each stage's pictures, how old
+# they are there (against the capture's own stamp), and the time in each
+# converter. At the source also the step between the driver's stamps and
+# between its numbers: 80 ms steps mean the driver itself delivered half.
+_stages = []
+
+
+def _stage_probe(p, el, pad):
+    st = {"name": f"{el.get_factory().get_name()}{'' if pad.get_direction() == Gst.PadDirection.SRC else ' in'}",
+          "n": 0, "age": 0.0, "worst": 0.0, "pts": None, "steps": {}, "seq": None, "seqs": {}}
+    first = el.get_factory().get_name() == "v4l2src"
+
+    def probe(pd, info):
+        b = info.get_buffer()
+        st["n"] += 1
+        pts = b.pts
+        if pts != Gst.CLOCK_TIME_NONE:
+            age = (SYSCLOCK.get_time() - p.get_base_time() - pts) / 1e6
+            st["age"] += age
+            st["worst"] = max(st["worst"], age)
+            if first:
+                if st["pts"] is not None:
+                    k = round((pts - st["pts"]) / 1e6 / 10) * 10
+                    st["steps"][k] = st["steps"].get(k, 0) + 1
+                if st["seq"] is not None:
+                    k = b.offset - st["seq"]
+                    st["seqs"][k] = st["seqs"].get(k, 0) + 1
+                st["pts"], st["seq"] = pts, b.offset
+        return Gst.PadProbeReturn.OK
+    pad.add_probe(Gst.PadProbeType.BUFFER, probe)
+    return st
+
+
+def tap_stages(p):
+    """In order from the source, following the links."""
+    _stages.clear()
+    it, src = p.iterate_sources(), None
+    ok, src = it.next()
+    if ok != Gst.IteratorResult.OK:
+        return
+    pad = src.get_static_pad("src")
+    while pad is not None:
+        _stages.append(_stage_probe(p, pad.get_parent_element(), pad))
+        peer = pad.get_peer()
+        el = peer.get_parent_element() if peer is not None else None
+        pad = el.get_static_pad("src") if el is not None else None
+    log("HDMI stages: clock " + (p.get_pipeline_clock().get_name() if hasattr(p, "get_pipeline_clock") else "?"))
+
+
+def report_stages():
+    if _stages and _stages[0]["n"]:
+        f = _stages[0]
+        log("HDMI stages, pictures in 10 s and age: " + " > ".join(
+            f"{s['name']} {s['n']} ({s['age'] / max(1, s['n']):.0f}/{s['worst']:.0f} ms)" for s in _stages)
+            + f" | stamp steps ms {f['steps']}, number steps {f['seqs']}, load {os.getloadavg()[0]:.1f}")
+        for s in _stages:
+            s.update(n=0, age=0.0, worst=0.0)
+        f["steps"], f["seqs"] = {}, {}
+    return True
+
+
+GLib.timeout_add_seconds(10, report_stages)
 
 
 def report_hdmi_smooth():
