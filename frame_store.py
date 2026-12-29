@@ -23,6 +23,10 @@ MIDDLE = 60.0
 SEEN = 30.0         # this far from the middle: put right now, moving or not
 UNSEEN = 24.0       # this far: put right if the picture is standing still
 START = MIDDLE - FRAME / 2      # the first picture's wait, to start near the middle
+SMOOTH = 0.02       # the average is over about 2 s, so a few late pictures cannot swing it
+SETTLE = 100        # ticks before a new average is trusted
+AGAIN = 7500        # ticks (5 minutes) between unseen corrections: on a test card it
+                    # skipped and repeated in turn (GB3JT, 29 Dec 2026)
 LOST = 200.0        # no pictures for this long: the source has gone
 DEPTH = 9           # never hold more than this (a tick can run a few pictures late)
 
@@ -34,6 +38,8 @@ class FrameStore:
         self.last = None            # what went out last
         self.last_in = None
         self.wait = None            # smoothed
+        self.known = 0              # ticks in the average
+        self.since = AGAIN          # ticks since the last correction
         self.clear()
 
     def clear(self):
@@ -91,20 +97,26 @@ class FrameStore:
             self.wait = None
             return self.last[0], False
         age = now - self.q[0][1]
-        self.wait = age if self.wait is None else self.wait + (age - self.wait) * 0.1
+        if self.wait is None:
+            self.wait, self.known = age, 0
+        self.known += 1
+        self.since += 1
+        self.wait += (age - self.wait) * max(SMOOTH, 1.0 / self.known)
         off = self.wait - MIDDLE
-        if not first and self.last is not None:
-            still = abs(off) >= UNSEEN and self._still()
+        if self.known > SETTLE and self.last is not None:
+            still = abs(off) >= UNSEEN and self.since > AGAIN and self._still()
             if off <= -SEEN or (off <= -UNSEEN and still):
                 self.repeated += 1              # the source is slow: this one waits a tick
                 self.unseen += still
                 self.wait += FRAME
+                self.since = 0
                 return self.last[0], False
             if (off >= SEEN or (off >= UNSEEN and still)) and len(self.q) > 1:
                 self.q.popleft()                # the source is fast: one never shown
                 self.skipped += 1
                 self.unseen += still
                 self.wait -= FRAME
+                self.since = 0
                 age = now - self.q[0][1]
         self.lo, self.hi = min(self.lo, age), max(self.hi, age)
         self.total += age
