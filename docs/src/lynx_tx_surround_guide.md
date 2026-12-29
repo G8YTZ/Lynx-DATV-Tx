@@ -63,7 +63,7 @@ A Raspberry Pi sends RGB, which has to be converted before encoding. Until 29 De
 The mixer writes its HDMI figures to its own log file every 10 seconds:
 
 ```
-grep "HDMI smooth" /tmp/lynx-tx-pipeline.log | tail -12
+grep "HDMI smooth" /tmp/lynx-mixer.log | tail -12
 ```
 
 With a moving picture at 25p, look for about 250 pictures in, with none dropped by the driver.
@@ -79,7 +79,7 @@ The source and the Tx run on separate clocks, which slowly drift past each other
 There's nothing to set. To see it at work:
 
 ```
-grep "Frame store" /tmp/lynx-tx-pipeline.log | tail -12
+grep "Frame store" /tmp/lynx-mixer.log | tail -12
 ```
 
 If you ever need to turn it off, add `frame_store: false` to `config/lynx_tx.yaml` and restart Lynx-Tx.
@@ -97,7 +97,7 @@ If a small error remains that the source can't correct, add this to the `encoder
 If the sound is ever out by a second or more, don't try to trim it. Save the log first, then restart Lynx-Tx:
 
 ```
-cp /tmp/lynx-tx-pipeline.log ~/lipsync.txt
+cp /tmp/lynx-mixer.log ~/lipsync.txt
 sudo systemctl restart lynx-tx
 ```
 
