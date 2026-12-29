@@ -150,6 +150,7 @@ ap.add_argument("--chat-room", default="",
 ap.add_argument("--chat-hidden", default="/tmp/lynx-chat-hidden.json",
                 help="the keeper's list of hidden chat senders")
 a = ap.parse_args()
+import frame_sync
 import hdmi_smooth
 import lynx_syslog
 try:
@@ -272,7 +273,8 @@ def _slate_png():
 # Every HDMI picture is used, however late it reaches the hand-over: by
 # default a late one is dropped, and the converter told to skip some to catch
 # up. The programme takes the latest picture anyway.
-CAM_SINK = "channel=cam qos=false max-lateness=-1"
+# Held back by the frame synchroniser (frame_sync.py), from the middle of its range.
+CAM_SINK = f"channel=cam name=camout qos=false max-lateness=-1 ts-offset={int(frame_sync.MIDDLE * 1e6)}"
 
 # RGB from HDMI (a Lynx Deck straight in) is copied into ordinary memory
 # before it is converted. Converted where it lay it took 36 ms a picture,
@@ -1633,8 +1635,56 @@ def _hdmi_print(buf):
 
 _hdmi_captured = _hdmi_guard(lambda buf: hdmi_meter.captured(buf.offset))
 _hdmi_arrived = _hdmi_guard(lambda buf: hdmi_meter.arrived(_hdmi_print(buf), time.monotonic()))
-_hdmi_taken = _hdmi_guard(
-    lambda buf: hdmi_meter.taken(_hdmi_print(buf)) if state.get("camera") == "live" else None)
+
+
+# The frame synchroniser (frame_sync.py): the hold is the sink's own ts-offset.
+cam_sync = {"fs": frame_sync.FrameSync(), "p": None, "last": None}
+
+
+def _sync_reset(p):
+    cam_sync.update(fs=frame_sync.FrameSync(), p=p, last=None)
+
+
+def _one_in_two(pad, info):
+    """A 50 a second source (an ATEM at 1080p50): every second picture goes
+    on, always the same one of each pair, so 25p material keeps its order."""
+    pts = info.get_buffer().pts
+    last = cam_sync["last"]
+    if last is not None and 0 <= pts - last < 30 * Gst.MSECOND:
+        return Gst.PadProbeReturn.DROP
+    cam_sync["last"] = pts
+    return Gst.PadProbeReturn.OK
+
+
+def _sync_picture(pad, info):
+    p, lo = cam_sync["p"], cam_sv.get("lo")
+    if p is not None and lo:
+        cam_sync["fs"].picture((p.get_base_time() + info.get_buffer().pts + lo) / 1e6)
+    return Gst.PadProbeReturn.OK
+
+
+def _sync_update():
+    p = cam_sync["p"]
+    if p is not None and (p is pipes.get("cam")):
+        fs = cam_sync["fs"]
+        steps, hold = fs.steps, fs.update()
+        if hold is not None:
+            p.get_by_name("camout").set_property("ts-offset", int(hold * 1e6))
+            log(f"HDMI sync: hold {hold:.0f} ms (was {fs.error:+.0f} ms off)"
+                + (", one picture stepped" if fs.steps != steps else ""), routine="hdmi_sync")
+    return True
+
+
+GLib.timeout_add(1000, _sync_update)
+
+
+def _hdmi_take(buf):
+    cam_sync["fs"].ticked(SYSCLOCK.get_time() / 1e6)
+    if state.get("camera") == "live":
+        hdmi_meter.taken(_hdmi_print(buf))
+
+
+_hdmi_taken = _hdmi_guard(_hdmi_take)
 prog.get_by_name("src_cam").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_taken)
 
 
@@ -1741,17 +1791,22 @@ def _cam_latency():
     to the programme. The HDMI sound is held back by the same (G8YTZ, 17 Dec
     2026: sound 400 ms early from a Lynx Deck over HDMI)."""
     p = pipes.get("cam")
-    if p is None or state.get("camera") != "live":
-        cam_sv.pop("lat_timer", None)
-        return False                    # stops; the next camera start sets it again
+    if p is None:
+        return True                     # none now: it runs on for the next one
+    # Asked while the slate is still up too: it once stopped then, and a
+    # camera that took 10 s to settle had its sound 55 ms early for good
+    # (GB3OO, 29 Dec 2026).
     q = Gst.Query.new_latency()
     if p.query(q):
         live, lo, hi = q.parse_latency()
         if not live or lo == 0:
             return True                 # not worked out yet (read 0 at times): again in 5 s
-        lat = int(lo) + a.hdmi_sound_delay_ms * 1_000_000
+        cam_sv["lo"] = int(lo)          # the frame synchroniser's
+        # The sound waits for the middle of the synchroniser's hold: within
+        # 24 ms of the picture at most, and never moved about on air.
+        lat = int(lo) + int(frame_sync.MIDDLE * 1e6) + a.hdmi_sound_delay_ms * 1_000_000
         if abs(lat - cam_sv.get("latency", -1)) > 5_000_000:
-            log(f"camera: pictures {lo / 1e6:.0f} ms behind capture"
+            log(f"camera: pictures {lo / 1e6 + frame_sync.MIDDLE:.0f} ms behind capture"
                 + (f", {a.hdmi_sound_delay_ms:+d} ms trim" if a.hdmi_sound_delay_ms else "")
                 + ": the HDMI sound held back to match")
         cam_sv["latency"] = max(0, lat)
@@ -1776,7 +1831,10 @@ def tap_cam(p):
         if ok != Gst.IteratorResult.OK:
             break
         if el.get_name() == "camgate":                  # before the gate: counts a parked capture too
+            _sync_reset(p)
+            el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, _one_in_two)
             el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, _cam_frame)
+            el.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _sync_picture)
             el.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_arrived)
         elif el.get_factory() and el.get_factory().get_name() == "v4l2src":
             el.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_captured)
