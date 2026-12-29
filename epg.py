@@ -145,10 +145,26 @@ def programmes(triggers: dict) -> list:
     return out
 
 
+def event_end(e: dict) -> datetime.datetime:
+    return e["start"] + datetime.timedelta(
+        seconds=e["seconds"] if "seconds" in e else e["minutes"] * 60)
+
+
+def set_end(e: dict, end: datetime.datetime):
+    """The event's length, to the second; minutes, rounded up, for showing."""
+    e["seconds"] = max(0, int((end - e["start"]).total_seconds()))
+    e["minutes"] = -(-e["seconds"] // 60)
+
+
 def schedule(progs: list, tz, now: datetime.datetime, days: int = 8) -> list:
     """The events from the one running now to `days` ahead: start (UTC),
-    minutes, title. Local times through tz, so BST is right on both sides
-    of a change."""
+    seconds, minutes, title, id. Local times through tz, so BST is right on
+    both sides of a change.
+
+    A Lynx Deck (1.11 and later) gives the start's seconds ("ss") and the
+    length in seconds, so a receiver's now and next changes on the clip's
+    first frame (Justin, 29 Dec 2026: the pop-up came up to a minute early);
+    Companion and an older Deck give minutes only, as before."""
     utc = datetime.timezone.utc
     today = now.astimezone(tz).date()
     starts = []
@@ -157,27 +173,34 @@ def schedule(progs: list, tz, now: datetime.datetime, days: int = 8) -> list:
         js_day = (d.weekday() + 1) % 7               # Python Monday 0 -> JS Sunday 0
         for p in progs:
             if js_day in p["days"]:
-                local = datetime.datetime(d.year, d.month, d.day, p["hh"], p["mm"], tzinfo=tz)
+                local = datetime.datetime(d.year, d.month, d.day, p["hh"], p["mm"],
+                                          int(p.get("ss") or 0), tzinfo=tz)
                 starts.append((local.astimezone(utc), p))
     starts.sort(key=lambda s: s[0])
     events = []
+    in_minute = {}                       # programmes already starting in that minute
     horizon = now + datetime.timedelta(days=days)
     for i, (start, p) in enumerate(starts):
-        minutes = p["minutes"] or DEFAULT_MINUTES
-        end = start + datetime.timedelta(minutes=minutes)
+        nth = in_minute.get(event_id(start), 0)
+        in_minute[event_id(start)] = nth + 1
+        end = start + datetime.timedelta(
+            seconds=p.get("seconds") or (p["minutes"] or DEFAULT_MINUTES) * 60)
         if i + 1 < len(starts) and starts[i + 1][0] < end:
             end = starts[i + 1][0]                   # never into the next one
         if end <= now or start >= horizon or end <= start:
             continue
-        events.append({"start": start, "minutes": int((end - start).total_seconds() // 60),
-                       "title": p["title"]})
+        e = {"start": start, "title": p["title"], "id": event_id(start, nth)}
+        set_end(e, end)
+        events.append(e)
     return events
 
 
-def event_id(start: datetime.datetime) -> int:
+def event_id(start: datetime.datetime, nth: int = 0) -> int:
     """Stable for the same slot, unique within the 8 days (minutes, mod 65536:
-    repeats every 45 days)."""
-    return int(start.timestamp() // 60) % 0xFFFF + 1
+    repeats every 45 days). nth: a second or later programme starting in the
+    same minute, put 11 days on, past the 8 the guide holds (3 is the Media
+    player's clip in a gap: a programme can start later in that minute)."""
+    return (int(start.timestamp() // 60) + 16000 * nth) % 0xFFFF + 1
 
 
 def media_title(name: str) -> str:
@@ -233,7 +256,7 @@ def with_media(events: list, media, now: datetime.datetime, gap=None):
         gap["end"] = end
     current = None
     for e in out:
-        end = e["start"] + datetime.timedelta(minutes=e["minutes"])
+        end = event_end(e)
         if e["start"] <= now < end:
             current = (e, end)
             break
@@ -242,14 +265,14 @@ def with_media(events: list, media, now: datetime.datetime, gap=None):
         if current:
             e, end = current
             start = max(e["start"], min(since, minute))
-            e.update(id=event_id(e["start"]), start=start, title=media["title"],
-                     text=media.get("text", ""),
-                     minutes=int((end - start).total_seconds() // 60))
+            e.update(id=e.get("id") or event_id(e["start"]), start=start, title=media["title"],
+                     text=media.get("text", ""))
+            set_end(e, end)
             if gap and gap["end"] > e["start"]:
                 gap["end"] = e["start"]
         else:
             if not gap or gap.get("title") != media["title"] or gap["end"] <= now:
-                gap = {"id": event_id(min(since, minute)), "start": min(since, minute)}
+                gap = {"id": event_id(min(since, minute), 3), "start": min(since, minute)}
             gap.update(title=media["title"], text=media.get("text", ""),
                        end=nxt or minute.replace(minute=0) + datetime.timedelta(hours=6))
         # The whole guide follows the clip (Justin, 9 Dec 2026): it repeats until
@@ -259,12 +282,13 @@ def with_media(events: list, media, now: datetime.datetime, gap=None):
         after = current[1] if current else gap["end"]
         for e in out:
             if e["start"] >= after:
-                e.update(id=event_id(e["start"]), title=media["title"],
+                e.update(id=e.get("id") or event_id(e["start"]), title=media["title"],
                          text="Continues on the media player")
     if gap and gap["end"] > now and gap["end"] > gap["start"]:
-        out.append({"id": gap["id"], "start": gap["start"], "title": gap["title"],
-                    "text": gap.get("text", ""),
-                    "minutes": int((gap["end"] - gap["start"]).total_seconds() // 60)})
+        e = {"id": gap["id"], "start": gap["start"], "title": gap["title"],
+             "text": gap.get("text", "")}
+        set_end(e, gap["end"])
+        out.append(e)
         out.sort(key=lambda e: e["start"])
     else:
         gap = None
@@ -329,7 +353,7 @@ def with_stations(events: list, segments: list, now: datetime.datetime, gone: di
     for e in events:
         eid = e.get("id") or event_id(e["start"])
         start = e["start"]
-        end = start + datetime.timedelta(minutes=e["minutes"])
+        end = event_end(e)
         for a, b, sg in spans:
             if sg["end"] is None and a <= start < b:
                 start = min(b, end)          # due while a station is on: after it
@@ -405,4 +429,4 @@ if __name__ == "__main__":
     now = datetime.datetime.now(datetime.timezone.utc)
     tz = zoneinfo.ZoneInfo("Europe/London")
     for e in schedule(progs, tz, now, days=1)[:30]:
-        print(f"  {e['start'].astimezone(tz):%a %H:%M}  {e['minutes']:3d} min  {e['title']}")
+        print(f"  {e['start'].astimezone(tz):%a %H:%M:%S}  {e['minutes']:3d} min  {e['title']}")

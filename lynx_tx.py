@@ -4343,8 +4343,9 @@ def media_guide_watch():
 
 
 def epg_watch():
-    """Every 30 minutes while the guide is on: Companion asked again, and the
-    8 days rolled on."""
+    """While the guide is on, the source asked again and the 8 days rolled on:
+    Companion every 30 minutes, a Lynx Deck every 5 (a small question, and a
+    clip moved or replaced there is soon right on air)."""
     while True:
         try:
             if (config.get("epg") or {}).get("guide"):
@@ -4354,7 +4355,7 @@ def epg_watch():
                     start_tx()              # first schedule: put the guide on air
         except Exception as ex:
             print(f"[epg] {ex}")
-        time.sleep(1800)
+        time.sleep(300 if (config.get("epg") or {}).get("source") == "deck" else 1800)
 
 
 def _epg_preview(limit: int = 12) -> list:
@@ -4369,7 +4370,8 @@ def _epg_preview(limit: int = 12) -> list:
     e = config.get("epg") or {}
     zone = zoneinfo.ZoneInfo(e.get("tz") or "Europe/London")
     now = datetime.datetime.now(datetime.timezone.utc)
-    return [{"start": ev["start"].astimezone(zone).strftime("%a %H:%M"),
+    return [{"start": ev["start"].astimezone(zone).strftime(
+                 "%a %H:%M:%S" if ev["start"].second else "%a %H:%M"),
              "minutes": ev["minutes"], "title": ev["title"]}
             for ev in epgmod.schedule(progs, zone, now, days=2)[:limit]]
 
@@ -7811,7 +7813,7 @@ PAGE = """<!DOCTYPE html>
                 "EPG: Film Night (2h)"; an hour unless the name says otherwise), at Companion's
                 address (e.g. 192.168.40.103:8000). From a Lynx Deck: the entries ticked "In the
                 guide" on its Schedule page, at the Deck's address (e.g. 192.168.40.117:8080).
-                Asked again every 30 minutes; if the source does not answer, the last guide stays
+                Asked again every 30 minutes (a Lynx Deck every 5); if the source does not answer, the last guide stays
                 on air. Needs the time switched on.</div>
               <div class="small mt-2" id="e-guide-status">&mdash;</div>
               <div class="small mt-2" id="e-preview" style="max-height:14rem;overflow-y:auto"></div>
