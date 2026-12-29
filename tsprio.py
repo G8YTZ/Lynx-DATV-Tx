@@ -98,17 +98,75 @@ def ts90(b):
            (b[3] << 7) | (b[4] >> 1)
 
 
+KEY_LOOK = 16                 # packets of a picture searched for its settings (about 2.9 kB)
+
+
+def carries_settings(pes):
+    """A PES whose first packet holds a picture's settings: HEVC VPS or SPS
+    (NAL 32, 33), H.264 SPS (NAL 7) or an MPEG-2 sequence header, which
+    encoders send only with a keyframe."""
+    if pes[0:3] != b"\x00\x00\x01" or len(pes) < 9:
+        return False
+    body = pes[9 + pes[8]:]
+    i = body.find(b"\x00\x00\x01")
+    while 0 <= i < len(body) - 3:
+        b = body[i + 3]
+        if (b >> 1) & 0x3F in (32, 33) and not b & 0x80:      # HEVC
+            return True
+        if b & 0x1F == 7 and not b & 0x80:                     # H.264
+            return True
+        if b == 0xB3:                                          # MPEG-2
+            return True
+        i = body.find(b"\x00\x00\x01", i + 3)
+    return False
+
+
 class Elementary:
     """Packets of one stream, each tagged with when it is due (90 kHz)."""
 
-    def __init__(self, use_dts):
+    def __init__(self, use_dts, wait_key=False):
         self.q = deque()
         self.due = None                         # of the PES being received
         self.prev = None
         self.unwrapped = None
         self.use_dts = use_dts
+        # Pictures: nothing until the first that carries its settings (a
+        # keyframe with its parameter sets). The mixer runs all the time, so
+        # a key-up joins its pictures part-way through a group, and the first
+        # second or two went out as pictures a receiver cannot decode (297
+        # "PPS id out of range" at key-ups on the Rock, 16 Dec 2026): a
+        # break-up at the start of every transmission, whatever the margin.
+        self.wait_key = wait_key
+        self.held_back = 0
+        self.trial = []                         # the first packets of a picture being looked at
 
     def add(self, p, start, payload_at):
+        if self.wait_key:
+            # A picture's settings may come after other data (an SEI of a few
+            # hundred bytes), so its first packets are gathered and looked at
+            # together, up to KEY_LOOK packets, before it is let in or not.
+            if start:
+                self.held_back += len(self.trial)
+                self.trial = [(p, start, payload_at)]
+            elif self.trial:
+                self.trial.append((p, start, payload_at))
+            else:
+                self.held_back += 1
+                return
+            first, _, at = self.trial[0]
+            body = first[at:] + b"".join(q[a:] for q, _, a in self.trial[1:])
+            if carries_settings(body):
+                self.wait_key = False
+                log(f"first picture with its settings: starting there "
+                    f"({self.held_back} packets of pictures before it held back)")
+                trial, self.trial = self.trial, []
+                for q, st, a in trial:
+                    self.add(q, st, a)
+                return
+            if len(self.trial) >= KEY_LOOK:
+                self.held_back += len(self.trial)
+                self.trial = []
+            return
         if start and payload_at + 14 <= 188:
             pes = p[payload_at:]
             if pes[0:3] == b"\x00\x00\x01":
@@ -133,7 +191,7 @@ class Elementary:
 
 
 tables = deque()
-video = Elementary(use_dts=True)
+video = Elementary(use_dts=True, wait_key=True)
 audio = Elementary(use_dts=False)
 inbuf = b""
 eof = False
