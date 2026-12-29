@@ -45,6 +45,7 @@ class Meter:
         self._last_in = self._last_out = None
         self._t_in = self._seq = None
         self._out_no = None
+        self.repeats = self.skips = 0       # times, never cleared (frame_sync)
         self.clear()
 
     def clear(self):
@@ -89,8 +90,11 @@ class Meter:
         ahead = [n for n in found if n > prev]
         if not ahead:
             self.twice += 1
+            self.repeats += 1
             return
         self.missed += ahead[0] - prev - 1
+        if ahead[0] - prev > 1:
+            self.skips += 1
         self._out_no = ahead[0]
 
     def report(self):

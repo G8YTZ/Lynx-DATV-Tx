@@ -1667,6 +1667,16 @@ def _sync_update():
     p = cam_sync["p"]
     if p is not None and (p is pipes.get("cam")):
         fs = cam_sync["fs"]
+        # On the edge? Two or more of each, repeated and skipped, in the last
+        # 4 s or so; then a few seconds to see what the move did.
+        now, seen = time.monotonic(), cam_sync.setdefault("seen", [])
+        seen.append((now, hdmi_meter.repeats, hdmi_meter.skips))
+        del seen[:-5]
+        if (state.get("camera") == "live" and now - cam_sync.get("moved", 0) > 8 and len(seen) == 5
+                and seen[-1][1] - seen[0][1] >= 2 and seen[-1][2] - seen[0][2] >= 2 and fs.slipping()):
+            cam_sync["moved"] = now
+            seen.clear()
+            log(f"HDMI sync: pictures slipping: the change moved to {fs.target:.0f} ms after the tick")
         steps, hold = fs.steps, fs.update()
         if hold is not None:
             p.get_by_name("camout").set_property("ts-offset", int(hold * 1e6))
