@@ -153,6 +153,7 @@ ap.add_argument("--no-frame-store", action="store_true",
                 help="take the latest HDMI picture on each tick, as before 29 Dec 2026")
 a = ap.parse_args()
 import frame_store
+import gst_align
 import hdmi_smooth
 import lynx_syslog
 try:
@@ -181,6 +182,7 @@ def log(*x, routine=None, notable=False):
 
 
 Gst.init(None)
+gst_align.align(log=log)        # before any picture memory is made
 FRAME = Gst.SECOND // 25
 W, H = a.width, a.height
 VCAPS = f"video/x-raw,format=NV16,width={W},height={H},framerate=25/1"

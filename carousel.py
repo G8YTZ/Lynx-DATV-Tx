@@ -26,6 +26,8 @@ import threading
 import time
 
 import gi
+
+import gst_align
 gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import Gst, GstVideo  # noqa: E402
@@ -67,6 +69,7 @@ def log(*x):
 
 
 Gst.init(None)
+gst_align.align(log=log)        # before any picture memory is made
 
 
 def title(path):
