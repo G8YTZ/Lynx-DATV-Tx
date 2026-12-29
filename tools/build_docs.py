@@ -10,7 +10,6 @@ bullets are the same. The sources use a small subset of Markdown:
   - item                                     bullets (one level)
   ```  ...  ```                              command block
   > text                                     note (amber box)
-  !> text                                    warning (red box, red bold text)
   | a | b |                                  table, first row the header
   ![alt](img/file.png){5.5}                  picture, width in inches
   **bold**  *italic*  `code`  [text](url)    inline
@@ -154,20 +153,6 @@ def note(doc, text):
     add_inline(p, text, size=20, italic=True)
 
 
-def warning(doc, text):
-    """A warning that must not be missed: red bar, pale red box, red bold text
-    (G8YTZ, 26 Dec 2026: the Orange Pi's Ethernet sockets)."""
-    p = doc.add_paragraph()
-    ppr = p._p.get_or_add_pPr()
-    bdr = el("w:pBdr")
-    bdr.append(el("w:left", **{"w:val": "single", "w:color": "DC2626", "w:sz": 18, "w:space": 8}))
-    ppr.append(bdr)
-    ppr.append(el("w:shd", **{"w:fill": "FEE2E2", "w:val": "clear"}))
-    spacing(p, before=100, after=200)
-    ppr.append(el("w:ind", **{"w:left": 200}))
-    add_inline(p, text, size=21, bold=True, color="DC2626")
-
-
 def table(doc, rows):
     total = 9360  # text width, twentieths of a point (6.5 inches)
     ncol = len(rows[0])
@@ -288,13 +273,6 @@ def build(src):
                 i += 1
                 text += " " + lines[i].strip()
             bullet(doc, text)
-        elif s.startswith("!> "):
-            flush()
-            text = s[3:]
-            while i + 1 < len(lines) and lines[i + 1].strip().startswith("!> "):
-                i += 1
-                text += " " + lines[i].strip()[3:]
-            warning(doc, text)
         elif s.startswith("> "):
             flush()
             text = s[2:]
