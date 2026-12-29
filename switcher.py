@@ -149,7 +149,10 @@ ap.add_argument("--chat-room", default="",
                 help="BATC stream whose chat shows on the programme, as bubbles (empty: none)")
 ap.add_argument("--chat-hidden", default="/tmp/lynx-chat-hidden.json",
                 help="the keeper's list of hidden chat senders")
+ap.add_argument("--no-frame-store", action="store_true",
+                help="take the latest HDMI picture on each tick, as before 29 Dec 2026")
 a = ap.parse_args()
+import frame_store
 import hdmi_smooth
 import lynx_syslog
 try:
@@ -1616,6 +1619,10 @@ def start_camera(bars=False):
         return start_bars()
     watch(p, "cam")
     pipes["cam"] = p
+    store["pts"] = None
+    # Pictures still in the receiver's or the decoder's own buffers are copied.
+    store["copy"] = "v4l2src" in desc and ("mppvideodec" in desc or not (
+        "camcopy" in desc or "videoscale" in desc))
     cam_sv["started"] = cam_sv["frame"] = time.monotonic()
     cam_sv["run_since"] = None
     tap_cam(p)
@@ -1699,10 +1706,101 @@ def _hdmi_print(buf):
 
 
 _hdmi_captured = _hdmi_guard(lambda buf: hdmi_meter.captured(buf.offset))
-_hdmi_arrived = _hdmi_guard(lambda buf: hdmi_meter.arrived(_hdmi_print(buf), time.monotonic()))
 _hdmi_taken = _hdmi_guard(
     lambda buf: hdmi_meter.taken(_hdmi_print(buf)) if state.get("camera") == "live" else None)
-prog.get_by_name("src_cam").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_taken)
+
+# ---- the frame store (frame_store.py) --------------------------------------
+# Every HDMI picture once, in order. intervideosrc still beats the 40 ms and
+# still hands over the latest picture; as each one leaves it, the next from the
+# store goes on in its place, in the same thread and the same call, so there is
+# no moment at which the two sides can race. Whenever the store has nothing to
+# say (the slate, a source just gone, any fault in here) the picture goes
+# through as it always did.
+store = {"fs": None if a.no_frame_store else frame_store.FrameStore(), "lock": threading.Lock(),
+         "pts": None, "own": False, "copy": False}
+
+
+def _store_fault(e):
+    store["fs"] = None
+    if store.pop("cut", False):
+        GLib.idle_add(keyframe)
+    log(f"Frame store: off, back to the latest picture ({type(e).__name__}: {e})")
+
+
+def _store_in(pad, info):
+    """A picture from the HDMI input. From a source over 25 a second (an ATEM
+    at 1080p50) every second one, always the same one of each pair."""
+    buf = info.get_buffer()
+    pts, last = buf.pts, store["pts"]
+    if last is not None and 0 <= pts - last < 30 * Gst.MSECOND:
+        return Gst.PadProbeReturn.OK
+    store["pts"] = pts
+    mark = None
+    try:
+        mark = _hdmi_print(buf)
+        hdmi_meter.arrived(mark, time.monotonic())
+    except Exception as e:
+        if not _hdmi_fault["said"]:
+            _hdmi_fault["said"] = True
+            log(f"HDMI smooth: cannot measure ({e})")
+    fs = store["fs"]
+    if fs is not None:
+        try:
+            # Straight from the hardware, a picture held here would be one of
+            # its few: past those pictures are lost. So it is copied.
+            keep = buf.copy_deep() if store["copy"] else buf.copy()
+            with store["lock"]:
+                fs.put(keep, SYSCLOCK.get_time() / 1e6, mark)
+        except Exception as e:
+            _store_fault(e)
+    return Gst.PadProbeReturn.OK
+
+
+def _store_out(pad, info):
+    """The programme's tick."""
+    fs = store["fs"]
+    if fs is None or store["own"]:
+        return Gst.PadProbeReturn.OK
+    try:
+        buf = info.get_buffer()
+        # When this tick was due, not when it got here: behind a busy encoder
+        # ticks run late and then catch up, and the order must not notice.
+        due = (prog.get_base_time() + buf.pts) / 1e6
+        with store["lock"]:
+            keep, first = fs.take(due)
+            if keep is None:
+                fs.showing(buf.copy())
+        if keep is None:
+            return Gst.PadProbeReturn.OK
+        out = keep.copy()
+        out.pts, out.dts, out.duration = buf.pts, buf.dts, buf.duration
+    except Exception as e:
+        _store_fault(e)
+        return Gst.PadProbeReturn.OK
+    if first and store.pop("cut", False):
+        _cut_keyframe()                 # the first new picture after the slate
+    store["own"] = True
+    try:
+        pad.push(out)
+    finally:
+        store["own"] = False
+    return Gst.PadProbeReturn.DROP
+
+
+def report_store():
+    fs = store["fs"]
+    if fs is not None:
+        with store["lock"]:
+            line, bad = fs.report()
+        if line:
+            log(line, routine="frame_store", notable=bad)
+    return True
+
+
+GLib.timeout_add_seconds(10, report_store)
+_src_cam_pad = prog.get_by_name("src_cam").get_static_pad("src")
+_src_cam_pad.add_probe(Gst.PadProbeType.BUFFER, _store_out)
+_src_cam_pad.add_probe(Gst.PadProbeType.BUFFER, _hdmi_taken)       # what really goes on
 
 
 # Where along the HDMI pipeline are they lost? Each stage's pictures, how old
@@ -1846,7 +1944,7 @@ def tap_cam(p):
             break
         if el.get_name() == "camgate":                  # before the gate: counts a parked capture too
             el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, _cam_frame)
-            el.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_arrived)
+            el.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _store_in)
         elif el.get_factory() and el.get_factory().get_name() == "v4l2src":
             el.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_captured)
 
@@ -1941,7 +2039,10 @@ def supervise_camera():
             elif cam_sv.get("run_since") is None:
                 cam_sv["run_since"] = now
             elif now - max(cam_sv["run_since"], cam_sv.get("gap", 0.0)) >= TAKE_HOLD:
-                _cut_keyframe()
+                if store["fs"] is not None:
+                    store["cut"] = True         # with the store's first picture
+                else:
+                    _cut_keyframe()
                 stop_bars()
                 _gate(pipes["cam"], True)
                 state["camera"] = "live"

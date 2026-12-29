@@ -68,9 +68,21 @@ grep "HDMI smooth" /tmp/lynx-tx-pipeline.log | tail -12
 
 With a moving picture at 25p, look for about 250 pictures in, with none dropped by the driver.
 
-- **Figures for pictures used twice and missed:** Small numbers now and then are normal. The source and the Tx run on separate clocks, and slowly drift past each other. It shows as a slight jerk in smooth motion.
+- **Pictures used twice and missed:** Almost always 0, thanks to the frame store below. A single one every now and then is normal.
 - **A still or test card:** Every picture is the same as the one before, so the figures mean nothing.
-- **A 50p source:** The "used twice" figure can't be relied on.
+- **A 50p source:** Only every second picture is counted, as only those are used.
+
+## 5.4 The Frame Store
+
+The source and the Tx run on separate clocks, which slowly drift past each other. The frame store takes up the difference: pictures go out in the order they came in, and one is repeated or skipped only when the clocks have drifted by most of a picture. If the picture is standing still at the time, it's done then, where nobody can see it. It adds no delay, so the lip-sync doesn't change.
+
+There's nothing to set. To see it at work:
+
+```
+grep "Frame store" /tmp/lynx-tx-pipeline.log | tail -12
+```
+
+If you ever need to turn it off, add `frame_store: false` to `config/lynx_tx.yaml` and restart Lynx-Tx.
 
 # 6. Lip-sync
 
