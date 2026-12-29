@@ -269,6 +269,16 @@ def _slate_png():
     return str(path)
 
 
+# Every HDMI picture is used, however late it reaches the hand-over. By default
+# a late one makes GStreamer ask the elements before it to skip some and catch
+# up. Only a converter or scaler listens, so an ATEM (NV16, no conversion) was
+# smooth, while a Lynx Deck straight in (RGB, converted) lost exactly every
+# second picture: 12.5 a second on air, each shown twice (G8YTZ, 29 Dec 2026;
+# reproduced off the board with pictures one frame late). Nothing is gained by
+# skipping: the programme takes the latest picture anyway.
+CAM_SINK = "channel=cam qos=false max-lateness=-1"
+
+
 def camera_desc(bars):
     if bars:
         # The fallback with no HDMI signal: the station test card if it is in
@@ -317,10 +327,10 @@ def camera_desc(bars):
             scale = "videoscale n-threads=4 ! videorate"
         log(f"camera {cw}x{ch} scaled to {W}x{H} ({a.cam_scale})")
         return (f"v4l2src device={a.video_device} ! {cam} ! {Q} ! {scale} ! "
-                f"{VCAPS},pixel-aspect-ratio=1/1 ! {Q} ! intervideosink channel=cam")
+                f"{VCAPS},pixel-aspect-ratio=1/1 ! {Q} ! intervideosink {CAM_SINK}")
     src = (f"v4l2src device={a.video_device} ! "
            + (f"video/x-raw,format={fmt},width={W},height={H},framerate=25/1 ! {conv}" if conv else ""))
-    return f"{src}{VCAPS} ! {Q} ! intervideosink channel=cam"
+    return f"{src}{VCAPS} ! {Q} ! intervideosink {CAM_SINK}"
 
 
 # The HDMI sound runs in a pipeline of its own (17 Dec 2026). In one
