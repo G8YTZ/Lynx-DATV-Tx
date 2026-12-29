@@ -1,5 +1,7 @@
 # Lynx-Tx beta: what's new, and how to update
 
+> **29 December 2026:** Everything below is now in `main`, and the two branches are the same. Existing users of `main`: run the installer once after this update. For 5.1 and the HDMI input, see the [Surround Sound Guide](lynx_tx_surround_guide.docx).
+
 The `beta` branch has the latest features, for testing before they go into `main`. These notes cover the beta of 21 December 2026. Please report anything odd, with the log lines around it.
 
 ## Moving to beta, or updating an existing Tx
@@ -45,9 +47,9 @@ Changes on this card take effect on air at once, without stopping the transmissi
 4. **Re-plugging the source:** if pictures trickle in but are never steady for 45 seconds, the Tx re-plugs the input from its end (it rewrites its EDID, the same as pulling the cable), at most every 2 minutes and never while a good picture is on air. A Lynx Deck that finds the ROCK's plain default name on its cable now asks the Tx to do the same.
 5. **5.1 from a Lynx source again:** a Lynx Deck saying "5.1" is believed straight away; an old reading from the HDMI receiver no longer holds it at stereo.
 
-### Orange Pi 5 Plus (on the bench)
+### Orange Pi 5 Plus
 
-The installer now finds Armbian's kernel headers and sets Armbian's boot settings (`/boot/armbianEnv.txt`), and an old configuration no longer stops the mixer starting. The Orange Pi is still being tested and is not yet ready for a repeater: use a ROCK 5T on air.
+The installer now finds Armbian's kernel headers and sets Armbian's boot settings (`/boot/armbianEnv.txt`), and an old configuration no longer stops the mixer starting. GB3JT, the development transmitter, now runs on one, with 5.1 sound; its set-up is in the Installation Guide.
 
 ### Smaller fixes
 
