@@ -2366,6 +2366,7 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--width {w} --height {h} "
                 f"--callsign {shlex.quote(str(config.get('callsign') or ''))} "
                 f"--fallback {'bars' if config.get('fallback_picture') == 'bars' else 'slate'} "
+                f"{'' if config.get('frame_store', True) else '--no-frame-store '}"
                 f"--syslog {shlex.quote(str(config.get('syslog_server') or ''))} "
                 f"--video-device {shlex.quote(config['video_device'])} "
                 f"--audio-device {shlex.quote(config['audio_device'])}")
