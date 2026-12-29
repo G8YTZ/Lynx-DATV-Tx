@@ -994,6 +994,72 @@ asrcs = {ch: prog.get_by_name(f"asrc_{ch}") for ch in ("cam", "med", "rx")}
 a_next = {"cam": None, "med": None, "rx": None}
 
 
+# ---- where is the sound, against the clock? (measuring only) ---------------
+# GB3OO's sound was seconds out on this version, 29 Dec 2026, and nothing in
+# the log said where. Every 10 s, for the sound on air: how old its stamp is
+# when it is handed over (steady at the capture's latency, if all is well),
+# whether that moves, gaps between buffers, and how many were dropped or
+# butted on; and the same age for the picture and the mixed sound going out.
+av = {}
+
+
+def _prog_now():
+    return SYSCLOCK.get_time() - prog.get_base_time()
+
+
+def _av_add(key, age_ms, **more):
+    d = av.setdefault(key, {"n": 0, "first": None, "lo": 1e12, "hi": -1e12, "last": 0.0})
+    d["n"] += 1
+    d["first"] = age_ms if d["first"] is None else d["first"]
+    d["lo"], d["hi"], d["last"] = min(d["lo"], age_ms), max(d["hi"], age_ms), age_ms
+    for k, v in more.items():
+        d[k] = d.get(k, 0) + v
+
+
+def av_note(ch, p, rt, pts, buf):
+    try:
+        dur = buf.duration if buf.duration != Gst.CLOCK_TIME_NONE else 0
+        nxt = a_next[ch]
+        name = "sound " + ch + (" HDMI" if p is pipes.get("cam_snd") else "")
+        _av_add(name, (_prog_now() - pts) / 1e6, ms=dur / 1e6,
+                behind=1 if nxt is not None and pts + A_LEAD < nxt - 2 * FRAME else 0)
+    except Exception as e:
+        if not av.get("fault"):
+            av["fault"] = True
+            log(f"AV timing: cannot measure ({e})")
+
+
+def av_probe(key):
+    def probe(pad, info):
+        b = info.get_buffer()
+        if b.pts != Gst.CLOCK_TIME_NONE:
+            _av_add(key, (_prog_now() - b.pts) / 1e6)
+        return Gst.PadProbeReturn.OK
+    return probe
+
+
+amix.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, av_probe("mixed sound out"))
+prog.get_by_name("vstamp").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, av_probe("picture out"))
+
+
+def report_av():
+    out = []
+    for key in sorted(k for k in av if k != "fault"):
+        d = av[key]
+        if d["n"]:
+            out.append(f"{key} {d['last']:.0f} ms old ({d['lo']:.0f} to {d['hi']:.0f})"
+                       + (f", {d['ms'] / 1000:.1f} s of sound, {d['behind']} dropped as behind" if "ms" in d else ""))
+    for key in [k for k in av if k != "fault"]:
+        del av[key]
+    if out:
+        log("AV timing: " + "  |  ".join(out) + f"  |  HDMI sound held {cam_sv.get('latency', 0) / 1e6:.0f} ms",
+            routine="av")
+    return True
+
+
+GLib.timeout_add_seconds(10, report_av)
+
+
 def on_audio(sink, data):
     """An input's sound, just played out on the system clock: stamp it with
     that clock time, in the programme's running time, and hand it over."""
@@ -1009,6 +1075,7 @@ def on_audio(sink, data):
     if rt < 0 or rt == Gst.CLOCK_TIME_NONE:
         return Gst.FlowReturn.OK
     pts = p.get_base_time() + rt - pb + A_LEAD
+    av_note(ch, p, rt, pts - A_LEAD, buf)
     if ch == "cam" and p is pipes.get("cam_snd"):
         # The HDMI sound, from its own pipeline: stamped at capture, while
         # the camera's pictures reach the programme only after the camera
@@ -1741,9 +1808,11 @@ def _cam_latency():
     to the programme. The HDMI sound is held back by the same (G8YTZ, 17 Dec
     2026: sound 400 ms early from a Lynx Deck over HDMI)."""
     p = pipes.get("cam")
-    if p is None or state.get("camera") != "live":
-        cam_sv.pop("lat_timer", None)
-        return False                    # stops; the next camera start sets it again
+    if p is None:
+        return True                     # none now: it runs on for the next one
+    # Asked while the slate is still up too: it once stopped then, and a
+    # camera that took 10 s to settle had its sound 55 ms early for good
+    # (GB3OO, 29 Dec 2026).
     q = Gst.Query.new_latency()
     if p.query(q):
         live, lo, hi = q.parse_latency()
