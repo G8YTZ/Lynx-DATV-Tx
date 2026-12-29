@@ -290,11 +290,19 @@ RGB_IN = ("appsink name=camrgb sync=false async=false emit-signals=true max-buff
           "min-latency=40000000 ! videoconvert n-threads=4 ! ")
 
 
-def copy_rgb(sink, src):
-    """One HDMI picture: copied, and the driver's buffer given straight back."""
+def copy_rgb(sink, src, last={}):
+    """One HDMI picture: copied, and the driver's buffer given straight back.
+    From a 1080p50 source only every second one, chosen before the copy: the
+    programme is 25 a second, and a Pi 4 shows 25p smoothly only at 50, each
+    picture twice. Into a 1080p25 output it managed 17 different pictures a
+    second, whatever its player's settings (G8YTZ, 29 Dec 2026)."""
     sample = sink.emit("pull-sample")
     if sample is None:
         return Gst.FlowReturn.EOS
+    pts = sample.get_buffer().pts
+    if 0 <= pts - last.get("pts", -Gst.SECOND) < 30 * Gst.MSECOND:
+        return Gst.FlowReturn.OK
+    last["pts"] = pts
     src.set_property("caps", sample.get_caps())      # its size and colours, as the driver says
     return src.emit("push-buffer", sample.get_buffer().copy_deep())
 
