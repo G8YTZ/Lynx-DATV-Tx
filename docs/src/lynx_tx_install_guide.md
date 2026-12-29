@@ -322,6 +322,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now lynx-tx
 
 After a power cut the ROCK can start before the router, find no DHCP server and end up unreachable. The **Network** card on the page gives the ROCK a fixed address on its LAN port:
 
+- **Moving the board to another network or VLAN:** Set it to **DHCP** here first, then move it and restart it. A fixed address from the old network would leave it unreachable.
 - Choose **Fixed**, press **Use current** to fill in what DHCP gave it, and check it matches the router's reservation (or pick an address outside the router's DHCP range).
 - Press **Apply** and confirm. If the gateway does not answer within 30 seconds, the old setting comes back by itself, so a typing slip cannot lock you out.
 

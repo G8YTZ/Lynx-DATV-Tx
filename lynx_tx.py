@@ -2366,6 +2366,7 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--width {w} --height {h} "
                 f"--callsign {shlex.quote(str(config.get('callsign') or ''))} "
                 f"--fallback {'bars' if config.get('fallback_picture') == 'bars' else 'slate'} "
+                f"{'' if config.get('frame_store', True) else '--no-frame-store '}"
                 f"--syslog {shlex.quote(str(config.get('syslog_server') or ''))} "
                 f"--video-device {shlex.quote(config['video_device'])} "
                 f"--audio-device {shlex.quote(config['audio_device'])}")
@@ -3475,6 +3476,15 @@ def _nm(*args) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def _net_helper_knows_netplan() -> bool:
+    """The installed helper can change a netplan port (29 Dec 2026)."""
+    try:
+        with open("/usr/local/sbin/lynx-net") as f:
+            return "netplan_set" in f.read()
+    except OSError:
+        return False
+
+
 @app.get("/api/network")
 def api_network():
     try:
@@ -3489,6 +3499,31 @@ def api_network():
     a = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", dev], capture_output=True, text=True)
     addr_now = (re.findall(r"inet (\S+)", a.stdout) or [""])[0]
     dns_now = _nm("-g", "IP4.DNS", "device", "show", dev).split("|")[0].split("\n")[0]
+    if not con or con == "--":
+        # Armbian: netplan and systemd-networkd run the LAN port, and
+        # NetworkManager knows nothing of it (it used to read as DHCP here
+        # whatever it was). The kernel says how the route was made.
+        try:
+            r = subprocess.run(["resolvectl", "dns", dev], capture_output=True, text=True, timeout=5)
+            dns_now = (re.findall(r"(?<![\d.])\d+\.\d+\.\d+\.\d+", r.stdout) or [""])[0]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if not dns_now:
+            try:
+                with open("/etc/resolv.conf") as f:
+                    dns_now = (re.findall(r"^nameserver (\d+\.\d+\.\d+\.\d+)", f.read(), re.M) or [""])[0]
+            except OSError:
+                pass
+        routes = subprocess.run(["ip", "route", "show", "default", "dev", dev],
+                                capture_output=True, text=True).stdout
+        fixed = "proto dhcp" not in routes
+        return {
+            "device": dev, "connection": "netplan", "method": "manual" if fixed else "auto",
+            "address": addr_now if fixed else "", "gateway": gw_now if fixed else "",
+            "dns": dns_now if fixed else "",
+            "now": {"address": addr_now, "gateway": gw_now, "dns": dns_now},
+            "helper": _net_helper_knows_netplan(),
+        }
     return {
         "device": dev, "connection": con,
         "method": _nm("-g", "ipv4.method", "connection", "show", con) if con else "",
@@ -6775,7 +6810,7 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
-        <div class="card-header">&#x1F310; Network &mdash; the ROCK's own address</div>
+        <div class="card-header">&#x1F310; Network &mdash; this board's own address</div>
         <div class="card-body">
           <div class="small mb-2" id="n-now" style="color:#9fb3d1">&mdash;</div>
           <div class="row g-3 align-items-end">
