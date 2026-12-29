@@ -269,13 +269,11 @@ def _slate_png():
     return str(path)
 
 
-# Every HDMI picture is used, however late it reaches the hand-over. By default
-# a late one makes GStreamer ask the elements before it to skip some and catch
-# up. Only a converter or scaler listens, so an ATEM (NV16, no conversion) was
-# smooth, while a Lynx Deck straight in (RGB, converted) lost exactly every
-# second picture: 12.5 a second on air, each shown twice (G8YTZ, 29 Dec 2026;
-# reproduced off the board with pictures one frame late). Nothing is gained by
-# skipping: the programme takes the latest picture anyway.
+# Every HDMI picture is used, however late it reaches the hand-over: by
+# default a late one is dropped, and the converter told to skip some to catch
+# up. The programme takes the latest picture anyway.
+HW_CONVERT = ("mpph264enc rc-mode=fixqp qp-init=16 qp-min=16 qp-max=16 gop=25 ! "
+              "h264parse ! mppvideodec format=NV16 ! ")
 CAM_SINK = "channel=cam qos=false max-lateness=-1"
 
 
@@ -306,16 +304,26 @@ def camera_desc(bars):
     # 4:2:2 (NV16, what the programme uses: no work); a Raspberry Pi sends
     # RGB (BGR3, a Lynx Deck straight in, 17 Dec 2026: "has no supported
     # format", and the input called the signal unstable). Anything else is
-    # converted on the way in, by the processor: at 1080p25 a modest job.
+    # converted on the way in by the video hardware: H.264 at a high fixed
+    # quality into the encoder, which takes RGB, and out of the decoder as
+    # NV16. The processor spent 36 ms a picture on it, nearly all of it
+    # waiting on the HDMI receiver's memory; run past 40 ms and the driver
+    # lost the next one: 12.5 pictures a second on air from a Lynx Deck. The
+    # hardware: 8 ms, 6% of a core (measured on an Orange Pi 5 Plus, G8YTZ,
+    # 29 Dec 2026). Without it, the processor.
     fmt = hdmi_format()
-    conv = "" if fmt == "NV16" else "videoconvert n-threads=4 ! "
+    conv = ""
     if fmt != "NV16":
-        log(f"camera: the source sends {fmt}: converted to NV16 on the way in")
+        hw = Gst.ElementFactory.find("mpph264enc") and Gst.ElementFactory.find("mppvideodec")
+        conv = (HW_CONVERT + "videorate ! videoscale ! ") if hw else "videoconvert n-threads=4 ! "
+        log(f"camera: the source sends {fmt}: converted to NV16 on the way in, "
+            + ("by the video hardware" if hw else "by the processor"))
     if cw and (cw, ch) != (W, H):
         # The programme size is fixed (Programme size: Always 1080 or 4K) and
         # the camera sends another: scale it, as clips are.
-        cam = (f"video/x-raw,format={fmt},width={cw},height={ch},framerate=25/1 ! {conv}"
-               f"video/x-raw,format=NV16")
+        cam = f"video/x-raw,format={fmt},width={cw},height={ch},framerate=25/1"
+        if conv and a.cam_scale != "vpu":            # the encoder there takes RGB itself
+            cam += f" ! {conv}video/x-raw,format=NV16"
         if a.cam_scale == "vpu":
             # No GStreamer element reaches the RGA scaler, but the video
             # decoder's own converter does: H.264 at a high fixed quality
