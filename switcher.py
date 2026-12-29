@@ -272,9 +272,31 @@ def _slate_png():
 # Every HDMI picture is used, however late it reaches the hand-over: by
 # default a late one is dropped, and the converter told to skip some to catch
 # up. The programme takes the latest picture anyway.
-HW_CONVERT = ("mpph264enc rc-mode=fixqp qp-init=16 qp-min=16 qp-max=16 gop=25 ! "
-              "h264parse ! mppvideodec format=NV16 ! ")
 CAM_SINK = "channel=cam qos=false max-lateness=-1"
+
+# RGB from HDMI (a Lynx Deck straight in) is copied into ordinary memory
+# before it is converted. Converted where it lay it took 36 ms a picture,
+# nearly all of it waiting on the HDMI receiver's own memory, which the
+# processor reads slowly in small pieces; past 40 ms the driver had nowhere
+# to put the next picture and lost it: 12.5 a second on air, each shown twice.
+# Measured on an Orange Pi 5 Plus (G8YTZ, 29 Dec 2026): the copy 6 ms, the
+# conversion from ordinary memory 4 ms; clock speeds and faster cores made no
+# difference. The video hardware takes RGB in 8 ms, but gets HD colours wrong
+# (BT.601: its GStreamer element never asks for BT.709) and compresses the
+# picture once more.
+RGB_IN = ("appsink name=camrgb sync=false async=false emit-signals=true max-buffers=3 drop=false qos=false "
+          "enable-last-sample=false wait-on-eos=false "
+          "appsrc name=camcopy is-live=true format=time do-timestamp=false block=false "
+          "min-latency=40000000 ! videoconvert n-threads=4 ! ")
+
+
+def copy_rgb(sink, src):
+    """One HDMI picture: copied, and the driver's buffer given straight back."""
+    sample = sink.emit("pull-sample")
+    if sample is None:
+        return Gst.FlowReturn.EOS
+    src.set_property("caps", sample.get_caps())      # its size and colours, as the driver says
+    return src.emit("push-buffer", sample.get_buffer().copy_deep())
 
 
 def camera_desc(bars):
@@ -304,26 +326,17 @@ def camera_desc(bars):
     # 4:2:2 (NV16, what the programme uses: no work); a Raspberry Pi sends
     # RGB (BGR3, a Lynx Deck straight in, 17 Dec 2026: "has no supported
     # format", and the input called the signal unstable). Anything else is
-    # converted on the way in by the video hardware: H.264 at a high fixed
-    # quality into the encoder, which takes RGB, and out of the decoder as
-    # NV16. The processor spent 36 ms a picture on it, nearly all of it
-    # waiting on the HDMI receiver's memory; run past 40 ms and the driver
-    # lost the next one: 12.5 pictures a second on air from a Lynx Deck. The
-    # hardware: 8 ms, 6% of a core (measured on an Orange Pi 5 Plus, G8YTZ,
-    # 29 Dec 2026). Without it, the processor.
+    # converted on the way in, from a copy (RGB_IN).
     fmt = hdmi_format()
     conv = ""
     if fmt != "NV16":
-        hw = Gst.ElementFactory.find("mpph264enc") and Gst.ElementFactory.find("mppvideodec")
-        conv = (HW_CONVERT + "videorate ! videoscale ! ") if hw else "videoconvert n-threads=4 ! "
-        log(f"camera: the source sends {fmt}: converted to NV16 on the way in, "
-            + ("by the video hardware" if hw else "by the processor"))
+        conv = RGB_IN
+        log(f"camera: the source sends {fmt}: copied, and converted to NV16 on the way in")
     if cw and (cw, ch) != (W, H):
         # The programme size is fixed (Programme size: Always 1080 or 4K) and
         # the camera sends another: scale it, as clips are.
-        cam = f"video/x-raw,format={fmt},width={cw},height={ch},framerate=25/1"
-        if conv and a.cam_scale != "vpu":            # the encoder there takes RGB itself
-            cam += f" ! {conv}video/x-raw,format=NV16"
+        cam = (f"video/x-raw,format={fmt},width={cw},height={ch},framerate=25/1 ! {conv}"
+               f"video/x-raw,format=NV16")
         if a.cam_scale == "vpu":
             # No GStreamer element reaches the RGA scaler, but the video
             # decoder's own converter does: H.264 at a high fixed quality
@@ -1028,6 +1041,9 @@ def launch_input(desc):
         sink = p.get_by_name(f"ab_{ch}")
         if sink is not None:
             sink.connect("new-sample", on_audio, (p, ch))
+    sink = p.get_by_name("camrgb")
+    if sink is not None:
+        sink.connect("new-sample", copy_rgb, p.get_by_name("camcopy"))
     return p
 chatov = prog.get_by_name("chatov")
 
@@ -1650,16 +1666,20 @@ def _stage_probe(p, el, pad):
 def tap_stages(p):
     """In order from the source, following the links."""
     _stages.clear()
-    it, src = p.iterate_sources(), None
-    ok, src = it.next()
-    if ok != Gst.IteratorResult.OK:
-        return
-    pad = src.get_static_pad("src")
-    while pad is not None:
-        _stages.append(_stage_probe(p, pad.get_parent_element(), pad))
-        peer = pad.get_peer()
-        el = peer.get_parent_element() if peer is not None else None
-        pad = el.get_static_pad("src") if el is not None else None
+    srcs, it = [], p.iterate_sources()
+    while True:
+        ok, el = it.next()
+        if ok != Gst.IteratorResult.OK:
+            break
+        srcs.append(el)
+    # The capture, then (RGB) the copy's own source.
+    for src in sorted(srcs, key=lambda e: e.get_name() == "camcopy"):
+        pad = src.get_static_pad("src")
+        while pad is not None:
+            _stages.append(_stage_probe(p, pad.get_parent_element(), pad))
+            peer = pad.get_peer()
+            el = peer.get_parent_element() if peer is not None else None
+            pad = el.get_static_pad("src") if el is not None else None
     log("HDMI stages: clock " + (p.get_pipeline_clock().get_name() if hasattr(p, "get_pipeline_clock") else "?"))
 
 
