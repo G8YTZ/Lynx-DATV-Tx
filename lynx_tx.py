@@ -85,6 +85,8 @@ import yaml
 from xml.sax.saxutils import quoteattr
 import json
 from urllib.parse import unquote
+import urllib.parse
+import urllib.request
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -248,6 +250,21 @@ DEFAULT_CONFIG = {
     # off the picture's channel while it is on. DVB only, and needs tsprio
     # (encoder.sound_priority, on by default). Off by default.
     "teletext": {"on": False, "pid": 0x103, "kbps": 50, "initial": "100", "name": "LynxFax"},
+    # The 2m receivers (Justin, 20 Dec 2026): an analogue input mixed into
+    # the programme's own sound, always heard, low-passed at 4 kHz. Two
+    # receivers as a stereo pair: the input's left on the programme's left,
+    # its right on the right (in 5.1, front left and right). device "auto":
+    # the board's own codec at line level (ES8316 on the ROCK 5T, ES8388 on
+    # the Orange Pi 5 Plus; mic gain at 0 dB, about +2 dBu full scale; the
+    # ROCK's jack has one mic input, so one receiver), else an ALSA name
+    # such as "plughw:CARD=Device,DEV=0" (a USB stereo line input for two).
+    # channel: "stereo", "left" or "right" (that side on both), "both" (the
+    # two averaged onto both). gain_db: trim after the ADC. gate_db: each
+    # side's noise gate, muted below this peak level in dBFS (-96: no gate;
+    # receivers hiss even when squelched; -50 as on Justin's ATEM). amixer: extra
+    # "amixer -c CARD" commands, run at each start. Needs the switcher.
+    "rx2m": {"on": False, "device": "auto", "channel": "stereo", "band": "speech", "gain_db": 0.0,
+             "gate_db": -50.0, "amixer": []},
     # Page 200 from the repeater's QRZ logbook (tools/ttx_logbook.py --qrz);
     # the API key is kept apart, in config/qrz_logbook_key, never in here.
     "ttx_logbook": {"on": False, "station": "", "every_min": 5},
@@ -316,6 +333,8 @@ CAROUSEL_PMT_PID = 0x200      # carousel.py's --pmt-pid and --video-pid defaults
 CAROUSEL_VIDEO_PID = 0x201
 EPG_FILES = APP_DIR / "config" / "epg_*.xml"
 EPG_CACHE = APP_DIR / "config" / "epg_programmes.json"
+# First names of stations set on air before (the On air now box), by callsign.
+STATION_NAMES = APP_DIR / "config" / "station_names.json"
 
 
 def load_config() -> dict:
@@ -346,6 +365,15 @@ def save_config(cfg: dict):
 
 
 config = load_config()
+
+# Logs to a syslog server, if one is set (Settings > Logging): everything
+# printed here, and the mixer's own log (18 Dec 2026). Off by default.
+import lynx_syslog
+lynx_syslog.tee_std()
+try:
+    lynx_syslog.configure(config.get("syslog_server") or "", "lynx-tx")
+except ValueError as _e:
+    print(f"[syslog] not sending: {_e}")
 
 
 # ── Tweaks: the trade-offs, adjustable from the page ──────────────────
@@ -1454,6 +1482,81 @@ def teletext_args() -> str:
             f" --ttx-initial {shlex.quote(initial)}")
 
 
+RX2M_CODECS = ("es8316", "es8388", "es8328")
+
+
+def rx2m_settings() -> dict:
+    return {**DEFAULT_CONFIG["rx2m"], **(config.get("rx2m") or {})}
+
+
+def rx2m_card() -> str:
+    """The ALSA id of the board's own codec, from /proc/asound/cards (lines
+    such as " 1 [rockchipes8316c]: ..."), or "" if there is none."""
+    try:
+        text = Path("/proc/asound/cards").read_text()
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        m = re.match(r"\s*\d+\s+\[([^\]\s]+)\s*\]:\s*(.*)", line)
+        if m and any(c in (m.group(1) + " " + m.group(2)).lower() for c in RX2M_CODECS):
+            return m.group(1)
+    return ""
+
+
+def rx2m_cards() -> list:
+    """Every sound card there is, as "id: name", for the page."""
+    try:
+        text = Path("/proc/asound/cards").read_text()
+    except OSError:
+        return []
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"\s*\d+\s+\[([^\]\s]+)\s*\]:\s*(.*)", line)
+        if m:
+            out.append(f"{m.group(1)}: {m.group(2).strip()}")
+    return out
+
+
+def rx2m_device(r: Optional[dict] = None) -> str:
+    r = r or rx2m_settings()
+    dev = str(r.get("device") or "auto").strip()
+    if dev != "auto":
+        return dev
+    card = rx2m_card()
+    return f"plughw:CARD={card},DEV=0" if card else ""
+
+
+def rx2m_why_not(r: Optional[dict] = None) -> str:
+    """Why the 2m track cannot go out as set, or "" if it can."""
+    r = r or rx2m_settings()
+    if not config.get("use_switcher", True):
+        return "Needs the switcher (use_switcher)"
+    if not rx2m_device(r):
+        return "No analogue input found (no ES8316/ES8388 sound card)"
+    return ""
+
+
+def rx2m_on() -> Optional[dict]:
+    """The 2m track's settings, with "dev", when it goes out."""
+    r = rx2m_settings()
+    if not r.get("on") or rx2m_why_not(r):
+        return None
+    return {**r, "dev": rx2m_device(r)}
+
+
+def rx2m_switcher_args() -> str:
+    r = rx2m_on()
+    if not r:
+        return ""
+    cmds = [str(c) for c in (r.get("amixer") or []) if str(c).strip()]
+    return (f" --rx2m-device {shlex.quote(r['dev'])}"
+            f" --rx2m-channel {shlex.quote(r.get('channel') or 'stereo')}"
+            f" --rx2m-band {'wide' if r.get('band') == 'wide' else 'speech'}"
+            f" --rx2m-gain-db {float(r.get('gain_db') or 0):g}"
+            f" --rx2m-gate-db {float(r.get('gate_db', -50.0)):g}"
+            + (f" --rx2m-amixer {shlex.quote(json.dumps(cmds))}" if cmds else ""))
+
+
 def carousel_merge(rate: int = 0) -> str:
     """The tsp stage that puts programme 2 into the main stream's null
     packets (TSDuck merge), or "" when it is off. The live programme loses
@@ -1612,10 +1715,24 @@ def hdmi_framerate(device: str) -> Optional[str]:
 _hdmi_cache = {"t": 0.0, "v": {}}
 
 
+def _camera_live() -> bool:
+    """The mixer's own word: is the HDMI input on air right now?"""
+    try:
+        with urllib.request.urlopen(SWITCHER_URL + "/status", timeout=1) as r:
+            return json.loads(r.read()).get("camera") == "live"
+    except Exception:
+        return False
+
+
 def hdmi_format() -> dict:
-    """Cached for 5 s: the page asks every 2 s, and each ask is a query to
-    the HDMI receiver while it may be capturing on air."""
-    if time.time() - _hdmi_cache["t"] < 5:
+    """Never asked of the receiver while the camera is on air (the mixer
+    says so): what it was is what it is. Otherwise cached for 60 s. The
+    page asks every 2 s, and on this driver each query runs its
+    lock-and-measure routine, which disturbed a capture on air (G8YTZ,
+    18 Dec 2026)."""
+    if _hdmi_cache["v"] and _camera_live():
+        return _hdmi_cache["v"]
+    if time.time() - _hdmi_cache["t"] < 60:
         return _hdmi_cache["v"]
     v = _hdmi_format()
     _hdmi_cache.update(t=time.time(), v=v)
@@ -1891,6 +2008,10 @@ def stop_mixer():
         subprocess.run(["pkill", "-f", "switcher.py"], capture_output=True)
 
 
+def _core_key(core):
+    return re.sub(r" --syslog \S+", "", core or "")
+
+
 def ensure_mixer() -> bool:
     """Start the mixer, or rebuild it if what it is built with has changed.
     True if it was (re)started - give it a moment before relying on it."""
@@ -1905,7 +2026,9 @@ def ensure_mixer() -> bool:
             except Exception as e:
                 print(f"[mixer] cannot plan: {e}")
                 return False
-        if mixer_running() and mixer_core == mixer_plan["core"]:
+        # --syslog is applied to the running mixer live (/syslog): never a
+        # reason to rebuild it (that took it off air, 18 Dec 2026)
+        if mixer_running() and _core_key(mixer_core) == _core_key(mixer_plan["core"]):
             return False
         if mixer_running():
             was, now = mixer_core.split(" --"), mixer_plan["core"].split(" --")
@@ -1931,9 +2054,39 @@ def mixer_watch():
                           "see /tmp/lynx-mixer.log")
                 mixer_plan.clear()                # fresh plan: HDMI may have changed
                 ensure_mixer()
+            elif mixer_running() and _mixer_frozen():
+                # alive but its main loop has stopped (18 Dec 2026: frozen
+                # 2.5 minutes on a stuck HDMI receiver, then it crashed):
+                # restart it now rather than wait for that
+                print("[mixer] not responding (its main loop stopped) - restarting")
+                stop_mixer()
+                mixer_plan.clear()
+                ensure_mixer()
         except Exception as e:
             print(f"[mixer] watch: {e}")
         time.sleep(5)
+
+
+_frozen = {"since": None}
+
+
+def _mixer_frozen() -> bool:
+    """True once the mixer's main loop has not ticked for 15 s, seen twice
+    running (its control port answers from a thread of its own). A mixer
+    too old to report it is never called frozen."""
+    try:
+        with urllib.request.urlopen(SWITCHER_URL + "/status", timeout=3) as r:
+            age = json.loads(r.read()).get("loop_age")
+    except Exception:
+        _frozen["since"] = None
+        return False
+    if age is None or age < 15:
+        _frozen["since"] = None
+        return False
+    if _frozen["since"] is None:
+        _frozen["since"] = time.monotonic()
+        return False
+    return True
 
 
 def mixer_keyframe(delay: float):
@@ -2045,6 +2198,14 @@ def build_pipeline(dry: bool = False) -> str:
     # (encoder.hybrid_aim): the floor is then for bursts only.
     if rate_control == "hybrid":
         video_bps = int(picture_channel_bps * float(enc.get("hybrid_aim", 0.97)))
+    # AC-3 2.0 (a stereo source on air in 5.1 mode) leaves part of the 5.1
+    # sound's share free: the switcher hands it to the picture while 2.0 is
+    # on (G8YTZ, 17 Dec 2026). The channel above is planned for 5.1.
+    stereo_br = int(enc.get("audio_bitrate_stereo", 192000))
+    spare = max(0, enc["audio_bitrate"] - stereo_br) if enc.get("audio_format") == "5.1" else 0
+    rc_bonus = int(spare * 0.97)               # as picture_channel_bps: whole packets, 3% margin
+    video_bonus = (int(rc_bonus * float(enc.get("hybrid_aim", 0.97))) if rate_control == "hybrid"
+                   else int(spare * share))
 
     w, h, fps = enc["width"], enc["height"], enc["fps"]
     reader = ""
@@ -2181,7 +2342,12 @@ def build_pipeline(dry: bool = False) -> str:
         clip = src.get("file") or ""
         if clip and not (MEDIA_DIR / clip).is_file():
             clip = ""
-        start = src.get("program") or ("med" if src["kind"] in ("video", "still") and clip else "cam")
+        # Only cam or med: a config from another build (the Orange Pi had
+        # "s1" from the multi-input mixer, 18 Dec 2026) stopped the mixer at
+        # every start, so anything else falls back.
+        start = src.get("program")
+        if start not in ("cam", "med"):
+            start = "med" if src["kind"] in ("video", "still") and clip else "cam"
         # The mixer runs all the time (see ensure_mixer): what it is BUILT
         # with is compared, not which clip or input it started on, so a cut
         # or a clip change never rebuilds it - only a new size, GOP or rate.
@@ -2192,19 +2358,27 @@ def build_pipeline(dry: bool = False) -> str:
                 f"--audio-format {'5.1' if enc.get('audio_format') == '5.1' else 'stereo'} --slack {slack} "
                 f"--rc {rate_control} "
                 f"--rc-rate {picture_channel_bps} "
+                f"--audio-bitrate-stereo {stereo_br} "
+                f"--video-bonus-stereo {video_bonus} --rc-bonus-stereo {rc_bonus} "
+                f"--hdmi-sound-delay-ms {int(enc.get('hdmi_sound_delay_ms', 0))} "
                 f"--look {float(enc.get('look_ahead', 0.5))} "
                 f"--rc-target {float(enc.get('rc_target', 0.3))} "
                 f"--width {w} --height {h} "
+                f"--callsign {shlex.quote(str(config.get('callsign') or ''))} "
+                f"--fallback {'bars' if config.get('fallback_picture') == 'bars' else 'slate'} "
+                f"--syslog {shlex.quote(str(config.get('syslog_server') or ''))} "
                 f"--video-device {shlex.quote(config['video_device'])} "
                 f"--audio-device {shlex.quote(config['audio_device'])}")
-        # The chat room is not part of what the mixer is built with: it
-        # changes on the fly (POST /chat), never rebuilding the mixer.
+        # The chat room and the 2m receivers are not part of what the mixer
+        # is built with: they change on the fly (POST /chat, POST /rx2m),
+        # never rebuilding the mixer.
         room = chat_room()
         mixer_plan.update(core=core, start=core
                           + (f" --media {shlex.quote(clip)}" if clip else "")
                           + f" --start {start}"
                           + f" --chat-hidden {shlex.quote(str(CHAT_HIDDEN))}"
-                          + (f" --chat-room {shlex.quote(room)}" if room else ""))
+                          + (f" --chat-room {shlex.quote(room)}" if room else "")
+                          + rx2m_switcher_args())
         parts = []
         # The reserve between mixer and chain: 2 s of stream at most (in
         # 188-byte packets), so a slow start can never build a backlog that
@@ -2311,6 +2485,7 @@ def build_pipeline(dry: bool = False) -> str:
         parts.append(
             f" | python3 {shlex.quote(str(prio))} --rate {rate} --slack {slack} "
             f"--video-pid {ident['video_pid']} --audio-pid {ident['audio_pid']}{pace}"
+            +
             f"{time_args}{teletext_args()}")
 
     # -- pace it ---------------------------------------------------
@@ -2356,6 +2531,7 @@ def build_pipeline(dry: bool = False) -> str:
     # injector runs when either is on.
     guide1 = not atsc3 and epg_guide_ready()
     if guide1:
+        _epg_ensure_file()
         nit_stage += f"-P sdt --service-id {ident['service_id']} --eit-pf 1 --eit-schedule 1 "
     if guide1 or carousel_guide():
         EPG_CAROUSEL_XML.unlink(missing_ok=True)  # the carousel writes a fresh one
@@ -3150,11 +3326,63 @@ def memory_state() -> str:
     return "high" if kb > RAM_BELOW_4G_KB else "ok"
 
 
+KERNEL_HELPER = Path("/usr/local/sbin/lynx-kernel")
+
+
+def kernel_state() -> str:
+    """Radxa's kernel 6.1.84-9-rk2410 fixed 5.1 over the HDMI input (their
+    cd3a74e): older ones starve the receiver's sound when a source sends
+    5.1, and break its picture (17 Dec 2026). "old" when running an older
+    one and no newer is installed yet, "reboot" when a newer one is
+    installed but not running, else "ok"."""
+    import platform
+    if re.match(r"6\.1\.\d+-vendor-rk35xx$", platform.release()):
+        # Armbian's vendor kernel (the Orange Pi 5 Plus): fixed in every build
+        # from 20 Dec 2026 (switcher.ARMBIAN_FIXED_FROM); tools/lynx-kernel.sh
+        # installs one and leaves a mark until the restart (26 Dec 2026).
+        from kernel_dates import armbian_fixed
+        if armbian_fixed(platform.release(), platform.version()):
+            return "ok"
+        return "reboot" if Path("/var/lib/lynx-kernel/pending").exists() else "old"
+    m = re.match(r"6\.1\.84-(\d+)-rk2410", platform.release())
+    if not m:
+        return "ok"                    # not Radxa's rk2410 line: nothing to say
+    running = int(m.group(1))
+    try:
+        v = subprocess.run(["dpkg-query", "-W", "-f=${Version}", "linux-image-rock-5t"],
+                           capture_output=True, text=True, timeout=10).stdout.strip()
+        installed = int(v.split("-")[-1]) if v.startswith("6.1.84-") else running
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        installed = running
+    if installed > running:
+        return "reboot"
+    return "old" if running < 9 else "ok"
+
+
+def setup_missing() -> list:
+    """What an Update cannot put in place (it needs root and apt): the
+    pieces install.sh adds. Re-running the installer adds them; it is safe
+    to run again (18 Dec 2026)."""
+    miss = []
+    if not (shutil.which("avahi-publish-service") or shutil.which("avahi-publish")):
+        miss.append("avahi-utils: a Lynx Deck finds this Tx by itself")
+    helper = Path("/usr/local/sbin/lynx-hdmirx-audio")
+    if not helper.exists():
+        miss.append("the HDMI channel-count helper: 5.1 or 2.0 as the source signals it")
+    elif subprocess.run(["sudo", "-n", "-l", str(helper)], capture_output=True).returncode != 0:
+        miss.append("permission for the HDMI channel-count helper")
+    if not KERNEL_HELPER.exists():
+        miss.append("the kernel updater: Update installs the newer kernel")
+    return miss
+
+
 @app.get("/api/update/status")
 def api_update_status():
     if update_state["version"] is None:
         update_version()
-    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state()}
+    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state(),
+            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists(),
+            "setup_missing": setup_missing()}
 
 
 @app.post("/api/update/check")
@@ -3171,7 +3399,31 @@ def api_update_check():
     ok, log = git("log", "--oneline", "--max-count=20", f"HEAD..origin/{b}")
     update_state.update(error=None, behind=behind,
                         commits=log.splitlines() if ok and log else [])
-    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state()}
+    return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state(),
+            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists(),
+            "setup_missing": setup_missing()}
+
+
+@app.post("/api/kernel/upgrade")
+def api_kernel_upgrade():
+    """Radxa's newer kernel now, without waiting for a code update (the
+    kernel badge, 18 Dec 2026): installed, then the ROCK restarts."""
+    if tx_running():
+        raise HTTPException(409, "Take the transmitter off air first (TX Off).")
+    if kernel_state() != "old":
+        raise HTTPException(409, "No kernel to install (already newer, or restart pending).")
+    if not KERNEL_HELPER.exists():
+        raise HTTPException(409, "The kernel updater is not installed: run ./install.sh once.")
+
+    def go():
+        r = subprocess.run(["sudo", "-n", str(KERNEL_HELPER), "upgrade"],
+                           capture_output=True, text=True, timeout=1200)
+        print("[kernel] " + ("upgraded: restarting the ROCK" if r.returncode == 0 else
+                             "upgrade failed: " + (r.stderr or r.stdout)[-300:]))
+        if r.returncode == 0:
+            subprocess.run(["sudo", "-n", "/usr/bin/systemctl", "reboot"], capture_output=True, timeout=30)
+    threading.Thread(target=go, daemon=True).start()
+    return {"success": True}
 
 
 @app.post("/api/update/apply")
@@ -3183,9 +3435,20 @@ def api_update_apply():
     if not ok:
         raise HTTPException(502, f"Update failed, nothing was changed: {out}")
     update_state.update(behind=0, commits=[], version=None)
+    kernel = kernel_state() == "old" and KERNEL_HELPER.exists()
 
     def restart():
         time.sleep(1)   # let the reply reach the browser first
+        if kernel:
+            # Radxa's newer kernel too, then a full restart to run it.
+            r = subprocess.run(["sudo", "-n", str(KERNEL_HELPER), "upgrade"],
+                               capture_output=True, text=True, timeout=1200)
+            print("[update] kernel: " + ("upgraded" if r.returncode == 0 else
+                                         "upgrade failed: " + (r.stderr or r.stdout)[-300:]))
+            if r.returncode == 0 and subprocess.run(
+                    ["sudo", "-n", "/usr/bin/systemctl", "reboot"],
+                    capture_output=True, timeout=30).returncode == 0:
+                return
         # The installer's sudoers rule allows restarting Lynx-Tx; an older
         # install allows only reboot, which does the same job, slower.
         for cmd in (["systemctl", "restart", "lynx-tx"], ["systemctl", "reboot"]):
@@ -3194,7 +3457,7 @@ def api_update_apply():
                 return
         print("[update] the code IS updated - restart Lynx-Tx to run it")
     threading.Thread(target=restart, daemon=True).start()
-    return {"success": True, "pull": out}
+    return {"success": True, "pull": out, "kernel": kernel}
 
 
 
@@ -3235,6 +3498,37 @@ def api_network():
         "now": {"address": addr_now, "gateway": gw_now, "dns": dns_now},
         "helper": os.path.exists("/usr/local/sbin/lynx-net"),
     }
+
+
+class SyslogUpdate(BaseModel):
+    server: str = ""            # "192.168.40.10" or "host:port"; "" = off
+
+
+@app.get("/api/syslog")
+def api_syslog():
+    return {"server": config.get("syslog_server") or ""}
+
+
+@app.post("/api/syslog")
+def api_syslog_set(u: SyslogUpdate):
+    """Send this Tx's logs (and the mixer's) to a syslog server, or stop."""
+    server = u.server.strip()
+    try:
+        lynx_syslog.configure(server, "lynx-tx")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    config["syslog_server"] = server
+    save_config(config)
+    try:          # the running mixer too, without a restart
+        req = urllib.request.Request(SWITCHER_URL + "/syslog?server=" + urllib.parse.quote(server),
+                                     method="POST")
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
+        pass      # not running: it takes the setting at its next start
+    if server:
+        print(f"[syslog] logging to {server} from {config.get('callsign', '')} "
+              f"({lynx_syslog._state['host']})", flush=True)
+    return {"success": True, "server": server}
 
 
 class NetworkUpdate(BaseModel):
@@ -3591,11 +3885,13 @@ def api_tweaks_reset():
 SWITCHER_URL = "http://127.0.0.1:8090"
 
 
-def switcher_call(method: str, path: str) -> Optional[dict]:
+def switcher_call(method: str, path: str, body: Optional[dict] = None) -> Optional[dict]:
     """Talk to the running switcher; None if it is not running."""
     import urllib.request
     try:
-        req = urllib.request.Request(SWITCHER_URL + path, method=method)
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(SWITCHER_URL + path, method=method, data=data,
+                                     headers={"Content-Type": "application/json"} if data else {})
         with urllib.request.urlopen(req, timeout=0.5) as r:
             return json.loads(r.read() or b"{}")
     except Exception:
@@ -3662,8 +3958,26 @@ _epg_lock = threading.Lock()
 
 
 def epg_guide_ready() -> bool:
+    """Programme 1's guide is on air whenever it is switched on (and the
+    time is): with nothing scheduled it goes out empty, so the Media
+    player's clip can still be its now and next (GB3JT, 15 Dec 2026: the
+    Lynx Deck's schedule off, and programme 1 had no guide at all, only
+    programme 2's). The file is written before the stream starts."""
     e = config.get("epg") or {}
-    return bool(e.get("guide") and e.get("time", True) and EPG_XML.exists())
+    return bool(e.get("guide") and e.get("time", True))
+
+
+def _epg_ensure_file():
+    """EPG_XML for eitinject at the start of the stream: from the last
+    programmes kept, or empty."""
+    if EPG_XML.exists():
+        return
+    with _epg_lock:
+        try:
+            progs = json.loads(EPG_CACHE.read_text())
+        except (OSError, ValueError):
+            progs = []
+        _epg_write(progs)
 
 
 def _epg_write(progs: list):
@@ -3678,6 +3992,9 @@ def _epg_write(progs: list):
     events = epgmod.schedule(progs, zone, now)
     events, media_guide["gap"] = epgmod.with_media(events, media_guide.get("on"), now,
                                                    media_guide.get("gap"))
+    events = epgmod.with_stations(events, station_guide["segments"], now, station_guide["gone"])
+    _last_event_ids.clear()
+    _last_event_ids.update(e.get("id") or epgmod.event_id(e["start"]) for e in events)
     ident = config["identity"]
     xml = epgmod.eit_xml(events, int(ident["service_id"]), int(ident["ts_id"]),
                          int(ident["original_network_id"]))
@@ -3720,9 +4037,9 @@ def epg_refresh() -> dict:
             except (OSError, ValueError):
                 progs = []
         epg_status.update(when=time.time(), programmes=len(progs))
-        events = _epg_write(progs) if progs else []
-        if not progs and EPG_XML.exists():
-            EPG_XML.unlink()
+        # Written even when empty: the Media player's clip may fill it
+        # (epg.with_media), and eitinject keeps reading the same file.
+        events = _epg_write(progs)
         return {"programmes": len(progs), "events": len(events)}
 
 
@@ -3776,21 +4093,252 @@ def media_guide_tick(name: str, now=None):
             progs = json.loads(EPG_CACHE.read_text())
         except (OSError, ValueError):
             progs = []
-        if progs or media_guide["on"] or gap:
-            _epg_write(progs)
+        # Always: with no schedule, the clip coming off air must leave the
+        # guide too, not stay in it.
+        _epg_write(progs)
     return True
 
 
+# The station on air (Justin, 20 Dec 2026): the callsign and first name of
+# whoever is on the repeater now take over programme 1's Now (epg.with_station),
+# so the receiver's now/next pop-up names them, as BBC Sport names who is
+# playing. Set from the EPG and time card or POST /api/on-air (a Companion
+# button). "on": title, text, since; "gap": its own event when nothing was
+# scheduled; "until": when it comes off, once its station has gone (0: not
+# going). Justin (21 Dec 2026): a callsign shows only while its station is
+# on air, is held 30 s after, and the next callsign to arrive replaces it,
+# typed or from the receiver. One typed in has gone when the Tx goes off
+# air (or Clear, at once); one from the receiver when the receiver loses it.
+# "segments": every station still in the guide, each a programme of its own
+# (epg.with_stations), the last one open while its station is on.
+_last_event_ids: set = set()
+station_guide: dict = {"on": None, "segments": [], "gone": {}, "callsign": "", "name": "",
+                       "until": 0.0, "key": None, "source": ""}
+# The receiver (Justin, 20 Dec 2026): it already knows who it is receiving,
+# with the first name from QRZ (its OSD's), so where the receiver's
+# pictures reach the Tx by an ATEM or the like, its web API is read for
+# the callsign: GET <url> every 2 s, JSON with "callsign" (empty when not
+# locked) and "operator" (or "callsign_name"), as the Lynx DATV Receiver's
+# /api/snmp gives. A station lost for RECEIVER_HOLD_S comes off the guide,
+# so a fade does not flap the pop-up. Only what the receiver set is cleared
+# by it; a callsign typed in stays until the receiver's next new station.
+receiver_watch_state: dict = {"ok": None, "when": 0.0, "detail": "", "seen": 0.0,
+                              "callsign": "", "name": "", "acted": ""}
+
+STATION_HOLD_S = 30           # held this long after its station has gone
+
+
+def station_names() -> dict:
+    try:
+        d = json.loads(STATION_NAMES.read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _guide_rewrite():
+    """Rewrite programme 1's guide now, from the programmes kept (written
+    even when empty, as epg_refresh does: a station coming off must leave
+    the guide)."""
+    with _epg_lock:
+        try:
+            progs = json.loads(EPG_CACHE.read_text())
+        except (OSError, ValueError):
+            progs = []
+        _epg_write(progs)
+
+
+def parse_station(text: str, name: str = ""):
+    """(callsign, name) from what was typed: "G8YTZ", "G8YTZ Justin" or
+    "JUSTIN G8YTZ" in the callsign box alike (Justin, 21 Dec 2026, typed
+    the name first). The callsign is the word with a digit in it; the other
+    words are the name, unless the name box has one. ("", "") if no word
+    is a callsign."""
+    words = text.split()
+    call = next((w.upper() for w in words if re.match(r"^[A-Za-z0-9/]{3,12}$", w)
+                 and re.search(r"\d", w) and re.search(r"[A-Za-z]", w)), "")
+    if not call:
+        return "", ""
+    if not name.strip():
+        rest = [w for w in words if w.upper() != call]
+        name = " ".join(w.capitalize() if w.islower() or w.isupper() else w for w in rest)
+    return call, " ".join(name.split())[:24]
+
+
+def station_set(callsign: str, name: str = "", source: str = "manual"):
+    """Put a station on air in the guide, or clear it (callsign "")."""
+    import datetime
+    import epg as epgmod
+    call = callsign.strip().upper()
+    name = " ".join(name.split())
+    if call:
+        names = station_names()
+        if name:
+            if names.get(call) != name:
+                names[call] = name
+                STATION_NAMES.parent.mkdir(parents=True, exist_ok=True)
+                tmp = STATION_NAMES.with_suffix(".tmp")
+                tmp.write_text(json.dumps(names, indent=1, sort_keys=True))
+                tmp.replace(STATION_NAMES)
+        else:
+            name = names.get(call, "")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        old = station_guide["on"]
+        title = epgmod.station_title(call, name)
+        since = old["since"] if old and old["title"] == title else now
+        rpt = (config.get("callsign") or "").split()
+        text = f"Live on {rpt[0]}" if rpt else "Live"
+        if not (old and old["title"] == title):
+            _segment_open(title, text, now)
+        station_guide.update(callsign=call, name=name, source=source,
+                             on={"title": title, "since": since, "text": text},
+                             until=0.0)
+    else:
+        _segment_close(datetime.datetime.now(datetime.timezone.utc))
+        station_guide.update(on=None, callsign="", name="", until=0.0, source="")
+    station_guide["key"] = None
+    _guide_rewrite()
+
+
+def _change_at(now):
+    """When a change goes into the guide: a few seconds ahead, to the second
+    (epg.with_stations: eitinject drops an update to an event already over)."""
+    import datetime
+    import epg as epgmod
+    return (now + datetime.timedelta(seconds=epgmod.STATION_LEAD_S)).replace(microsecond=0)
+
+
+def _segment_close(now):
+    """The open segment ends, a few seconds ahead."""
+    import datetime
+    at = _change_at(now)
+    for sg in station_guide["segments"]:
+        if sg["end"] is None:
+            sg["end"] = max(sg["start"], at)
+    # Kept while still in the guide's p/f window; older ones are past.
+    station_guide["segments"] = [sg for sg in station_guide["segments"]
+                                 if sg["end"] is None or now - sg["end"] < datetime.timedelta(hours=2)]
+
+
+def _segment_open(title: str, text: str, now):
+    """A new station: the last one ends and this one starts at the same
+    moment, a few seconds ahead, with event ids of its own (one for itself,
+    one for the schedule's slot after it)."""
+    import epg as epgmod
+    at = _change_at(now)
+    _segment_close(now)
+    used = set(_last_event_ids) | set(station_guide["gone"]) | {
+        i for sg in station_guide["segments"] for i in (sg["id"], sg["resume_id"])}
+    sid = epgmod.station_id(now, used)
+    rid = epgmod.station_id(now, used | {sid})
+    station_guide["segments"].append({"id": sid, "resume_id": rid, "start": at,
+                                      "end": None, "title": title, "text": text})
+
+
+def station_going(gone: bool):
+    """Its station has gone (held STATION_HOLD_S from now), or is back."""
+    if not station_guide["on"]:
+        return
+    if not gone:
+        station_guide["until"] = 0.0
+    elif not station_guide["until"]:
+        station_guide["until"] = time.time() + STATION_HOLD_S
+
+
+def station_tick(now=None):
+    """Every 2 s: one typed in goes with the Tx off air; a station gone is
+    taken off once held; and once a minute the guide moves on as slots end."""
+    import datetime
+    if station_guide["on"] and station_guide["source"] == "manual":
+        station_going(not tx_running())
+    if station_guide["on"] and station_guide["until"] and time.time() >= station_guide["until"]:
+        station_set("")
+        return
+    if not station_guide["on"]:
+        return
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    key = now.strftime("%Y%m%d%H%M")
+    if key != station_guide["key"]:
+        station_guide["key"] = key
+        _guide_rewrite()
+
+
+def on_air_settings() -> dict:
+    return {"receiver": "", **(config.get("on_air") or {})}
+
+
+def receiver_tick():
+    """Read the receiver once; put its station on the guide or take it off."""
+    url = on_air_settings().get("receiver") or ""
+    r = receiver_watch_state
+    if not url:
+        if r["ok"] is not None:
+            r.update(ok=None, detail="", callsign="", name="")
+        if station_guide["source"] == "receiver":
+            station_set("")
+        return
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            d = json.loads(resp.read(65536))
+        if not isinstance(d, dict):
+            raise ValueError("the reply is not a JSON object")
+        call = str(d.get("callsign") or "").strip().upper()
+        if call and not (re.match(r"^[A-Z0-9/]{3,12}$", call)
+                         and re.search(r"\d", call) and re.search(r"[A-Z]", call)):
+            call = ""                   # "SEARCH", "LOST": a callsign has a digit
+        name = " ".join(str(d.get("operator") or d.get("callsign_name") or "").split())[:24]
+        r.update(ok=True, when=time.time(), detail="", callsign=call, name=name)
+    except Exception as ex:
+        r.update(ok=False, when=time.time(), detail=str(ex)[:200])
+        # Unreachable: the guide is left as it is for a while (a restart of
+        # the receiver), then its station comes off rather than stay for ever.
+        if station_guide["source"] == "receiver" and time.time() - r["seen"] >= 300:
+            station_set("")
+            r["acted"] = ""
+        return
+    mine = station_guide["source"] == "receiver"
+    if call:
+        r["seen"] = time.time()
+        if call != r.get("acted"):
+            # A station arriving: it replaces whatever is on, typed or not.
+            station_set(call, name, source="receiver")
+            r["acted"] = call           # only once it is written: else tried again
+        elif mine:
+            station_going(False)
+            if name and name != station_guide["name"]:
+                station_set(call, name, source="receiver")
+    else:
+        r["acted"] = ""                 # the same station again is an arrival
+        if mine:
+            station_going(True)
+
+
 def media_guide_watch():
-    """Every 2 s while programme 1's guide is on: is the Media player on air?"""
+    """Every 2 s while programme 1's guide is on: is the Media player on air?
+    And the station on air moved on with the clock, and read from the
+    receiver. Each in its own try (GB3JT, 21 Dec 2026: the station stopped
+    being extended at its first 5 minutes; a Media player check failing
+    every time would have skipped it)."""
     while True:
+        guide = bool((config.get("epg") or {}).get("guide"))
         try:
             if epg_guide_ready():
                 media_guide_tick(media_on_air())
             elif media_guide["name"]:
                 media_guide.update(on=None, gap=None, name="", key=None)
         except Exception as ex:
-            print(f"[epg] media: {ex}")
+            print(f"[epg] media: {ex}", flush=True)
+        try:
+            if guide:
+                station_tick()
+        except Exception as ex:
+            print(f"[epg] station: {ex}", flush=True)
+        try:
+            if guide:
+                receiver_tick()
+        except Exception as ex:
+            print(f"[epg] receiver: {ex}", flush=True)
         time.sleep(2)
 
 
@@ -3879,7 +4427,7 @@ def api_epg_set(req: EpgRequest):
                              or old.get("source", "companion") != new.get("source", "companion")
                              or old.get("tz") != new["tz"]):
         epg_refresh()
-    ready_was = bool(old.get("guide") and old.get("time", True)) and EPG_XML.exists()
+    ready_was = bool(old.get("guide") and old.get("time", True))
     changed = any(old.get(k) != new.get(k) for k in ("time", "tz", "country")) \
         or ready_was != epg_guide_ready()
     restarted = False
@@ -3887,6 +4435,68 @@ def api_epg_set(req: EpgRequest):
         start_tx()
         restarted = True
     return {"success": True, "restarted": restarted, **api_epg()}
+
+
+class OnAirRequest(BaseModel):
+    callsign: str = ""          # empty: clear, the schedule back; "G8YTZ Justin" too
+    name: str = ""              # empty: from the callsign box, else the name remembered
+
+
+def _on_air_state() -> dict:
+    s = station_guide
+    return {"callsign": s["callsign"], "name": s["name"],
+            "title": (s["on"] or {}).get("title", ""),
+            "since": s["on"]["since"].timestamp() if s["on"] else None,
+            "until": s["until"] or None,
+            "source": s["source"],
+            "guide_on_air": epg_guide_ready() and tx_running(),
+            "names": station_names(),
+            "receiver": on_air_settings()["receiver"],
+            "receiver_status": dict(receiver_watch_state)}
+
+
+class OnAirReceiverRequest(BaseModel):
+    receiver: str = ""          # empty: not read
+
+
+@app.post("/api/on-air/receiver")
+def api_on_air_receiver(req: OnAirReceiverRequest):
+    """Where the receiver's station is read from, e.g.
+    http://192.168.40.120:8080/api/snmp (a Lynx DATV Receiver)."""
+    url = req.receiver.strip()
+    if url and not url.startswith(("http://", "https://")):
+        url = "http://" + url
+    if url and not re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?(/[^\s]*)?$", url):
+        raise HTTPException(400, "the address is a web address, e.g. "
+                                 "http://192.168.40.120:8080/api/snmp")
+    if url and re.match(r"^https?://[^/]+/?$", url):
+        url = url.rstrip("/") + "/api/snmp"     # a Lynx DATV Receiver's
+    config["on_air"] = {**on_air_settings(), "receiver": url}
+    save_config(config)
+    # "acted" too: a station already being received is an arrival at an
+    # address just entered, or it would not be shown until it next locked.
+    receiver_watch_state.update(ok=None, when=0.0, detail="", callsign="", name="", acted="")
+    return {"success": True, **_on_air_state()}
+
+
+@app.get("/api/on-air")
+def api_on_air():
+    """The station on air in the guide, and the names remembered."""
+    return _on_air_state()
+
+
+@app.post("/api/on-air")
+def api_on_air_set(req: OnAirRequest):
+    """Name the station on the repeater now in programme 1's Now (the
+    receiver's now/next pop-up), or clear it. For a Companion button:
+    POST http://<lynx-tx>:8080/api/on-air  {"callsign": "G4ABC"}."""
+    call, name = parse_station(req.callsign, req.name)
+    if req.callsign.strip() and not call:
+        raise HTTPException(400, "no callsign there: a callsign has letters and a digit, e.g. G8YTZ")
+    if not (config.get("epg") or {}).get("guide"):
+        raise HTTPException(400, "switch the programme guide on first (EPG and time card)")
+    station_set(call, name)
+    return {"success": True, **_on_air_state()}
 
 
 @app.post("/api/epg/refresh")
@@ -5267,6 +5877,58 @@ def api_ttx_roads_now():
     return {"success": True}
 
 
+class Rx2mRequest(BaseModel):
+    on: bool
+    device: str = "auto"
+    channel: str = "stereo"
+    band: str = "speech"
+    gain_db: float = 0.0
+    gate_db: float = -50.0
+
+
+@app.get("/api/rx2m")
+def api_rx2m():
+    """The 2m receivers: settings, the input found, the sound cards there
+    are, and what the mixer says of the input (live, or silence and why)."""
+    r = rx2m_settings()
+    why = rx2m_why_not(r) if r["on"] else ""
+    live = None
+    if r["on"] and not why:
+        st = switcher_call("GET", "/status") or {}
+        live = st.get("rx2m")
+    return {**r, "card": rx2m_card(), "device_used": rx2m_device(r),
+            "cards": rx2m_cards(), "why_not": why,
+            "on_air": bool(rx2m_on()) and tx_running(), "input": live}
+
+
+@app.post("/api/rx2m")
+def api_rx2m_set(req: Rx2mRequest):
+    if req.channel not in ("stereo", "left", "right", "both"):
+        raise HTTPException(400, "channel is stereo, left, right or both")
+    device = req.device.strip() or "auto"
+    if device != "auto" and not re.match(r"^[A-Za-z0-9_:=,.-]+$", device):
+        raise HTTPException(400, "the device is an ALSA name such as plughw:CARD=Device,DEV=0")
+    old = rx2m_settings()
+    if req.band not in ("speech", "wide"):
+        raise HTTPException(400, "band is speech or wide")
+    new = {**old, "on": req.on, "device": device, "channel": req.channel, "band": req.band,
+           "gain_db": max(-30.0, min(float(req.gain_db), 30.0)),
+           "gate_db": max(-96.0, min(float(req.gate_db), 0.0))}
+    config["rx2m"] = new
+    save_config(config)
+    # Changed on air in the mixer itself: only the input's own pipeline is
+    # rebuilt, never the programme (Justin, 21 Dec 2026: the Tx used to take
+    # a nap at every change).
+    applied = False
+    if old != new and config.get("use_switcher", True) and mixer_running():
+        r = rx2m_on()
+        applied = switcher_call("POST", "/rx2m", {
+            "device": r["dev"] if r else "", "channel": new["channel"], "band": new["band"],
+            "gain_db": new["gain_db"], "gate_db": new["gate_db"],
+            "amixer": [str(c) for c in (new.get("amixer") or []) if str(c).strip()]}) is not None
+    return {"success": True, "applied": applied, **api_rx2m()}
+
+
 @app.get("/api/teletext")
 def api_teletext():
     t = {**DEFAULT_CONFIG["teletext"], **(config.get("teletext") or {})}
@@ -5479,6 +6141,10 @@ PAGE = """<!DOCTYPE html>
             title="">SNMP agent out of date</span>
       <span class="btn btn-sm" id="mem-badge" style="background:#b91c1c;color:#fff;cursor:help;display:none"
             title="">Memory above 4 GB</span>
+      <span class="btn btn-sm" id="setup-badge" style="background:#b45309;color:#fff;cursor:help;display:none"
+            title="">Run the installer</span>
+      <span class="btn btn-sm" id="kernel-badge" onclick="kernelNow()" style="background:#b45309;color:#fff;cursor:help;display:none"
+            title="">Kernel update</span>
       <button class="btn btn-sm btn-outline-light" id="update-check-btn" onclick="checkUpdates()">Check updates</button>
       <button class="btn btn-sm btn-warning" id="update-apply-btn" onclick="applyUpdate()" style="display:none">&#x2B06;&#xFE0F; Update</button>
     </span>
@@ -6153,6 +6819,31 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x1F4DD; Logging &mdash; send the logs to a syslog server</div>
+        <div class="card-body">
+          <div class="row g-3 align-items-end">
+            <div class="col-md-4">
+              <label class="small text-muted">Syslog server (empty = off)</label>
+              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="sl-server" placeholder="off">
+            </div>
+            <div class="col-md-3 d-flex gap-2">
+              <button class="btn btn-sm btn-warning" onclick="syslogApply()">Apply</button>
+            </div>
+          </div>
+          <div class="text-muted small mt-2">The Tx's log and the mixer's go to this server as they
+            happen (UDP, port 514 unless given as address:port), so they survive a reboot and can be
+            read beside a Lynx Deck's. A Synology's Log Center, or any syslog server, will take them.
+            Nothing is kept on the ROCK.</div>
+          <div class="small mt-1" id="sl-msg"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F5BC;&#xFE0F; Programme 2 &mdash; 4K stills carousel</div>
         <div class="card-body">
           <div class="row g-3 align-items-end">
@@ -6258,6 +6949,70 @@ PAGE = """<!DOCTYPE html>
   <div class="row g-3 mt-1">
     <div class="col-12">
       <div class="card">
+        <div class="card-header">&#x1F399;&#xFE0F; Analogue input (mixed into the programme sound)</div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-5">
+              <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" id="rx-on" onchange="saveRx()">
+                <label class="form-check-label" style="color:#e8eef9" for="rx-on">Mix the analogue input into the programme sound</label>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-8">
+                  <label class="small text-muted">Input</label>
+                  <input type="text" id="rx-device" maxlength="60" style="color:#fff" placeholder="auto"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Channel</label>
+                  <select id="rx-channel" class="form-select form-select-sm bg-dark text-light border-secondary">
+                    <option value="stereo">Stereo pair (two receivers)</option><option value="left">Mono to the left</option><option value="right">Mono to the right</option><option value="both">Mono to both</option>
+                  </select>
+                </div>
+                <div class="col-12">
+                  <label class="small text-muted">Bandwidth</label>
+                  <select id="rx-band" class="form-select form-select-sm bg-dark text-light border-secondary">
+                    <option value="speech">250 Hz to 4 kHz (2m receivers)</option><option value="wide">20 Hz to 15 kHz (announcements)</option>
+                  </select>
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Gate (dBFS; -96 off)</label>
+                  <input type="number" min="-96" max="0" step="1" id="rx-gate"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+                <div class="col-4">
+                  <label class="small text-muted">Trim (dB)</label>
+                  <input type="number" min="-30" max="30" step="1" id="rx-gain"
+                         class="form-control form-control-sm bg-dark text-light border-secondary">
+                </div>
+              </div>
+              <button class="btn btn-outline-light btn-sm" onclick="saveRx()">Save</button>
+              <span class="small ms-2" id="rx-status"></span>
+            </div>
+            <div class="col-md-7">
+              <div class="small mb-2" id="rx-input">&mdash;</div>
+              <div class="text-muted small">An analogue input mixed into the programme's own sound, always heard:
+                2m receivers (<i>250 Hz to 4 kHz</i>) or announcements (<i>20 Hz to 15 kHz</i>). <i>Stereo pair</i>: the input's left on the programme's left and its
+                right on the right (front left and right in 5.1), so two receivers can be heard at once.
+                One receiver on the jack (mono): <i>Mono to the left</i>, <i>to the right</i> or <i>to both</i>.
+                Input <i>auto</i> is the board's 3.5 mm jack (the ring nearest the sleeve: one mic input, so one
+                receiver) at line level, about +2 dBu full scale; two receivers want a USB stereo line input,
+                named here as an ALSA device such as plughw:CARD=Device,DEV=0 (the cards found are listed above).
+                Feed it the rig's own audio, squelched by the rig (CTCSS and RF squelch); line-up 0 dBu (PPM 4) at -18 dBFS wants
+                about 20 dB of pad. Each side is processed as Justin's ATEM has its 2m input: the band's filters, a noise gate
+                (60 dB down below the gate level, to keep out any hiss left between overs), a 2:1
+                compressor from -30 dBFS, +10 dB make-up and a limiter at -12 dBFS. Changes take effect on air at once,
+                without stopping the transmission (the receivers drop out for a second).</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3 mt-1">
+    <div class="col-12">
+      <div class="card">
         <div class="card-header">&#x1F4E1; Stream out (RTMP)</div>
         <div class="card-body">
           <div class="row g-3">
@@ -6294,7 +7049,7 @@ PAGE = """<!DOCTYPE html>
               </div>
               <label class="small text-muted">Server</label>
               <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
-                     id="so-url" maxlength="200" placeholder="rtmp://rtmp.batc.org.uk/live">
+                     id="so-url" maxlength="200" onchange="saveStream()" placeholder="rtmp://rtmp.batc.org.uk/live">
               <label class="small text-muted">Stream key</label>
               <input type="password" class="form-control form-control-sm bg-dark text-light border-secondary mb-2"
                      id="so-key" maxlength="200" autocomplete="off">
@@ -6343,29 +7098,29 @@ PAGE = """<!DOCTYPE html>
               <div class="row g-2 mb-2">
                 <div class="col-8">
                   <label class="small text-muted">Far end (host or IP)</label>
-                  <input type="text" id="srt-host" maxlength="120"
+                  <input type="text" id="srt-host" maxlength="120" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-4">
                   <label class="small text-muted">Port</label>
-                  <input type="number" min="1" max="65535" id="srt-port"
+                  <input type="number" min="1" max="65535" id="srt-port" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
               <div class="row g-2 mb-2">
                 <div class="col-3">
                   <label class="small text-muted">Latency (ms)</label>
-                  <input type="number" min="20" max="8000" step="10" id="srt-lat"
+                  <input type="number" min="20" max="8000" step="10" id="srt-lat" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-3">
                   <label class="small text-muted">Rate cap (Mb/s)</label>
-                  <input type="number" min="0" max="1000" step="1" id="srt-cap"
+                  <input type="number" min="0" max="1000" step="1" id="srt-cap" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
                 <div class="col-6">
                   <label class="small text-muted">Stream ID (if the far end wants one)</label>
-                  <input type="text" id="srt-sid" maxlength="200"
+                  <input type="text" id="srt-sid" maxlength="200" onchange="saveSrt()"
                          class="form-control form-control-sm bg-dark text-light border-secondary">
                 </div>
               </div>
@@ -7062,6 +7817,56 @@ PAGE = """<!DOCTYPE html>
               <div class="small mt-2" id="e-preview" style="max-height:14rem;overflow-y:auto"></div>
             </div>
           </div>
+          <hr class="border-secondary">
+          <div class="row g-3">
+            <div class="col-md-4">
+              <div class="fw-semibold mb-1" style="color:#e8eef9">On air now</div>
+              <div class="row g-2">
+                <div class="col-6">
+                  <label class="small text-muted" for="oa-call">Callsign</label>
+                  <input type="text" list="oa-calls" class="form-control form-control-sm bg-dark text-light border-secondary"
+                         id="oa-call" maxlength="40" placeholder="e.g. G8YTZ" style="text-transform:uppercase"
+                         oninput="onAirFill()" onkeydown="if(event.key==='Enter')setOnAir()">
+                </div>
+                <div class="col-6">
+                  <label class="small text-muted" for="oa-name">First name (optional)</label>
+                  <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                         id="oa-name" maxlength="24" placeholder="e.g. Justin" onkeydown="if(event.key==='Enter')setOnAir()">
+                </div>
+              </div>
+              <div class="mt-2">
+                <button class="btn btn-sm btn-success" type="button" onclick="setOnAir()">Put on air</button>
+                <button class="btn btn-sm btn-outline-secondary" type="button" onclick="clearOnAir()">Clear</button>
+              </div>
+              <datalist id="oa-calls"></datalist>
+              <div class="small mt-2" style="color:#f87171" id="oa-error"></div>
+            </div>
+            <div class="col-md-4">
+              <label class="small text-muted">In the guide</label>
+              <div class="small text-light" id="oa-status">&mdash;</div>
+            </div>
+            <div class="col-md-4">
+              <label class="small text-muted">From the receiver (its web address)</label>
+              <input type="text" class="form-control form-control-sm bg-dark text-light border-secondary"
+                     id="oa-rx" maxlength="120" placeholder="192.168.40.120:8080" onchange="saveOnAirRx()">
+              <div class="small mt-1" id="oa-rx-status">&mdash;</div>
+              <div class="text-muted small mt-1">For a receiver whose pictures come in by an ATEM or
+                the like: the Lynx DATV Receiver's address (its /api/snmp is read every 2 s), or any
+                web address giving JSON with "callsign" and "operator". Its station, with the
+                first name it has from QRZ, goes on the guide as it locks, and comes off 30 s after
+                it is lost; a new station from the receiver replaces one typed in. Empty: not
+                read.</div>
+              <div class="text-muted small mt-2">Each station on the repeater becomes a programme of its own in
+                programme 1's guide ("G8YTZ Justin", marked running), as live sport runs into extra
+                time: it is extended a few minutes at a time while the station is on, Next moves
+                later to follow it, and receivers see a new programme start with each callsign. It shows while the
+                station is on air and for 30 s after (a callsign typed in: until Clear, or 30 s after
+                the Tx goes off air); the next callsign to arrive replaces it at once. A name typed
+                once is remembered for that callsign. From a Companion button: POST to /api/on-air
+                with {"callsign": "G8YTZ"}, or {"callsign": ""} to clear. Needs the programme
+                guide on.</div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -7099,6 +7904,26 @@ function netUseNow() {
   document.getElementById('n-gw').value = NET.now.gateway;
   document.getElementById('n-dns').value = NET.now.dns || NET.now.gateway;
 }
+async function syslogLoad() {
+  try {
+    const r = await fetch('/api/syslog'); const d = await r.json();
+    document.getElementById('sl-server').value = d.server || '';
+    document.getElementById('sl-msg').textContent = d.server ? 'Sending to ' + d.server : 'Off';
+  } catch (e) {}
+}
+
+async function syslogApply() {
+  const server = document.getElementById('sl-server').value.trim();
+  const m = document.getElementById('sl-msg');
+  const r = await fetch('/api/syslog', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                        body: JSON.stringify({server})});
+  const d = await r.json();
+  if (!r.ok) { m.style.color = '#f87171'; m.textContent = d.detail || 'Not saved'; return; }
+  m.style.color = '#4ade80';
+  m.textContent = d.server ? 'Sending to ' + d.server + ': look for a "logging to" line there' : 'Off';
+}
+syslogLoad();
+
 async function netApply() {
   const body = {method: document.getElementById('n-method').value,
                 address: document.getElementById('n-addr').value.trim(),
@@ -7204,6 +8029,12 @@ async function hideChat(name, hide) {
 chatPoll();
 setInterval(chatPoll, 4000);
 
+// A field typed in is never overwritten by the poll until it is saved: a
+// port changed and then left (no Enter) came back as the old one before
+// Save was pressed (G8YTZ, 18 Dec 2026). The stream fields now also save
+// when left.
+const edited = new Set();
+document.addEventListener('input', e => { if (e.target && e.target.id) edited.add(e.target.id); });
 let streamTyping = false, streamSaved = 0;
 async function streamPoll() {
   let j;
@@ -7211,7 +8042,7 @@ async function streamPoll() {
   const url = document.getElementById('so-url'), key = document.getElementById('so-key');
   // Never overwrite a control while it is being used (an open menu included).
   const busy = ['so-url', 'so-key', 'so-video', 'so-height', 'so-kbps', 'so-on', 'so-always']
-    .some(id => document.activeElement === document.getElementById(id));
+    .some(id => document.activeElement === document.getElementById(id) || edited.has(id));
   if (!busy && Date.now() - streamSaved > 4000) {
     document.getElementById('so-on').checked = !!j.on;
     document.getElementById('so-always').checked = !!j.always;
@@ -7236,6 +8067,7 @@ async function streamPoll() {
 
 async function saveStream() {
   streamSaved = Date.now();
+  ['so-url', 'so-key', 'so-video', 'so-height', 'so-kbps', 'so-on', 'so-always'].forEach(id => edited.delete(id));
   const key = document.getElementById('so-key');
   await api('POST', '/api/stream', {on: document.getElementById('so-on').checked,
                                     always: document.getElementById('so-always').checked,
@@ -7257,7 +8089,7 @@ async function srtPoll() {
   let j;
   try { j = await (await fetch('/api/srt')).json(); } catch (e) { return; }
   const ids = ['srt-on', 'srt-always', 'srt-host', 'srt-port', 'srt-lat', 'srt-cap', 'srt-sid', 'srt-pw'];
-  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  const busy = ids.some(id => document.activeElement === document.getElementById(id) || edited.has(id));
   if (!busy && Date.now() - srtSaved > 4000) {
     document.getElementById('srt-on').checked = !!j.on;
     document.getElementById('srt-always').checked = !!j.always;
@@ -7283,6 +8115,7 @@ async function srtPoll() {
 
 async function saveSrt(clearPw) {
   srtSaved = Date.now();
+  ['srt-on', 'srt-always', 'srt-host', 'srt-port', 'srt-lat', 'srt-cap', 'srt-sid', 'srt-pw'].forEach(id => edited.delete(id));
   const pw = document.getElementById('srt-pw');
   await api('POST', '/api/srt', {on: document.getElementById('srt-on').checked,
                                  always: document.getElementById('srt-always').checked,
@@ -7299,6 +8132,54 @@ async function saveSrt(clearPw) {
 
 srtPoll();
 setInterval(srtPoll, 3000);
+
+let rxSaved = 0, rxTyped = false;
+async function rxPoll() {
+  let j;
+  try { j = await (await fetch('/api/rx2m')).json(); } catch (e) { return; }
+  const ids = ['rx-on', 'rx-device', 'rx-channel', 'rx-band', 'rx-gain', 'rx-gate'];
+  const busy = ids.some(id => document.activeElement === document.getElementById(id));
+  if (!busy && !rxTyped && Date.now() - rxSaved > 4000) {
+    document.getElementById('rx-on').checked = !!j.on;
+    document.getElementById('rx-device').value = j.device || 'auto';
+    document.getElementById('rx-channel').value = j.channel || 'stereo';
+    document.getElementById('rx-band').value = j.band || 'speech';
+    document.getElementById('rx-gain').value = j.gain_db || 0;
+    document.getElementById('rx-gate').value = (j.gate_db === undefined) ? -50 : j.gate_db;
+  }
+  const st = document.getElementById('rx-status');
+  if (!j.on) st.innerHTML = '<span class="text-muted">Off</span>';
+  else if (j.why_not) st.innerHTML = '<span style="color:#f87171">' + esc(j.why_not) + '</span>';
+  else if (j.on_air) st.innerHTML = '<span style="color:#4ade80">On air</span>';
+  else st.innerHTML = '<span style="color:#e8a33d">On; goes out with the transmitter</span>';
+  let info = 'Input: ' + esc(j.device_used || 'none found');
+  if (j.input) info += j.input.live
+    ? ' &middot; <span style="color:#4ade80">sound arriving</span>'
+    : ' &middot; <span style="color:#f87171">silence: ' + esc(j.input.why || 'no sound') + '</span>';
+  const one = j.input && j.input.sides && j.input.sides.filter(x => x).length === 1;
+  if (j.input && j.input.live && j.input.sides) info += '<br>' + j.input.sides.map((sd, n) => !sd ? '' :
+    (one ? 'Input ' : n ? 'Right ' : 'Left ') + sd.peak.toFixed(0) + ' dBFS ' +
+    (sd.open ? '<span style="color:#4ade80">open</span>' : '<span class="text-muted">gated</span>')).filter(x => x).join(' &middot; ');
+  if (j.cards && j.cards.length) info += '<br><span class="text-muted">Sound cards: ' + j.cards.map(esc).join('; ') + '</span>';
+  document.getElementById('rx-input').innerHTML = info;
+}
+
+async function saveRx() {
+  rxSaved = Date.now();
+  await api('POST', '/api/rx2m', {on: document.getElementById('rx-on').checked,
+                                  device: document.getElementById('rx-device').value.trim() || 'auto',
+                                  channel: document.getElementById('rx-channel').value,
+                                  band: document.getElementById('rx-band').value,
+                                  gain_db: parseFloat(document.getElementById('rx-gain').value) || 0,
+                                  gate_db: (v => isNaN(v) ? -50 : v)(parseFloat(document.getElementById('rx-gate').value))});
+  rxTyped = false;
+  rxPoll();
+}
+
+['rx-device', 'rx-gain', 'rx-gate'].forEach(id =>
+  document.getElementById(id).addEventListener('input', () => { rxTyped = true; }));
+rxPoll();
+setInterval(rxPoll, 5000);
 
 let ttxSaved = 0, ttxTyped = false;
 async function ttxPoll() {
@@ -7883,6 +8764,71 @@ async function refreshEpg() {
 epgPoll();
 setInterval(epgPoll, 30000);
 
+let onAirNames = {};
+function onAirShow(j) {
+  onAirNames = j.names || {};
+  const dl = document.getElementById('oa-calls');
+  dl.innerHTML = Object.keys(onAirNames).sort().map(c =>
+    '<option value="' + esc(c) + '">' + esc(onAirNames[c]) + '</option>').join('');
+  const rx = document.getElementById('oa-rx');
+  if (document.activeElement !== rx) rx.value = j.receiver || '';
+  const rs = j.receiver_status || {}, rel = document.getElementById('oa-rx-status');
+  if (!j.receiver) rel.innerHTML = '<span class="text-muted">Not read</span>';
+  else if (rs.ok === null || rs.ok === undefined) rel.innerHTML = '<span class="text-muted">Reading&hellip;</span>';
+  else if (!rs.ok) rel.innerHTML = '<span style="color:#f87171">' + esc(rs.detail || 'No answer') + '</span>';
+  else rel.innerHTML = '<span style="color:#4ade80">' + (rs.callsign ? 'Receiving ' +
+    esc((rs.callsign + ' ' + (rs.name || '')).trim()) : 'Answering; no station now') + '</span>';
+  const el = document.getElementById('oa-status');
+  if (!j.title) { el.innerHTML = '<span class="text-muted">Nobody set: the schedule as usual</span>'; return; }
+  const t = s => new Date(s * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+  el.innerHTML = '<span style="color:#4ade80">Now: ' + esc(j.title) + '</span> since ' + t(j.since) +
+    (j.source === 'receiver' ? ', from the receiver' : '') +
+    (j.until ? ', going at ' + t(j.until) + ' (its station has gone)' : '') +
+    (j.guide_on_air ? '' : '<br><span style="color:#e8a33d">The guide is not on air yet: it goes out at the next TX on</span>');
+}
+async function onAirPoll() {
+  try { onAirShow(await (await fetch('/api/on-air')).json()); } catch (e) {}
+}
+function onAirFill() {
+  const c = document.getElementById('oa-call').value.trim().toUpperCase();
+  if (onAirNames[c]) document.getElementById('oa-name').value = onAirNames[c];
+  document.getElementById('oa-error').textContent = '';
+}
+async function postOnAir(body) {
+  const err = document.getElementById('oa-error');
+  err.textContent = '';
+  try {
+    const r = await fetch('/api/on-air', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                          body: JSON.stringify(body)});
+    const j = await r.json();
+    if (!r.ok) { err.textContent = j.detail || 'Not set'; return; }
+    onAirShow(j);
+  } catch (e) { err.textContent = 'Not set: ' + e; }
+}
+function setOnAir() {
+  const call = document.getElementById('oa-call').value.trim();
+  if (!call) { document.getElementById('oa-error').textContent = 'Type a callsign first'; return; }
+  postOnAir({callsign: call, name: document.getElementById('oa-name').value.trim()});
+}
+async function saveOnAirRx() {
+  const err = document.getElementById('oa-error');
+  err.textContent = '';
+  try {
+    const r = await fetch('/api/on-air/receiver', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({receiver: document.getElementById('oa-rx').value.trim()})});
+    const j = await r.json();
+    if (!r.ok) { err.textContent = j.detail || 'Not saved'; return; }
+    onAirShow(j);
+  } catch (e) { err.textContent = 'Not saved: ' + e; }
+}
+function clearOnAir() {
+  document.getElementById('oa-call').value = '';
+  document.getElementById('oa-name').value = '';
+  postOnAir({callsign: ''});
+}
+onAirPoll();
+setInterval(onAirPoll, 5000);
+
 async function api(method, path, body) {
   const opts = {method, headers: {'Content-Type': 'application/json'}};
   if (body) opts.body = JSON.stringify(body);
@@ -8238,6 +9184,27 @@ function renderUpdate(u) {
       + 'sudo reboot\\n\\n'
       + 'or run the installer again.';
   }
+  const setb = $('setup-badge');
+  if (setb) {
+    const miss = u.setup_missing || [];
+    setb.style.display = miss.length ? '' : 'none';
+    setb.title = 'This version needs pieces an Update cannot add (they need the installer):\\n\\n- '
+      + miss.join('\\n- ') + '\\n\\nOn the ROCK, once:\\n\\ncd ~/lynx-tx && ./install.sh\\n\\n'
+      + '(safe to run again: it keeps your settings), then restart Lynx-Tx.';
+  }
+  const kb = $('kernel-badge');
+  if (kb) {
+    kb.style.display = (u.kernel === 'old' || u.kernel === 'reboot') ? '' : 'none';
+    kb.textContent = u.kernel === 'reboot' ? 'Restart for new kernel' : 'Kernel update';
+    kb.dataset.auto = (u.kernel === 'old' && u.kernel_helper) ? '1' : '';
+    kb.style.cursor = kb.dataset.auto === '1' ? 'pointer' : 'help';
+    kb.title = u.kernel === 'reboot'
+      ? 'A newer kernel is installed: restart the board to run it (5.1 over HDMI needs it).'
+      : "A newer kernel fixes 5.1 sound over the HDMI input. "
+        + (u.kernel_helper ? 'Click to install it now (TX off first): a few minutes, then the ROCK restarts. '
+             + '(An Update also installs it.)'
+           : 'Run the installer again:\\n\\ncd ~/lynx-tx && ./install.sh');
+  }
   if (u.error) {
     b.style.background = '#b45309'; b.title = u.error;
   } else if (u.behind > 0) {
@@ -8250,6 +9217,16 @@ function renderUpdate(u) {
   }
 }
 
+async function kernelNow() {
+  const kb = $('kernel-badge');
+  if (!kb || kb.dataset.auto !== '1') return;
+  if (cfg && cfg.transmitting) { alert('Take the transmitter off air first (TX Off).'); return; }
+  if (!confirm("Install the newer kernel now? It takes a few minutes, then the board restarts "
+               + 'by itself (about a minute). Do not switch it off meanwhile.')) return;
+  const j = await api('POST', '/api/kernel/upgrade');     // a refusal is shown by api()
+  if (j.success) { kb.textContent = 'Installing kernel...'; kb.style.cursor = 'wait'; kb.dataset.auto = ''; }
+}
+
 async function checkUpdates() {
   const btn = $('update-check-btn'); btn.disabled = true; btn.textContent = 'Checking...';
   try { renderUpdate(await api('POST', '/api/update/check')); }
@@ -8259,7 +9236,11 @@ async function checkUpdates() {
 async function applyUpdate() {
   if (cfg && cfg.transmitting) { alert('Take the transmitter off air first (TX Off), then update.'); return; }
   const list = $('version-badge').title;
-  if (!confirm('Update Lynx-Tx now? It restarts, and the page comes back in about 20 seconds.\\n\\n' + list)) return;
+  const kmsg = ($('kernel-badge') && $('kernel-badge').dataset.auto === '1')
+    ? "Update Lynx-Tx and its kernel now? The kernel takes a few minutes, then the board restarts: "
+      + 'the page comes back in about 5 minutes.\\n\\n'
+    : 'Update Lynx-Tx now? It restarts, and the page comes back in about 20 seconds.\\n\\n';
+  if (!confirm(kmsg + list)) return;
   const btn = $('update-apply-btn'); btn.disabled = true; btn.textContent = 'Updating...';
   const j = await api('POST', '/api/update/apply');
   if (!j.success) { btn.disabled = false; btn.innerHTML = '&#x2B06;&#xFE0F; Update'; return; }

@@ -23,8 +23,9 @@
     </marker>
   </defs>
   <rect width="1800" height="1180" fill="#ffffff"/>
-  <text x="40" y="44" font-size="26" font-weight="700" fill="#0f172a">Lynx-Tx wiring</text>
+  <text x="40" y="44" font-size="26" font-weight="700" fill="#0f172a">Lynx-Tx wiring: Radxa ROCK 5T</text>
   <text x="40" y="70" font-size="14" fill="#475569">Supported: the SDR on its own cable to the ROCK's second Ethernet port. On the LAN also works, unsupported.</text>
+  <text x="40" y="111" font-size="14" font-weight="700" fill="#dc2626">On an Orange Pi 5 Plus the Ethernet sockets are the other way round: use its own wiring diagram.</text>
   <text x="40" y="90" font-size="14" fill="#475569">Every internet service is optional and runs apart from the transmitter, with time limits: if the internet goes down, nothing on air stops.</text>
 
   <!-- Legend -->
@@ -43,14 +44,12 @@
   <text x="1368" y="98" font-size="13" fill="#0f766e">Internet services, LynxFax</text>
   <line x1="1600" y1="42" x2="1640" y2="42" stroke="#7c3aed" stroke-width="2.5" stroke-dasharray="6 4"/>
   <text x="1648" y="46" font-size="13" fill="#6d28d9">Planned</text>
-  <text x="1600" y="72" font-size="13" fill="#334155">(beta): in the beta</text>
-  <text x="1600" y="90" font-size="13" fill="#334155">branch, not yet on main</text>
 
   <!-- ===== Sources ===== -->
   <rect x="40" y="140" width="260" height="110" rx="10" fill="#f1f5f9" stroke="#334155" stroke-width="2"/>
   <text x="170" y="168" font-size="16" font-weight="700" text-anchor="middle" fill="#0f172a">Lynx Deck</text>
   <text x="170" y="190" font-size="12" text-anchor="middle" fill="#475569">Playout and schedule, 4K, HDMI out</text>
-  <text x="170" y="208" font-size="12" text-anchor="middle" fill="#475569">Tells the Tx each clip's sound (beta):</text>
+  <text x="170" y="208" font-size="12" text-anchor="middle" fill="#475569">Tells the Tx each clip's sound:</text>
   <text x="170" y="226" font-size="12" text-anchor="middle" fill="#475569">5.1 or stereo (POST /sound, :8090)</text>
   <text x="170" y="242" font-size="11" text-anchor="middle" fill="#475569">finds the Tx by its EDID name and mDNS</text>
 
@@ -59,7 +58,7 @@
   <text x="170" y="330" font-size="12" text-anchor="middle" fill="#475569">HDMI source, up to 4K, 8-channel sound</text>
 
   <rect x="40" y="400" width="260" height="120" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2"/>
-  <text x="170" y="428" font-size="16" font-weight="700" text-anchor="middle" fill="#1e3a8a">2m receivers A and B (beta)</text>
+  <text x="170" y="428" font-size="16" font-weight="700" text-anchor="middle" fill="#1e3a8a">2m receivers A and B</text>
   <text x="170" y="450" font-size="12" text-anchor="middle" fill="#1e40af">Talkback: the rig's own audio, squelched</text>
   <text x="170" y="467" font-size="12" text-anchor="middle" fill="#1e40af">by the rig (CTCSS and RF squelch)</text>
   <text x="170" y="484" font-size="12" text-anchor="middle" fill="#1e40af">0 dBu = PPM 4; clips near +2 dBu</text>
@@ -71,13 +70,13 @@
 
   <rect x="400" y="174" width="350" height="44" rx="6" fill="#ffffff" stroke="#7dd3fc"/>
   <text x="412" y="192" font-size="12" font-weight="700" fill="#0c4a6e">Vision mixer</text>
-  <text x="412" y="209" font-size="12" fill="#0c4a6e">Camera / Media player; slate if the HDMI drops (beta)</text>
+  <text x="412" y="209" font-size="12" fill="#0c4a6e">Camera / Media player; slate if the HDMI drops</text>
 
   <rect x="400" y="224" width="350" height="78" rx="6" fill="#ffffff" stroke="#93c5fd"/>
   <text x="412" y="242" font-size="12" font-weight="700" fill="#1e3a8a">Sound: AAC, or AC-3 5.1 / 2.0 as the clip is</text>
-  <text x="412" y="259" font-size="12" fill="#1e40af">clip by clip from the Lynx Deck (beta);</text>
-  <text x="412" y="276" font-size="12" fill="#1e40af">2m mixed in (beta): A left, B right (FL / FR in 5.1),</text>
-  <text x="412" y="293" font-size="12" fill="#1e40af">each HPF 250 Hz, LPF 4 kHz, gate -50, 2:1, limiter</text>
+  <text x="412" y="259" font-size="12" fill="#1e40af">switched clip by clip from the Lynx Deck's message;</text>
+  <text x="412" y="276" font-size="12" fill="#1e40af">2m mixed in: A left, B right (FL / FR in 5.1), each</text>
+  <text x="412" y="293" font-size="12" fill="#1e40af">HPF 250 Hz, LPF 4 kHz, gate -50, 2:1, limiter</text>
 
   <rect x="400" y="308" width="350" height="28" rx="6" fill="#ffffff" stroke="#7dd3fc"/>
   <text x="412" y="327" font-size="12" fill="#0c4a6e"><tspan font-weight="700">HEVC encoder</tspan> (RK3588 hardware), 4K25</text>
@@ -234,7 +233,7 @@
   <text x="1030" y="738" font-size="16" font-weight="700" text-anchor="middle" fill="#134e4a">LynxFax: our own CEEFAX</text>
   <text x="836" y="760" font-size="12" fill="#115e59">Page tools on the ROCK (tools/ttx_*.py) fetch, build TTI</text>
   <text x="836" y="776" font-size="12" fill="#115e59">pages and send them in; other machines can too.</text>
-  <text x="836" y="798" font-size="12" fill="#115e59"><tspan font-weight="700">200</tspan> logbook (QRZ)  <tspan font-weight="700">643</tspan> MIC (SNMP: Tx, Deck, Edge)</text>
+  <text x="836" y="798" font-size="12" fill="#115e59"><tspan font-weight="700">200</tspan> logbook (QRZ)  <tspan font-weight="700">642</tspan> MIC (SNMP: Tx, Deck, Edge)</text>
   <text x="836" y="816" font-size="12" fill="#115e59"><tspan font-weight="700">800</tspan> weather  <tspan font-weight="700">820</tspan> power cuts  <tspan font-weight="700">830</tspan> road closures</text>
   <text x="836" y="834" font-size="12" fill="#115e59">Pages from the repeater's website and wiki</text>
   <text x="836" y="856" font-size="12" fill="#115e59">On the teletext key: VLC, Enigma2, DVB TVs; Fastext keys</text>
@@ -247,8 +246,8 @@
   <text x="1530" y="738" font-size="16" font-weight="700" text-anchor="middle" fill="#78350f">Off-air receivers</text>
   <text x="1316" y="760" font-size="12" fill="#92400e">DVB-S2: Lynx DATV Receiver with a PicoTuner, or a Zgemma</text>
   <text x="1316" y="776" font-size="12" fill="#92400e">with Lynx for Enigma2. ATSC 3.0: HDHomeRun FLEX 4K.</text>
-  <text x="1316" y="798" font-size="12" fill="#92400e"><tspan font-weight="700">Sound format switching (beta):</tspan> each receiver follows</text>
-  <text x="1316" y="814" font-size="12" fill="#92400e">the change between AC-3 5.1 and 2.0 (or AAC) as the Lynx</text>
+  <text x="1316" y="798" font-size="12" fill="#92400e"><tspan font-weight="700">Sound format switching:</tspan> each receiver follows the</text>
+  <text x="1316" y="814" font-size="12" fill="#92400e">change between AC-3 5.1 and 2.0 (or AAC) as the Lynx</text>
   <text x="1316" y="830" font-size="12" fill="#92400e">Deck's clips change; the 2m talkback is in the same track.</text>
   <text x="1316" y="852" font-size="12" fill="#92400e">LynxFax on the teletext key, now and next in the guide.</text>
   <path d="M1392,470 L1400,470 L1400,630 L1530,630 L1530,710" fill="none" stroke="#b45309" stroke-width="2" stroke-dasharray="2 5" marker-end="url(#arrRF)"/>
@@ -329,5 +328,5 @@
   </g>
 
   <text x="40" y="1150" font-size="12" fill="#475569">Bench testing: replace the filter, PA and antenna with a 30 to 40 dB attenuator into a receiver. The PlutoSky is powered from USB; unplug USB to restart it.</text>
-  <text x="40" y="1168" font-size="12" fill="#475569">In beta: saving the 2m receivers card restarts the transmission for a moment: set it up before going on air.</text>
+  <text x="40" y="1168" font-size="12" fill="#475569">Saving the 2m receivers card restarts the transmission for a moment: set it up before going on air.</text>
 </svg>

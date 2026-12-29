@@ -9,7 +9,7 @@
 #  starts it at boot.
 #
 #  For a Radxa ROCK 5T on Radxa's Debian 12 image, run as the normal
-#  user (radxa), not root:
+#  user (radxa on a ROCK; on Armbian the one made at first boot), not root:
 #
 #    curl -sSL https://raw.githubusercontent.com/G8YTZ/Lynx-DATV-Tx/main/install.sh | bash
 #
@@ -20,13 +20,19 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/G8YTZ/Lynx-DATV-Tx.git"
-BRANCH="main"
+BRANCH=""
 if [ "${1:-}" = "--branch" ] && [ -n "${2:-}" ]; then BRANCH="$2"; shift 2; fi
 
 APP_DIR="$HOME/lynx-tx"
+# Re-run on an installed Tx: stay on the branch it is on (it once moved a
+# beta Tx to main, 18 Dec 2026). A fresh install: main, unless --branch.
+if [ -z "$BRANCH" ]; then
+  BRANCH=$(git -C "$APP_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+  [ -n "$BRANCH" ] && [ "$BRANCH" != "HEAD" ] || BRANCH="main"
+fi
 SRC_DIR="$HOME/src"
 MEDIA_DIR="/srv/lynxdeck/media"
-SDR_PORT="${LYNX_SDR_PORT:-enP4p65s0}"     # the ROCK 5T's second RJ45
+SDR_PORT="${LYNX_SDR_PORT:-enP4p65s0}"     # the ROCK 5T's second RJ45; on the Orange Pi 5 Plus the inner (left) one
 ARCH_LIB="/usr/lib/aarch64-linux-gnu"
 PLUGIN="$ARCH_LIB/gstreamer-1.0/libgstrockchipmpp.so"
 
@@ -39,7 +45,7 @@ echo "=== Lynx-DATV-Tx installer (branch: $BRANCH) ==="
 
 # --- Sanity ---------------------------------------------------
 if [ "$(id -u)" = "0" ]; then
-  echo "Run this as your normal user (radxa), not root: it uses sudo where it must."; exit 1
+  echo "Run this as your normal user (radxa on a ROCK, the one you made on Armbian), not root: it uses sudo where it must."; exit 1
 fi
 if [ "$(uname -m)" != "aarch64" ]; then
   echo "This is for the ROCK 5T (aarch64); this machine is $(uname -m)."; exit 1
@@ -62,7 +68,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
   git curl jq ca-certificates \
   python3 python3-fastapi python3-uvicorn python3-pydantic python3-yaml python3-numpy python3-gi \
   python3-pil fonts-dejavu-core \
-  ffmpeg v4l-utils \
+  ffmpeg v4l-utils avahi-daemon avahi-utils \
   gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-libav gir1.2-gstreamer-1.0 \
   gnuradio gnuradio-dev libiio-utils mosquitto-clients sshpass \
@@ -131,8 +137,16 @@ fi
 # --- 4. Video loopback (the media player's way into the encoder) ---
 step "4/9 Video loopback /dev/video10"
 if ! modinfo v4l2loopback >/dev/null 2>&1; then
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "linux-headers-$(uname -r)" v4l2loopback-dkms ||
-    warn "Could not install v4l2loopback: the media player will not work until it is."
+  # The kernel's headers, for building it: Radxa names them after the kernel
+  # (linux-headers-6.1.84-9-rk2410); Armbian after its branch and family
+  # (linux-headers-vendor-rk35xx on the Orange Pi 5 Plus, 18 Dec 2026). Read
+  # in a subshell: armbian-release sets its own BRANCH.
+  HDRS="linux-headers-$(uname -r)"
+  if ! apt-cache show "$HDRS" >/dev/null 2>&1 && [ -f /etc/armbian-release ]; then
+    HDRS=$(. /etc/armbian-release; echo "linux-headers-${BRANCH}-${LINUXFAMILY}")
+  fi
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$HDRS" v4l2loopback-dkms ||
+    warn "Could not install v4l2loopback ($HDRS): the media player will not work until it is."
 fi
 # Deliberately without exclusive_caps: with it, ffmpeg's format probe fails
 # on a device nothing has written to yet (see lynx_tx.py, LOOPBACK_DEVICE).
@@ -159,6 +173,39 @@ if [ -f /boot/extlinux/extlinux.conf ] && grep -qE '^[[:space:]]*append ' /boot/
   sudo sed -i '/^[[:space:]]*append /{/cma=/!s/$/ cma=1024M/}' /boot/extlinux/extlinux.conf
   CMA_REBOOT=1
 fi
+# Armbian (the Orange Pi 5 Plus, 18 Dec 2026) boots from /boot/armbianEnv.txt,
+# not extlinux: kernel arguments go on its extraargs line, and the HDMI
+# input is off in the board's device tree until its overlay is listed
+# (rk3588-hdmirx.dtbo). Without it there is no HDMI picture and no
+# rockchip-hdmiin sound card.
+ARMENV=/boot/armbianEnv.txt
+arm_extra() {   # arm_extra NAME VALUE: set NAME=VALUE on extraargs, once
+  [ -f "$ARMENV" ] || return 0
+  grep -qE "^extraargs=(.* )?$1=$2( |\$)" "$ARMENV" && return 0
+  [ -f "$ARMENV.lynx-bak" ] || sudo cp "$ARMENV" "$ARMENV.lynx-bak"
+  if grep -q '^extraargs=' "$ARMENV"; then
+    sudo sed -i -E "/^extraargs=/{s/ ?$1=[^ ]*//g; s/\$/ $1=$2/; s/^extraargs= /extraargs=/}" "$ARMENV"
+  else
+    echo "extraargs=$1=$2" | sudo tee -a "$ARMENV" >/dev/null
+  fi
+  CMA_REBOOT=1
+}
+if [ -f "$ARMENV" ]; then
+  arm_extra cma 1024M
+  PREFIX=$(sed -n 's/^overlay_prefix=//p' "$ARMENV"); PREFIX=${PREFIX:-rk3588}
+  if [ -f "/boot/dtb/rockchip/overlay/$PREFIX-hdmirx.dtbo" ] &&
+     ! grep -qE '^overlays=(.* )?hdmirx( |$)' "$ARMENV"; then
+    [ -f "$ARMENV.lynx-bak" ] || sudo cp "$ARMENV" "$ARMENV.lynx-bak"
+    if grep -q '^overlays=' "$ARMENV"; then
+      sudo sed -i -E '/^overlays=/{s/$/ hdmirx/; s/^overlays= /overlays=/}' "$ARMENV"
+    else
+      echo "overlays=hdmirx" | sudo tee -a "$ARMENV" >/dev/null
+    fi
+    CMA_REBOOT=1; note "HDMI input switched on (Armbian overlay hdmirx): after a restart"
+  elif ! grep -qE '^overlays=(.* )?hdmirx( |$)' "$ARMENV"; then
+    warn "No HDMI-input overlay found in /boot/dtb/rockchip/overlay: the HDMI input may be off."
+  fi
+fi
 # Memory above 4 GB: RGA (the 2D engine used for scaling and the carousel)
 # cannot reach it ("RGA_MMU unsupported memory larger than 4G"), and its
 # failure path corrupts the kernel: segfaults, an Oops, then a frozen ROCK
@@ -179,9 +226,10 @@ if sudo grep -qE '^ *1[0-9a-f]{8}-[0-9a-f]+ : System RAM' /proc/iomem ||
     sudo sed -i -E "/^[[:space:]]*append /{s/ mem=[^ ]*//g; s/\$/ mem=$MEM_LIMIT/}" /boot/extlinux/extlinux.conf
     CMA_REBOOT=1
   fi
+  arm_extra mem "$MEM_LIMIT"
   if grep -qE "(^| )mem=$MEM_LIMIT( |\$)" /proc/cmdline; then
     :
-  elif grep -qsE "(^| )mem=$MEM_LIMIT( |\$)" /boot/extlinux/extlinux.conf; then
+  elif grep -qsE "(^| |=)mem=$MEM_LIMIT( |\$)" /boot/extlinux/extlinux.conf "$ARMENV"; then
     CMA_REBOOT=1; note "Memory limited to $MEM_LIMIT, all below 4 GB, for the 2D engine (RGA): takes effect after a restart"
   else
     warn "Could not set mem=$MEM_LIMIT: with RAM above 4 GB the 2D engine (RGA) can crash the ROCK."
@@ -209,7 +257,7 @@ if systemctl is-enabled zramswap.service >/dev/null 2>&1; then
 fi
 if grep -q 'cma=' /proc/cmdline; then
   :
-elif grep -qs 'cma=' /boot/extlinux/extlinux.conf; then
+elif grep -qs 'cma=' /boot/extlinux/extlinux.conf "$ARMENV"; then
   # Set, by this run or an earlier one, but not active until a restart.
   CMA_REBOOT=1; note "Contiguous memory set to 1 GB: takes effect after a restart"
 else
@@ -279,10 +327,50 @@ step "7/9 Restart, Shut down, Update and Network"
 # The Network card's helper: root's own copy, so the sudoers rule cannot be
 # widened by editing the repository.
 sudo install -o root -g root -m 755 "$APP_DIR/tools/lynx-net.sh" /usr/local/sbin/lynx-net
-echo "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart lynx-tx, /usr/local/sbin/lynx-net" |
+# The Update button's kernel helper: Radxa's kernel packages only, never U-Boot.
+sudo install -o root -g root -m 755 "$APP_DIR/tools/lynx-kernel.sh" /usr/local/sbin/lynx-kernel
+# The HDMI input's sound channels, read from the receiver (debugfs, root only).
+sudo install -o root -g root -m 755 "$APP_DIR/tools/lynx-hdmirx-audio.sh" /usr/local/sbin/lynx-hdmirx-audio
+echo "$USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart lynx-tx, /usr/local/sbin/lynx-net, /usr/local/sbin/lynx-kernel upgrade, /usr/local/sbin/lynx-hdmirx-audio" |
   sudo tee /etc/sudoers.d/lynx-tx >/dev/null
 sudo chmod 440 /etc/sudoers.d/lynx-tx
 sudo visudo -c -f /etc/sudoers.d/lynx-tx >/dev/null && note "sudoers rule in place"
+
+# Radxa's kernel 6.1.84-9 or later: their fix for 5.1 sound over the HDMI
+# input. An older rk2410 kernel is upgraded here (kernel packages only,
+# never U-Boot), and the restart below runs it (18 Dec 2026).
+sudo /usr/local/sbin/lynx-kernel bootmenu      # never waits for a person
+KREL=$(uname -r)
+if [[ "$KREL" =~ ^6\.1\.84-([0-9]+)-rk2410 ]] && [ "${BASH_REMATCH[1]}" -lt 9 ]; then
+  note "Kernel $KREL: installing Radxa's newer kernel (5.1 sound over HDMI), a few minutes"
+  if sudo /usr/local/sbin/lynx-kernel upgrade; then
+    CMA_REBOOT=1; note "New kernel installed: it runs after the restart"
+  else
+    warn "Kernel upgrade failed: 5.1 over HDMI needs 6.1.84-9 or later (stereo works meanwhile)"
+  fi
+fi
+# Armbian's vendor kernel (the Orange Pi 5 Plus): HDMI-in sound needs a
+# build from 20 Dec 2026 or later. Until Armbian's stable repository has one,
+# the kernel packages alone come from its rolling repository, pinned (nothing
+# else), whatever kernel is running: without the pin, apt takes stable's
+# 26.11.6 as newer and puts the unfixed kernel back. Once stable catches up
+# the pin goes by itself (tools/lynx-kernel.sh, 26 Dec 2026).
+if [ -f /etc/armbian-release ] && [[ "$KREL" =~ ^6\.1\.[0-9]+-vendor-rk35xx$ ]]; then
+  note "Armbian kernel: checking for the HDMI sound fixes (a few minutes if a new kernel is needed)"
+  if KOUT=$(sudo /usr/local/sbin/lynx-kernel upgrade); then
+    KVER=$(dpkg-query -W -f='${Version}' linux-image-vendor-rk35xx 2>/dev/null || echo "?")
+    if [ -f /etc/apt/preferences.d/lynx-armbian-kernel ]; then
+      note "Kernel packages $KVER from Armbian's rolling repository (pinned until stable has the fixes)"
+    else
+      note "Kernel packages $KVER from Armbian's stable repository"
+    fi
+    if [[ "$KOUT" == *LYNX-KERNEL-CHANGED* ]]; then
+      CMA_REBOOT=1; note "Kernel packages changed: the new kernel runs after the restart"
+    fi
+  else
+    warn "Kernel update failed: HDMI-in sound may be silent until Armbian's kernel is built from 20 Dec 2026 or later"
+  fi
+fi
 
 # --- 8. Direct link to the SDR ---------------------------------
 step "8/9 Direct link to the SDR ($SDR_PORT)"
@@ -326,7 +414,7 @@ if ! ip link show "$SDR_PORT" >/dev/null 2>&1; then
 elif [ "$have_ours" = 1 ]; then
   sdr_dhcp
   sudo nmcli con up lynx-sdr >/dev/null 2>&1 || true
-  note "lynx-sdr already set up: ROCK 192.168.254.1, SDR gets 192.168.254.2"
+  note "lynx-sdr already set up: this board 192.168.254.1, SDR gets 192.168.254.2"
 elif [ -n "$theirs" ]; then
   warn "$SDR_PORT has your own connection '$theirs': left as it is. Lynx-Tx expects the SDR on its own link (Installation Guide, Section 5.2)."
 else
@@ -455,15 +543,16 @@ IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"
 echo
 echo "=== Done ==="
 echo "Open http://${IP:-<rock address>}:8080"
-echo "Connect the SDR to the ROCK's second Ethernet port (far right) and power it: it appears on the Transmit card."
+echo "Connect the SDR to the board's second Ethernet port ($SDR_PORT; far right on a ROCK 5T) and power it: it appears on the Transmit card."
 if [ ${#WARNINGS[@]} -gt 0 ]; then
   echo; echo "Finished with warnings:"; for w in "${WARNINGS[@]}"; do echo "  - $w"; done
 fi
 if [ "$CMA_REBOOT" = 1 ]; then
   echo
   echo "************************************************************"
-  echo "  RESTART NEEDED: the memory settings only take effect"
-  echo "  after a restart. Transmitting before it can freeze the ROCK."
+  echo "  RESTART NEEDED: the memory settings (or a new kernel) only"
+  echo "  take effect after a restart. Transmitting before it can"
+  echo "  freeze the ROCK."
   echo "************************************************************"
   # stdin is this script when run through curl | bash, so ask on the terminal.
   ans=""
