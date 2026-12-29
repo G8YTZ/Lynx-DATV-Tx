@@ -150,6 +150,7 @@ ap.add_argument("--chat-room", default="",
 ap.add_argument("--chat-hidden", default="/tmp/lynx-chat-hidden.json",
                 help="the keeper's list of hidden chat senders")
 a = ap.parse_args()
+import hdmi_smooth
 import lynx_syslog
 try:
     lynx_syslog.configure(a.syslog, "lynx-mixer")
@@ -1558,6 +1559,48 @@ def _teardown(p):
         GLib.idle_add(lambda: (cam_sv.__setitem__("tearing", False), False)[1])
 
 
+# ---- HDMI smoothness -------------------------------------------------------
+# Is every HDMI picture shown once, in order? (hdmi_smooth.py): fingerprints
+# where the pictures arrive and where the programme takes them. Measuring
+# only: a fault in here is logged once and never touches the picture.
+hdmi_meter = hdmi_smooth.Meter()
+_hdmi_rows = hdmi_smooth.offsets(W, H)
+_hdmi_fault = {"said": False}
+
+
+def _hdmi_guard(fn):
+    def probe(pad, info):
+        try:
+            fn(info.get_buffer())
+        except Exception as e:
+            if not _hdmi_fault["said"]:
+                _hdmi_fault["said"] = True
+                log(f"HDMI smooth: cannot measure ({e})")
+        return Gst.PadProbeReturn.OK
+    return probe
+
+
+def _hdmi_print(buf):
+    return hdmi_smooth.fingerprint(buf.extract_dup, W, _hdmi_rows)
+
+
+_hdmi_captured = _hdmi_guard(lambda buf: hdmi_meter.captured(buf.offset))
+_hdmi_arrived = _hdmi_guard(lambda buf: hdmi_meter.arrived(_hdmi_print(buf), time.monotonic()))
+_hdmi_taken = _hdmi_guard(
+    lambda buf: hdmi_meter.taken(_hdmi_print(buf)) if state.get("camera") == "live" else None)
+prog.get_by_name("src_cam").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_taken)
+
+
+def report_hdmi_smooth():
+    line, bad = hdmi_meter.report()
+    if line:
+        log(line, routine="hdmi_smooth", notable=bad)
+    return True
+
+
+GLib.timeout_add_seconds(10, report_hdmi_smooth)
+
+
 # ---- the camera input, supervised --------------------------------------------
 # Every 2 s. Live but no frames for 3 s (a source that drops out does not
 # always raise an error): fall back to the picture. On the fallback with an
@@ -1618,6 +1661,9 @@ def tap_cam(p):
             break
         if el.get_name() == "camgate":                  # before the gate: counts a parked capture too
             el.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, _cam_frame)
+            el.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_arrived)
+        elif el.get_factory() and el.get_factory().get_name() == "v4l2src":
+            el.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, _hdmi_captured)
 
 
 def cam_unstable() -> bool:
