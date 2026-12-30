@@ -19,7 +19,7 @@ A fresh install takes beta with `bash -s -- --branch beta` on the end of the ins
 
 The installer is safe to run again: it keeps your settings, and it stays on the branch the Tx is already on (older installers moved a beta Tx back to main, which is why the command above still says `--branch beta`). At the end it asks to restart (and restarts by itself if nobody answers within 2 minutes). After the restart the Tx runs the new kernel.
 
-If anything is still missing, a **Run the installer** badge appears in the top bar; hover over it for the list and the command. A **Kernel update** badge means the new kernel is not installed yet: with the Tx off air, click it to install it now (a few minutes, then the ROCK restarts by itself).
+If anything is still missing, a **Run the installer** badge appears in the top bar; hover over it for the list and the command. A **Kernel update** badge means a source is sending 5.1 over HDMI and this kernel is too old for it (on an Orange Pi it shows whenever the kernel is too old). The Update button never installs a kernel: with the Tx off air, click the badge to install it now (a few minutes, then the ROCK restarts by itself).
 
 The boot menu is checked whenever a kernel is installed: it always boots the newest kernel after a short wait and never waits for a key press (a backup is kept as `/boot/extlinux/extlinux.conf.lynx-bak`). At the console, a key press still lets you choose the rescue entry.
 

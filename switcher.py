@@ -479,6 +479,8 @@ def sound_signal(msg, peer):
         return False, "only the HDMI input (cam) takes sound signalling"
     ttl = min(30.0, max(2.0, float(msg.get("ttl") or SIGNAL_TTL_S)))
     prev = hdmi_snd.get("msg_ch")
+    if ch > 2:
+        hdmi_snd["told_51"] = True      # in /status: only then does an older kernel matter
     hdmi_snd.update(msg_ch=ch, msg_until=time.monotonic() + ttl,
                     msg_src=str(msg.get("src") or peer)[:40], msg_clip=str(msg.get("clip") or "")[:80])
     if prev != ch:
@@ -2703,7 +2705,8 @@ class Handler(BaseHTTPRequestHandler):
             # how long since the main loop last ticked: a frozen loop (a
             # driver call that never returns) shows here, as this answers
             # from a thread of its own
-            st = dict(state, loop_age=round(time.monotonic() - heartbeat["t"], 1))
+            st = dict(state, loop_age=round(time.monotonic() - heartbeat["t"], 1),
+                      told_51=bool(hdmi_snd.get("told_51")))
             self._send(200, json.dumps(st))
         elif path == "/chat":
             self._send(200, json.dumps(chat.report() if chat else {"room": "", "recent": [], "hidden": [],

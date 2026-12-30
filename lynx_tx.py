@@ -3360,6 +3360,18 @@ def kernel_state() -> str:
     return "old" if running < 9 else "ok"
 
 
+def kernel_badge() -> str:
+    """kernel_state() for the page: an older Radxa kernel only matters when a
+    source sends 5.1 over HDMI, so the badge stays away until one has said so
+    since the mixer started (GB3OO, stereo from an ATEM, was asked for a kernel
+    it had no use for: 30 Dec 2026). Armbian's older ones can lose HDMI sound
+    altogether, so there it always shows."""
+    st = kernel_state()
+    if st != "old" or "-vendor-" in os.uname().release:
+        return st
+    return "old" if (switcher_call("GET", "/status") or {}).get("told_51") else "ok"
+
+
 def setup_missing() -> list:
     """What an Update cannot put in place (it needs root and apt): the
     pieces install.sh adds. Re-running the installer adds them; it is safe
@@ -3373,7 +3385,7 @@ def setup_missing() -> list:
     elif subprocess.run(["sudo", "-n", "-l", str(helper)], capture_output=True).returncode != 0:
         miss.append("permission for the HDMI channel-count helper")
     if not KERNEL_HELPER.exists():
-        miss.append("the kernel updater: Update installs the newer kernel")
+        miss.append("the kernel updater: installs a newer kernel when you ask for it")
     return miss
 
 
@@ -3382,7 +3394,7 @@ def api_update_status():
     if update_state["version"] is None:
         update_version()
     return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state(),
-            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists(),
+            "kernel": kernel_badge(), "kernel_helper": KERNEL_HELPER.exists(),
             "setup_missing": setup_missing()}
 
 
@@ -3401,7 +3413,7 @@ def api_update_check():
     update_state.update(error=None, behind=behind,
                         commits=log.splitlines() if ok and log else [])
     return {**update_state, "snmp_agent": snmp_agent_state(), "memory": memory_state(),
-            "kernel": kernel_state(), "kernel_helper": KERNEL_HELPER.exists(),
+            "kernel": kernel_badge(), "kernel_helper": KERNEL_HELPER.exists(),
             "setup_missing": setup_missing()}
 
 
@@ -3436,20 +3448,12 @@ def api_update_apply():
     if not ok:
         raise HTTPException(502, f"Update failed, nothing was changed: {out}")
     update_state.update(behind=0, commits=[], version=None)
-    kernel = kernel_state() == "old" and KERNEL_HELPER.exists()
 
     def restart():
         time.sleep(1)   # let the reply reach the browser first
-        if kernel:
-            # Radxa's newer kernel too, then a full restart to run it.
-            r = subprocess.run(["sudo", "-n", str(KERNEL_HELPER), "upgrade"],
-                               capture_output=True, text=True, timeout=1200)
-            print("[update] kernel: " + ("upgraded" if r.returncode == 0 else
-                                         "upgrade failed: " + (r.stderr or r.stdout)[-300:]))
-            if r.returncode == 0 and subprocess.run(
-                    ["sudo", "-n", "/usr/bin/systemctl", "reboot"],
-                    capture_output=True, timeout=30).returncode == 0:
-                return
+        # Lynx-Tx only, never the kernel: that has its own badge, and its own
+        # question. A new kernel and a reboot are not what an Update is for on
+        # a hilltop (G8YTZ, 30 Dec 2026).
         # The installer's sudoers rule allows restarting Lynx-Tx; an older
         # install allows only reboot, which does the same job, slower.
         for cmd in (["systemctl", "restart", "lynx-tx"], ["systemctl", "reboot"]):
@@ -3458,7 +3462,7 @@ def api_update_apply():
                 return
         print("[update] the code IS updated - restart Lynx-Tx to run it")
     threading.Thread(target=restart, daemon=True).start()
-    return {"success": True, "pull": out, "kernel": kernel}
+    return {"success": True, "pull": out}
 
 
 
@@ -9238,8 +9242,7 @@ function renderUpdate(u) {
     kb.title = u.kernel === 'reboot'
       ? 'A newer kernel is installed: restart the board to run it (5.1 over HDMI needs it).'
       : "A newer kernel fixes 5.1 sound over the HDMI input. "
-        + (u.kernel_helper ? 'Click to install it now (TX off first): a few minutes, then the ROCK restarts. '
-             + '(An Update also installs it.)'
+        + (u.kernel_helper ? 'Click to install it now (TX off first): a few minutes, then the board restarts.'
            : 'Run the installer again:\\n\\ncd ~/lynx-tx && ./install.sh');
   }
   if (u.error) {
@@ -9273,10 +9276,7 @@ async function checkUpdates() {
 async function applyUpdate() {
   if (cfg && cfg.transmitting) { alert('Take the transmitter off air first (TX Off), then update.'); return; }
   const list = $('version-badge').title;
-  const kmsg = ($('kernel-badge') && $('kernel-badge').dataset.auto === '1')
-    ? "Update Lynx-Tx and its kernel now? The kernel takes a few minutes, then the board restarts: "
-      + 'the page comes back in about 5 minutes.\\n\\n'
-    : 'Update Lynx-Tx now? It restarts, and the page comes back in about 20 seconds.\\n\\n';
+  const kmsg = 'Update Lynx-Tx now? It restarts, and the page comes back in about 20 seconds.\\n\\n';
   if (!confirm(kmsg + list)) return;
   const btn = $('update-apply-btn'); btn.disabled = true; btn.textContent = 'Updating...';
   const j = await api('POST', '/api/update/apply');
